@@ -1244,26 +1244,35 @@ const RENDER_NAME: &str = "render.mp4";
 /// render. A render's own check, once `job` has it done, is the proof.
 fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, ToolError> {
     let loaded = sequence::load(cx, "project", path)?;
-    let geometry = geometry_advice(loaded.media.id, &loaded.media.source);
-    let media = media_report(&loaded, cx)?;
-    sequence::refuse("project", &loaded.media, &media)?;
-    sequence::refuse_lock("project", &loaded, &media, cx)?;
-    cx.call.check()?;
-    let bits = media
-        .streams
+    // Each media the render reads, refused as the export refuses it, and
+    // its depth: 10-bit only where every one is deeper than 8 bits.
+    let mut geometry = Vec::new();
+    let mut deep = !loaded.media.is_empty();
+    for file in &loaded.media {
+        geometry.extend(geometry_advice(file.media.id, &file.media.source));
+        let media = media_report(file, cx)?;
+        sequence::refuse("project", &file.media, &media)?;
+        sequence::refuse_lock("project", file, &media, cx)?;
+        cx.call.check()?;
+        let bits = media
+            .streams
+            .iter()
+            .find(|s| s.index == file.media.video.stream as usize)
+            .and_then(|s| s.video.as_ref())
+            .and_then(|v| v.bit_depth)
+            .unwrap_or(8);
+        deep &= bits > 8;
+    }
+    let procs: Vec<(MediaId, PathBuf)> = loaded
+        .media
         .iter()
-        .find(|s| s.index == loaded.media.video.stream as usize)
-        .and_then(|s| s.video.as_ref())
-        .and_then(|v| v.bit_depth)
-        .unwrap_or(8);
-    let proc = loaded.opened.proc_path().to_path_buf();
-    let id = loaded.media.id;
+        .map(|f| (f.media.id, f.opened.proc_path().to_path_buf()))
+        .collect();
     let project = loaded.project.reading_media_from(|m| {
-        if m.id == id {
-            proc.clone()
-        } else {
-            m.path.clone()
-        }
+        procs
+            .iter()
+            .find(|(id, _)| *id == m.id)
+            .map_or_else(|| m.path.clone(), |(_, p)| p.clone())
     });
     let gpu = super::look::gpu()?;
     let job = ExportJob::new(project, PathBuf::from(RENDER_NAME), (*gpu).clone());
@@ -1273,7 +1282,7 @@ fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, T
     cx.call.check()?;
     // As the export decides it: 10-bit from a deeper source unless asked
     // for 8, and H.264 at 8 bits whatever the source.
-    let ten_bit = bits > 8 && !job.eight_bit && planned.file.codec != Codec::H264;
+    let ten_bit = deep && !job.eight_bit && planned.file.codec != Codec::H264;
     let report = rendered(&planned, ten_bit);
     let file = File::of(&report, Path::new(RENDER_NAME));
     let (rules, mut tips) = rules_of(&file, target);
@@ -1297,7 +1306,10 @@ fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, T
 /// `project`, the media named by id (F051). check and render probe a
 /// project's media with it before [`sequence::refuse`] and
 /// [`sequence::refuse_lock`].
-pub(crate) fn media_report(loaded: &sequence::Loaded, cx: &Ctx) -> Result<ProbeReport, ToolError> {
+pub(crate) fn media_report(
+    loaded: &sequence::MediaFile,
+    cx: &Ctx,
+) -> Result<ProbeReport, ToolError> {
     spherecut_media::probe::probe_cancellable(loaded.opened.source(), cx.call.interrupt()).map_err(
         |e| {
             cx.call.check().err().unwrap_or_else(|| {

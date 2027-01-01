@@ -360,8 +360,10 @@ impl Warning {
 pub struct FrameResult {
     /// The PNG written, as given.
     pub output: String,
-    /// The frame rendered.
-    pub frame: FrameShown,
+    /// The frame rendered; null for a frame in a gap of a sequence
+    /// (`--project`, M5.2), where no clip shows and the PNG is black, as
+    /// `view`, `decode`, `color` and `source` are then.
+    pub frame: Option<FrameShown>,
     /// What `--time` or `--frame` asked for: a time, with `frame` when a
     /// frame number was asked for (for a constant-rate stream, the time
     /// is that frame's start).
@@ -372,19 +374,20 @@ pub struct FrameResult {
     pub size: Size,
     /// 8 or 16 bits per channel.
     pub depth: u8,
-    pub view: ViewInfo,
+    pub view: Option<ViewInfo>,
     /// The filter rendered with, `iso` or `aniso`: `iso` where `--filter
     /// aniso` met a device without anisotropic filtering, which a warning
-    /// says.
+    /// says; `none` for a gap's frame.
     pub filter: &'static str,
-    /// `gpu`, or `reference` for `--reference`'s CPU render.
+    /// `gpu`, or `reference` for `--reference`'s CPU render; `none` for a
+    /// gap's frame.
     pub renderer: &'static str,
-    pub decode: DecodeInfo,
-    /// The adapter rendered on; null for `--reference`.
+    pub decode: Option<DecodeInfo>,
+    /// The adapter rendered on; null for `--reference` and a gap's frame.
     pub gpu: Option<GpuInfo>,
     /// The colour the frame was decoded as, with what was assumed.
-    pub color: ColorInfo,
-    pub source: SourceInfo,
+    pub color: Option<ColorInfo>,
+    pub source: Option<SourceInfo>,
     /// With `--project`, the sequence's frame rendered; null otherwise.
     pub sequence: Option<SequenceFrame>,
     /// A camera's pair stitched (an Insta360 file, on the GPU or with

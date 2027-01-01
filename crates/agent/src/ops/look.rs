@@ -1564,14 +1564,21 @@ fn run_project(
             file_failed(f).at("project")
         }
     };
-    let mut renderer = sequence::Renderer::open(&loaded, "project", &gpu, &stop, &mut warnings)
-        .map_err(|u| match u {
-            sequence::Unopened::Refused(e) => e,
-            sequence::Unopened::Failed(f) => failed(&f),
-        })?;
+    let mut renderers = sequence::Renderers::open(
+        &loaded,
+        &frames.media(),
+        "project",
+        &gpu,
+        &stop,
+        &mut warnings,
+    )
+    .map_err(|u| match u {
+        sequence::Unopened::Refused(e) => e,
+        sequence::Unopened::Failed(f) => failed(&f),
+    })?;
     // A camera's pair's frames end where the pair does, as the export's
     // (the M3.11 review's R6): its times are resolved on those.
-    let frames = frames.ended_at(renderer.end(), "project")?;
+    let frames = frames.ended(&|m| renderers.end(m), "project")?;
     let ns = render_frames(&plan.times, &frames)?;
     let mut canvas = Canvas::new(layout.size.0, layout.size.1);
     let mut entries: Vec<Option<Value>> = vec![None; ns.len()];
@@ -1582,26 +1589,35 @@ fn run_project(
     for (done, i) in order.into_iter().enumerate() {
         cx.call.check().map_err(|_| halted(cx, done, total))?;
         let k = ns[i];
-        let decoded = match last_decoded.take() {
-            Some((m, d)) if m == k => d,
-            _ => renderer
-                .seek(frames.source(k), &mut warnings)
-                .map_err(|f| {
-                    if stopped(&f) {
-                        halted(cx, done, total)
-                    } else {
-                        time_failed(&f, &format!("times[{i}]"), renderer.info())
-                    }
-                })?,
-        };
         let (x, y) = layout.origin(i);
         let (row, column) = layout.cell(i);
         let at = (x, y + layout.band);
         let views = frames.views(&loaded.project, k, layout.tile);
-        let img = renderer
-            .render(&decoded, &views, Depth::Eight)
-            .map_err(|f| render_failed(&f))
-            .inspect_err(|_| forget_if_lost(&gpu))?;
+        // A frame in a gap is black, as the export's; any other, its
+        // clip's media at the time it shows.
+        let (img, source) = match frames.source(k) {
+            None => (sequence::black(layout.tile, Depth::Eight), None),
+            Some((media, t)) => {
+                let renderer = renderers.get(media)?;
+                let decoded = match last_decoded.take() {
+                    Some((m, d)) if m == k => d,
+                    _ => renderer.seek(t, &mut warnings).map_err(|f| {
+                        if stopped(&f) {
+                            halted(cx, done, total)
+                        } else {
+                            time_failed(&f, &format!("times[{i}]"), renderer.info())
+                        }
+                    })?,
+                };
+                let img = renderer
+                    .render(&decoded, &views, Depth::Eight)
+                    .map_err(|f| render_failed(&f))
+                    .inspect_err(|_| forget_if_lost(&gpu))?;
+                let source = decoded.shown;
+                last_decoded = Some((k, decoded));
+                (img, Some(source))
+            }
+        };
         canvas.put(at.0, at.1, &img);
         let shown = FrameTime {
             time: frames.shown(k),
@@ -1620,7 +1636,7 @@ fn run_project(
             "column": column,
             "rect": [at.0, at.1, layout.tile.0, layout.tile.1],
             "time": shown,
-            "source": decoded.shown,
+            "source": source,
         });
         if views.views.len() > 1 {
             entry["blur_views"] = json!(views.views.len());
@@ -1628,9 +1644,8 @@ fn run_project(
         entries[i] = Some(entry);
         cx.call
             .progress((done + 1) as f64, Some(total as f64), None);
-        last_decoded = Some((k, decoded));
     }
-    drop(renderer);
+    drop(renderers);
 
     let (image, images) = deliver(canvas, req.format, req.output.as_deref(), cx)?;
     let mut result = json!({
@@ -1704,6 +1719,8 @@ fn seam_project(
     frames: sequence::Frames,
     cx: &Ctx,
 ) -> Result<(Value, Vec<rpc::Image>), ToolError> {
+    // The seam of one clip's pair: a longer sequence isn't measured here.
+    let loaded = loaded.one("project", "look's seam mode")?;
     let gpu = gpu()?;
     let stop = still::Stop::new(cx.call.token(), cx.call.interrupt());
     let mut warnings: Vec<Warning> = Vec::new();
@@ -1752,7 +1769,7 @@ fn seam_project(
     })?;
     let end = spherecut_export::plan::pair_end([pair.lens(0).info(), pair.lens(1).info()])
         .map(|(_, end)| end);
-    let frames = frames.ended_at(end, "project")?;
+    let frames = frames.ended(&|_| end, "project")?;
     let ns = render_frames(&plan.times, &frames)?;
     let n = (ns.len() * SEAM_TILES) as u32;
     let Some(layout) = picture::layout(n, 1.0, plan.edge, SCREEN) else {
@@ -1780,7 +1797,7 @@ fn seam_project(
             Some((m, d)) if m == k => d,
             _ => pair
                 .seek(
-                    TimeSpec::Time(frames.source(k)),
+                    TimeSpec::Time(frames.source(k).map_or(Time::ZERO, |(_, t)| t)),
                     SeekMode::Exact,
                     &mut warnings,
                 )

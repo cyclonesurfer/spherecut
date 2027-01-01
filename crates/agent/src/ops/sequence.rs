@@ -9,24 +9,29 @@
 //! picture, and a camera's pair stitched by the project's own source
 //! (M3 plan 12).
 //!
-//! Times on a sequence are the render's: 0 is its first frame, which
-//! shows the clip's media at the trim's start (or at `from`).
+//! Times on a sequence are the render's: 0 is its first frame. From M5.2
+//! a sequence of several clips renders (m5-plan 4): each frame shows the
+//! clip the export's plan puts there (`SequencePlan`), rendered from its
+//! media through its own view, and a frame in a gap is black. For M2's
+//! shape, one clip at the sequence's start, `from` and a render's
+//! `range` are in the clip's media time, as before; for any other
+//! sequence, in the sequence's.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use spherecut_core::project::{
-    Cap, CapMode, Fingerprint, Media, MediaId, Output, Project, Range, Source, file,
+    Cap, CapMode, Clip, Fingerprint, Media, MediaId, Output, Project, Range, Sequence, Source, file,
 };
 use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
-use spherecut_export::FramePlan;
+use spherecut_export::plan::SequencePlan;
 use spherecut_export::source::{Refusal, refusal};
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_media::motion::Stabilizer;
 use spherecut_media::probe::ProbeReport;
 use spherecut_render::caps::{CapsSpec, PatchError, Pole};
 use spherecut_render::output::{FrameViews, frame_views_at};
-use spherecut_render::{Depth, Filter, Gpu, Image};
+use spherecut_render::{Depth, Filter, Gpu, Image, Pixels};
 
 use super::Ctx;
 use super::project::folder_error;
@@ -40,9 +45,17 @@ use crate::still::{self, DecodedPair, Failure, PairUnopened, Still, StillPair};
 #[derive(Debug)]
 pub struct Loaded {
     pub project: Project,
-    /// The clip's media, as the project records it.
+    /// Each media the sequence's unmuted tracks use, in the order their
+    /// clips first come.
+    pub media: Vec<MediaFile>,
+}
+
+/// A media of a project, loaded beneath the roots.
+#[derive(Debug)]
+pub struct MediaFile {
+    /// The media, as the project records it.
     pub media: Media,
-    /// That file, opened beneath the roots.
+    /// Its file, opened beneath the roots.
     pub opened: Opened,
     /// The media's cap patch PNGs by pole, nadir first, each opened
     /// beneath the roots (`patch_file`); `None` for a pole that isn't a
@@ -53,11 +66,30 @@ pub struct Loaded {
     pub caps: Option<Arc<CapsSpec>>,
 }
 
-/// The project at `path`, the argument `arg`, beneath any root, and its
-/// clip's media beneath the read roots, the file it was made with. A
-/// project whose clip's media is a GoPro EAC pair is refused
-/// ([`codes::NOT_YET`], until M3.18) before its file is opened; a
-/// dual-fisheye project loads as any other does, and what the export
+impl Loaded {
+    /// Media `id`'s file.
+    pub fn file(&self, id: MediaId) -> Option<&MediaFile> {
+        self.media.iter().find(|f| f.media.id == id)
+    }
+
+    /// The media of M2's shape, one video clip at the sequence's start,
+    /// for a tool that reads one clip alone (`check`, look's seam mode):
+    /// `not_yet` at `arg` for any other sequence, in `surface`'s words.
+    pub fn one(&self, arg: &str, surface: &str) -> Result<&MediaFile, ToolError> {
+        let clip = self
+            .project
+            .single_clip(surface)
+            .map_err(|p| ToolError::new(codes::NOT_YET, p.message).at(arg))?;
+        self.file(clip.media)
+            .ok_or_else(|| ToolError::internal("the clip's media isn't loaded"))
+    }
+}
+
+/// The project at `path`, the argument `arg`, beneath any root, and each
+/// media its sequence's unmuted tracks use beneath the read roots, the
+/// file it was made with. A project whose media is a GoPro EAC pair is
+/// refused ([`codes::NOT_YET`], until M3.18) before its file is opened;
+/// a dual-fisheye project loads as any other does, and what the export
 /// refuses of a file is `refuse`'s, once the caller has probed it.
 pub fn load(cx: &Ctx, arg: &str, path: &Path) -> Result<Loaded, ToolError> {
     let (folder, name) = cx.roots.project_folder(arg, path, false)?;
@@ -65,24 +97,35 @@ pub fn load(cx: &Ctx, arg: &str, path: &Path) -> Result<Loaded, ToolError> {
         .load(&name)
         .map_err(|e| folder_error(arg, e))?
         .project;
-    // A sequence of clips renders and plays from M5.2 on (m5-plan 4).
-    let clip = project
-        .single_clip("this tool")
-        .map_err(|p| ToolError::new(codes::NOT_YET, p.message).at(arg))?;
-    let media = project
-        .media_by_id(clip.media)
-        .ok_or_else(|| ToolError::internal("the clip's media isn't in the project"))?
-        .clone();
-    not_yet(arg, &media)?;
-    let opened = media_file(cx, arg, &media)?;
-    let (patches, caps) = patches(cx, arg, &media)?;
-    Ok(Loaded {
-        project,
-        media,
-        opened,
-        patches,
-        caps,
-    })
+    let mut ids: Vec<MediaId> = Vec::new();
+    for clip in project
+        .the_sequence()
+        .tracks
+        .iter()
+        .filter(|t| !t.muted)
+        .flat_map(|t| &t.clips)
+    {
+        if !ids.contains(&clip.media) {
+            ids.push(clip.media);
+        }
+    }
+    let mut media = Vec::with_capacity(ids.len());
+    for id in ids {
+        let m = project
+            .media_by_id(id)
+            .ok_or_else(|| ToolError::internal(format!("media {id} isn't in the project")))?
+            .clone();
+        not_yet(arg, &m)?;
+        let opened = media_file(cx, arg, &m)?;
+        let (patches, caps) = patches(cx, arg, &m)?;
+        media.push(MediaFile {
+            media: m,
+            opened,
+            patches,
+            caps,
+        });
+    }
+    Ok(Loaded { project, media })
 }
 
 /// Media `m`'s caps as every agent surface draws them (M3.20): each patch
@@ -248,7 +291,7 @@ pub(crate) fn refuse(arg: &str, media: &Media, report: &ProbeReport) -> Result<(
     }
 }
 
-/// The project's pair in `loaded`, whose file `report` probed, refused by
+/// The project's pair `loaded`, whose file `report` probed, refused by
 /// name at `arg` where the frame lock refuses its lenses, as the export
 /// refuses it (`spherecut_export::source::pair_refusal`, the M3.11 review's
 /// R1): `not_equirect` in the export's words, the media named by id. Its
@@ -259,7 +302,7 @@ pub(crate) fn refuse(arg: &str, media: &Media, report: &ProbeReport) -> Result<(
 /// ([`Renderer::open`]). Nothing for a source that isn't a camera's pair.
 pub(crate) fn refuse_lock(
     arg: &str,
-    loaded: &Loaded,
+    loaded: &MediaFile,
     report: &ProbeReport,
     cx: &Ctx,
 ) -> Result<(), ToolError> {
@@ -353,77 +396,136 @@ pub(crate) fn media_named(id: MediaId) -> String {
     format!("the project's media {id}")
 }
 
-/// The frames a render of a project makes, from `from` to the trim's
-/// end, or a camera's pair's where it ends first ([`Frames::ended_at`]):
-/// frame `n` is at `n / rate` in the render and shows the clip's media at
-/// `from + n / rate`.
+/// The frames a render of a project makes (the export's
+/// [`SequencePlan`]), from `from` to the sequence's end, a camera's
+/// pair's clip ending where the pair ends ([`Frames::ended`]): frame `n`
+/// is at `n / rate` in the render, and shows a clip's media, or nothing
+/// in a gap.
 #[derive(Debug, Clone)]
 pub struct Frames {
-    plan: FramePlan,
-    /// What `plan` counts: from `from` to the trim's end, or the pair's.
-    trim: Range,
+    plan: SequencePlan,
+    sequence: Sequence,
+    /// The part of the sequence counted, in its time: `None` from 0.
+    range: Option<Range>,
+    /// M2's shape, one clip at the sequence's start: the part of its trim
+    /// counted, from `from`, in its media's time.
+    one: Option<Range>,
     output: Output,
     blur: bool,
 }
 
 impl Frames {
-    /// The frames of `project`'s render from `from` (the argument
-    /// `arg`, the clip's media time), the trim's start when `None`.
+    /// The frames of `project`'s render from `from` (the argument `arg`):
+    /// for one clip at the sequence's start, the clip's media time (the
+    /// trim's start when `None`); for any other sequence, its own time
+    /// (0 when `None`).
     pub fn new(project: &Project, from: Option<Time>, arg: &str) -> Result<Frames, ToolError> {
         let sequence = project.the_sequence();
-        let trim = project.the_clip().source;
-        let start = from.unwrap_or(trim.start);
-        if start < trim.start || start >= trim.end {
-            return Err(
-                ToolError::new(codes::OUT_OF_RANGE, "is outside the clip's trim")
-                    .at(arg)
-                    .valid(format!(
-                        "from {} s to before {} s, the trim",
-                        still::seconds(trim.start),
-                        still::seconds(trim.end)
-                    )),
-            );
-        }
-        let trim = Range {
-            start,
-            end: trim.end,
+        let (range, one) = match project.single_clip("") {
+            Ok(clip) => {
+                let trim = clip.source;
+                let start = from.unwrap_or(trim.start);
+                if start < trim.start || start >= trim.end {
+                    return Err(
+                        ToolError::new(codes::OUT_OF_RANGE, "is outside the clip's trim")
+                            .at(arg)
+                            .valid(format!(
+                                "from {} s to before {} s, the trim",
+                                still::seconds(trim.start),
+                                still::seconds(trim.end)
+                            )),
+                    );
+                }
+                let into = start
+                    .checked_sub(trim.start)
+                    .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
+                let range = from.map(|_| Range {
+                    start: into,
+                    end: clip.end(),
+                });
+                (
+                    range,
+                    Some(Range {
+                        start,
+                        end: trim.end,
+                    }),
+                )
+            }
+            Err(_) => {
+                let end = sequence.end();
+                let range = match from {
+                    Some(t) if t < Time::ZERO || t >= end => {
+                        return Err(
+                            ToolError::new(codes::OUT_OF_RANGE, "is outside the sequence")
+                                .at(arg)
+                                .valid(format!(
+                                    "from 0 s to before {} s, the sequence",
+                                    still::seconds(end)
+                                )),
+                        );
+                    }
+                    Some(t) => Some(Range { start: t, end }),
+                    None => None,
+                };
+                (range, None)
+            }
         };
-        let plan = FramePlan::new(trim, sequence.rate)
+        let plan = SequencePlan::new(sequence, range, &|_| None)
             .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
         Ok(Frames {
             plan,
-            trim,
+            sequence: sequence.clone(),
+            range,
+            one,
             output: sequence.output,
             blur: sequence.export.motion_blur,
         })
     }
 
-    /// These frames ended where the media's camera's pair ends, `end`
-    /// ([`Renderer::end`]), when it ends before the trim: the export's
-    /// rule (`spherecut_export::plan::ended_at`, the player's), so that the
-    /// last frame, the valid times and a sheet's spread are those of the
-    /// frames the export makes (the M3.11 review's R6). A pair that ends at
-    /// or before the first frame is `out_of_range` at `arg`.
-    pub fn ended_at(self, end: Option<Time>, arg: &str) -> Result<Frames, ToolError> {
-        let trim = spherecut_export::plan::ended_at(self.trim, end);
-        if trim == self.trim {
-            return Ok(self);
+    /// These frames with each camera's pair's clips ended where the pair
+    /// ends, `end` of its media ([`Renderer::end`]), when it ends before
+    /// the clip's trim: the export's rule (`SequencePlan::new`, the
+    /// player's), so that the last frame, the valid times and a sheet's
+    /// spread are those of the frames the export makes (the M3.11
+    /// review's R6). For one clip at the sequence's start, a pair that
+    /// ends at or before the first frame is `out_of_range` at `arg`, as
+    /// before; in a longer sequence the frames past a pair's end show
+    /// what is under its clip.
+    pub fn ended(
+        self,
+        end: &dyn Fn(MediaId) -> Option<Time>,
+        arg: &str,
+    ) -> Result<Frames, ToolError> {
+        let ended = |c: &Clip| end(c.media);
+        if let Some(one) = self.one {
+            let media = self.plan.segments().iter().find_map(|s| s.shot.media());
+            let trim = spherecut_export::plan::ended_at(one, media.and_then(end));
+            if trim == one {
+                return Ok(self);
+            }
+            if trim.end <= trim.start {
+                return Err(ToolError::new(
+                    codes::OUT_OF_RANGE,
+                    format!(
+                        "is at or past the end of the camera's pair, which ends at {} s, where \
+                         its shorter lens ends",
+                        still::seconds(trim.end)
+                    ),
+                )
+                .at(arg)
+                .valid(format!("before {} s", still::seconds(trim.end))));
+            }
+            let plan = SequencePlan::new(&self.sequence, self.range, &ended)
+                .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
+            return Ok(Frames {
+                plan,
+                one: Some(trim),
+                ..self
+            });
         }
-        if trim.end <= trim.start {
-            return Err(ToolError::new(
-                codes::OUT_OF_RANGE,
-                format!(
-                    "is at or past the end of the camera's pair, which ends at {} s, where its \
-                     shorter lens ends",
-                    still::seconds(trim.end)
-                ),
-            )
-            .at(arg)
-            .valid(format!("before {} s", still::seconds(trim.end))));
-        }
-        let plan = FramePlan::new(trim, self.plan.rate())
+        let plan = SequencePlan::new(&self.sequence, self.range, &ended)
             .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
-        Ok(Frames { plan, trim, ..self })
+        Ok(Frames { plan, ..self })
     }
 
     pub fn count(&self) -> u64 {
@@ -445,6 +547,20 @@ impl Frames {
         f64::from(w) / f64::from(h.max(1))
     }
 
+    /// The media the frames show, in the order they first show it.
+    pub fn media(&self) -> Vec<MediaId> {
+        self.plan.media()
+    }
+
+    /// Where the render starts: for one clip at the sequence's start, the
+    /// media time its first frame shows; else the sequence's time.
+    pub fn start(&self) -> Time {
+        match self.one {
+            Some(one) => one.start,
+            None => self.plan.sequence_time(0).unwrap_or(Time::ZERO),
+        }
+    }
+
     /// The frame on screen at `when` in the render (the last that starts
     /// at or before a time), or `None` past its end.
     pub fn at(&self, when: TimeSpec) -> Option<u64> {
@@ -462,26 +578,99 @@ impl Frames {
 
     /// Frame `n`'s time in the render.
     pub fn shown(&self, n: u64) -> Time {
-        self.plan.sequence_time(n).unwrap_or(Time::ZERO)
+        self.plan.export_time(n).unwrap_or(Time::ZERO)
     }
 
-    /// The media time frame `n` shows.
-    pub fn source(&self, n: u64) -> Time {
-        self.plan.source_time(n).unwrap_or(Time::ZERO)
+    /// The media frame `n` shows and the time in it; `None` in a gap.
+    pub fn source(&self, n: u64) -> Option<(MediaId, Time)> {
+        let media = self.plan.shot(n)?.media()?;
+        let t = self.plan.source_time(n).ok().flatten()?;
+        Some((media, t))
     }
 
-    /// The views frame `n` is rendered through at `size`.
+    /// The views frame `n` is rendered through at `size`: its clip's, at
+    /// the media time it shows; none in a gap.
     pub fn views(&self, project: &Project, n: u64, size: (u32, u32)) -> FrameViews {
-        let clip = project.the_clip();
+        let shown = self
+            .plan
+            .shot(n)
+            .and_then(|s| s.clip())
+            .and_then(|c| project.clip(c))
+            .zip(self.plan.source_time(n).ok().flatten());
+        let Some((clip, t)) = shown else {
+            return FrameViews {
+                size,
+                views: Vec::new(),
+                capped: false,
+            };
+        };
         frame_views_at(
             &clip.view,
             project.targets(),
             &self.output,
             size,
-            self.source(n).to_secs_f64(),
+            t.to_secs_f64(),
             self.rate().frame_duration().to_secs_f64(),
             self.blur,
         )
+    }
+}
+
+/// A gap's frame: black, at `size` in `depth`, as the export's gap is.
+pub fn black(size: (u32, u32), depth: Depth) -> Image {
+    let samples = 3 * size.0 as usize * size.1 as usize;
+    Image {
+        width: size.0,
+        height: size.1,
+        pixels: match depth {
+            Depth::Eight => Pixels::Rgb8(vec![0; samples]),
+            Depth::Sixteen => Pixels::Rgb16(vec![0; samples]),
+            Depth::Linear => Pixels::LinearF32(vec![0.0; samples]),
+        },
+    }
+}
+
+/// Each media a render's frames show, open for stills.
+#[derive(Debug)]
+pub struct Renderers<'g> {
+    open: Vec<(MediaId, Renderer<'g>)>,
+}
+
+impl<'g> Renderers<'g> {
+    /// `media` of `loaded`, each opened by [`Renderer::open`].
+    pub fn open(
+        loaded: &Loaded,
+        media: &[MediaId],
+        arg: &str,
+        gpu: &'g Gpu,
+        stop: &still::Stop,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<Renderers<'g>, Unopened> {
+        let mut open = Vec::with_capacity(media.len());
+        for &id in media {
+            let file = loaded.file(id).ok_or_else(|| {
+                Unopened::Refused(ToolError::internal(format!("media {id} isn't loaded")))
+            })?;
+            open.push((id, Renderer::open(file, arg, gpu, stop, warnings)?));
+        }
+        Ok(Renderers { open })
+    }
+
+    /// Where media `id`'s camera's pair ends ([`Renderer::end`]).
+    pub fn end(&self, id: MediaId) -> Option<Time> {
+        self.open
+            .iter()
+            .find(|(m, _)| *m == id)
+            .and_then(|(_, r)| r.end())
+    }
+
+    /// Media `id`'s renderer.
+    pub fn get(&mut self, id: MediaId) -> Result<&mut Renderer<'g>, ToolError> {
+        self.open
+            .iter_mut()
+            .find(|(m, _)| *m == id)
+            .map(|(_, r)| r)
+            .ok_or_else(|| ToolError::internal(format!("media {id} isn't open")))
     }
 }
 
@@ -562,7 +751,7 @@ impl<'g> Renderer<'g> {
     /// or refused at `arg` as the export refuses it, before any seek, when
     /// the frame lock refuses its lenses.
     pub fn open(
-        loaded: &Loaded,
+        loaded: &MediaFile,
         arg: &str,
         gpu: &'g Gpu,
         stop: &still::Stop,

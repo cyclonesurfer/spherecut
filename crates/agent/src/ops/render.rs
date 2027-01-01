@@ -2,13 +2,15 @@
 //! would be, then queued as a job, answering within a second with
 //! nothing rendered yet; `job` ([`super::job`]) follows it.
 //!
-//! The checks, in order: the project (from any root) and its clip's
-//! media, there beneath the roots and the same file, and not one the
-//! export refuses (`sequence::refuse`: an EAC pair, an equirect source of
-//! a camera's pair, a camera the table refuses; and `sequence::refuse_lock`,
-//! a camera's pair whose lenses the frame lock refuses); the output's folder
-//! beneath the write root, with nothing at the name and no render
-//! waiting to write it; the range within the trim; the preset, frames
+//! The checks, in order: the project (from any root) and each media its
+//! sequence uses (m5-plan 4, M5.2), there beneath the roots and the same
+//! file, and not one the export refuses (`sequence::refuse`: an EAC
+//! pair, an equirect source of a camera's pair, a camera the table
+//! refuses; and `sequence::refuse_lock`, a camera's pair whose lenses the
+//! frame lock refuses); the output's folder beneath the write root, with
+//! nothing at the name and no render waiting to write it; the range
+//! within the trim (one clip at the sequence's start, in its file's
+//! time) or the sequence (any other, in its time); the preset, frames
 //! and encoder as [`spherecut_export::prepare`] finds them; and room on
 //! the output's disk. The job then holds the media and the folder by
 //! descriptor, so the export reads and writes what was checked (5.3).
@@ -19,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use spherecut_core::Time;
 use spherecut_core::fs::free_space;
-use spherecut_core::project::{Aspect, CapMode, Edit, Output};
+use spherecut_core::project::{Aspect, CapMode, Edit, Output, Range as Span};
 use spherecut_export::{ExportError, ExportJob};
 use spherecut_render::caps::Pole;
 
@@ -42,7 +44,8 @@ pub struct Request {
     pub draft: bool,
 }
 
-/// Part of the trim, in the clip's file time.
+/// Part of the render: of the trim, in the clip's file time, for one
+/// clip at the sequence's start; else of the sequence, in its time.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Range {
@@ -53,19 +56,14 @@ pub struct Range {
 pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     cx.call.check()?;
     let loaded = sequence::load(cx, "project", &req.project)?;
-    // What the export refuses of the file, refused by name before any
+    // What the export refuses of each file, refused by name before any
     // job: one probe more of every rendered file (M3 plan 14's Q2).
-    let report = super::check::media_report(&loaded, cx)?;
-    sequence::refuse("project", &loaded.media, &report)?;
-    sequence::refuse_lock("project", &loaded, &report, cx)?;
-    let sequence::Loaded {
-        project,
-        media,
-        opened,
-        patches,
-        caps: _,
-    } = loaded;
-    let clip = project.the_clip().clone();
+    for file in &loaded.media {
+        let report = super::check::media_report(file, cx)?;
+        sequence::refuse("project", &file.media, &report)?;
+        sequence::refuse_lock("project", file, &report, cx)?;
+    }
+    let sequence::Loaded { project, media } = loaded;
     cx.call.check()?;
 
     if !is_mp4(&req.output) {
@@ -77,24 +75,50 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     }
     let out = cx.roots.output("output", &req.output)?;
 
+    // The part of the sequence the export takes, in its time.
+    let span = match (&req.range, project.single_clip("")) {
+        (None, _) => None,
+        (Some(r), Ok(clip)) => {
+            let rate = media
+                .iter()
+                .find(|f| f.media.id == clip.media)
+                .map_or(project.the_sequence().rate, |f| f.media.video.rate);
+            let trim = clip.source;
+            let (from, to) = range(r, trim.start, trim.end, rate, Whole::Trim)?;
+            let into = |t: Time| {
+                t.checked_sub(trim.start)
+                    .map_err(|e| ToolError::internal(format!("the range: {e}")))
+            };
+            Some(Span {
+                start: into(from)?,
+                end: into(to)?,
+            })
+        }
+        (Some(r), Err(_)) => {
+            let sequence = project.the_sequence();
+            let (from, to) = range(
+                r,
+                Time::ZERO,
+                sequence.end(),
+                sequence.rate,
+                Whole::Sequence,
+            )?;
+            Some(Span {
+                start: from,
+                end: to,
+            })
+        }
+    };
+    // The export's thread reads each media and cap patch through the
+    // descriptor `load` opened, by its `/proc` path (M3.20): the render's
+    // own copy of the project holds those paths.
     let mut project = project;
-    if let Some(r) = &req.range {
-        let (from, to) = range(r, clip.source.start, clip.source.end, media.video.rate)?;
-        project
-            .apply(&[Edit::SetTrim {
-                clip: clip.id,
-                start: Some(from),
-                end: Some(to),
-            }])
-            .map_err(|e| ToolError::internal(format!("narrowing the trim: {e}")))?;
-    }
-    // The export's thread reads each cap patch through the descriptor
-    // `load` opened, by its `/proc` path, as it reads the media (M3.20):
-    // the render's own copy of the caps holds those paths.
-    let patched = patches.iter().any(Option::is_some);
-    if patched {
-        let mut caps = media.caps.clone();
-        for (pole, opened) in Pole::ALL.into_iter().zip(&patches) {
+    for file in &media {
+        if !file.patches.iter().any(Option::is_some) {
+            continue;
+        }
+        let mut caps = file.media.caps.clone();
+        for (pole, opened) in Pole::ALL.into_iter().zip(&file.patches) {
             let cap = match pole {
                 Pole::Nadir => caps.nadir.as_deref_mut(),
                 Pole::Zenith => caps.zenith.as_deref_mut(),
@@ -107,25 +131,24 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
         }
         project
             .apply(&[Edit::SetCaps {
-                media: media.id,
+                media: file.media.id,
                 caps,
             }])
             .map_err(|e| ToolError::internal(format!("reading the caps' patches: {e}")))?;
     }
     let target = target_of(&project.the_sequence().output);
-    let proc = opened.proc_path().to_path_buf();
     let project = project.reading_media_from(|m| {
-        if m.id == media.id {
-            proc.clone()
-        } else {
-            m.path.clone()
-        }
+        media
+            .iter()
+            .find(|f| f.media.id == m.id)
+            .map_or_else(|| m.path.clone(), |f| f.opened.proc_path().to_path_buf())
     });
 
     let gpu = look::gpu()?;
     let mut job = ExportJob::new(project, out.exact(), (*gpu).clone());
     job.exact = true;
     job.draft = req.draft;
+    job.range = span;
     let prepared = spherecut_export::prepare(&job).map_err(|e| prepare_error(&e))?;
     let needed = spherecut_export::needed_bytes(&job, &prepared).map_err(|e| prepare_error(&e))?;
     let mut warnings = Vec::new();
@@ -150,18 +173,25 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     let mut paths = vec![
         (out.exact(), output.clone()),
         (out.dir().to_path_buf(), folder_named),
-        (proc, PathBuf::from(sequence::media_named(media.id))),
     ];
-    for (pole, opened) in Pole::ALL.into_iter().zip(&patches) {
-        if let Some(o) = opened {
-            paths.push((
-                o.proc_path().to_path_buf(),
-                PathBuf::from(sequence::patch_named(media.id, pole)),
-            ));
+    let mut held = Vec::new();
+    for file in media {
+        let id = file.media.id;
+        paths.push((
+            file.opened.proc_path().to_path_buf(),
+            PathBuf::from(sequence::media_named(id)),
+        ));
+        for (pole, opened) in Pole::ALL.into_iter().zip(&file.patches) {
+            if let Some(o) = opened {
+                paths.push((
+                    o.proc_path().to_path_buf(),
+                    PathBuf::from(sequence::patch_named(id, pole)),
+                ));
+            }
         }
+        held.push(file.opened);
+        held.extend(file.patches.into_iter().flatten());
     }
-    let mut held = vec![opened];
-    held.extend(patches.into_iter().flatten());
     let (id, ahead) = jobs.submit(
         output.clone(),
         Render {
@@ -198,13 +228,23 @@ fn is_mp4(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("mp4"))
 }
 
-/// `range` within the trim `start`..`end`, at the clip's rate: from and
-/// to default to the trim's ends.
+/// What a render's `range` is part of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Whole {
+    /// The one clip's trim, in its file's time.
+    Trim,
+    /// A longer sequence, in its time.
+    Sequence,
+}
+
+/// `range` within `start`..`end` (the trim, or the sequence), at `rate`
+/// (the clip's, or the sequence's): from and to default to the ends.
 fn range(
     r: &Range,
     start: Time,
     end: Time,
     rate: spherecut_core::FrameRate,
+    whole: Whole,
 ) -> Result<(Time, Time), ToolError> {
     let from = r
         .from
@@ -217,15 +257,20 @@ fn range(
             .map(|t| at("range.to", t, Some(rate)))
             .transpose()?
             .unwrap_or(end);
-    let valid = || format!("from {} to {} s, the trim", seconds(start), seconds(end));
+    let (what, outside) = match whole {
+        Whole::Trim => ("the trim", "is outside the clip's trim"),
+        Whole::Sequence => ("the sequence", "is outside the sequence"),
+    };
+    let valid = || format!("from {} to {} s, {what}", seconds(start), seconds(end));
     for (arg, t) in [("range.from", from), ("range.to", to)] {
         if t < start || t > end {
-            return Err(
-                ToolError::new(codes::OUT_OF_RANGE, "is outside the clip's trim")
-                    .at(arg)
-                    .valid(valid())
-                    .next("set the trim with edit first to render past it"),
-            );
+            let e = ToolError::new(codes::OUT_OF_RANGE, outside)
+                .at(arg)
+                .valid(valid());
+            return Err(match whole {
+                Whole::Trim => e.next("set the trim with edit first to render past it"),
+                Whole::Sequence => e,
+            });
         }
     }
     if from >= to {
@@ -326,14 +371,18 @@ mod tests {
     }
 
     #[test]
-    fn a_range_is_inside_the_trim() {
+    fn a_range_is_inside_the_trim_or_the_sequence() {
         let rate = spherecut_core::FrameRate::FPS_30;
         let s = |x: i64| Time::from_secs(x);
         let t = |x: &str| Some(TimeArg::Text(x.into()));
         let r = |from, to| Range { from, to };
-        assert_eq!(range(&r(None, None), s(1), s(3), rate), Ok((s(1), s(3))));
+        let trim = Whole::Trim;
         assert_eq!(
-            range(&r(t("1.5"), t("60f")), s(1), s(3), rate),
+            range(&r(None, None), s(1), s(3), rate, trim),
+            Ok((s(1), s(3)))
+        );
+        assert_eq!(
+            range(&r(t("1.5"), t("60f")), s(1), s(3), rate, trim),
             Ok((
                 Time::seconds(spherecut_core::Rational::new(3, 2).unwrap()),
                 s(2)
@@ -345,11 +394,15 @@ mod tests {
             (t("2"), t("2"), "range.to"),
             (t("2.5"), t("2"), "range.to"),
         ] {
-            let e = range(&r(from, to), s(1), s(3), rate).unwrap_err();
+            let e = range(&r(from, to), s(1), s(3), rate, trim).unwrap_err();
             assert_eq!(e.code, codes::OUT_OF_RANGE);
             assert_eq!(e.argument.as_deref(), Some(arg));
             assert_eq!(e.valid.as_deref(), Some("from 1 to 3 s, the trim"));
         }
+        // A longer sequence's range is of the sequence, in its time.
+        let e = range(&r(None, t("7")), s(0), s(6), rate, Whole::Sequence).unwrap_err();
+        assert_eq!(e.message, "is outside the sequence");
+        assert_eq!(e.valid.as_deref(), Some("from 0 to 6 s, the sequence"));
     }
 
     #[test]

@@ -433,9 +433,11 @@ fn every_op_of_the_reference_applies_and_undoes_to_what_was_there() {
         let before = load(&p);
         let bytes = std::fs::read(&p).unwrap();
         let args = edit(&p, json!([reference::example(op)]));
+        // add_clip applies from M5.1 on; removing the one clip would
+        // leave a sequence without any, and track 3 holds it.
         let refusal = match op.op {
-            "add_clip" | "remove_clip" => Some("limit"),
-            "remove_media" => Some("in_use"),
+            "remove_clip" => Some("invalid"),
+            "remove_media" | "remove_track" => Some("in_use"),
             _ => None,
         };
         if let Some(code) = refusal {
@@ -465,7 +467,13 @@ fn every_op_of_the_reference_applies_and_undoes_to_what_was_there() {
         }
         assert_eq!(r["revision"], after.revision(), "{}: {r}", op.op);
         assert!(after.revision() > before.revision(), "{}", op.op);
-        assert!(!after.same_content(&before), "{} changed nothing", op.op);
+        // set_link's example unlinks clip 4, which has no link here: it
+        // applies and changes nothing.
+        assert!(
+            op.op == "set_link" || !after.same_content(&before),
+            "{} changed nothing",
+            op.op
+        );
         assert_eq!(r["undo"]["agent_may"], true, "{}: {r}", op.op);
         let u = ok(&tools, "undo", json!({"file": p}));
         assert_eq!(u["undone"], r["label"], "{}: {u}", op.op);

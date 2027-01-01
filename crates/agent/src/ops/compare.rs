@@ -65,7 +65,7 @@ enum Against<'g> {
         path: PathBuf,
         loaded: sequence::Loaded,
         frames: sequence::Frames,
-        renderer: sequence::Renderer<'g>,
+        renderers: sequence::Renderers<'g>,
     },
 }
 
@@ -142,10 +142,17 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
         }
         (None, Some(p)) => {
             let loaded = sequence::load(cx, "against_project", p)?;
+            // `from`'s frames are the sequence's: its media's for one clip
+            // at its start.
+            let rate = match loaded.project.single_clip("") {
+                Ok(c) => loaded.file(c.media).map(|f| f.media.video.rate),
+                Err(_) => None,
+            }
+            .unwrap_or(loaded.project.the_sequence().rate);
             let from = req
                 .from
                 .as_ref()
-                .map(|t| at("from", t, Some(loaded.media.video.rate)))
+                .map(|t| at("from", t, Some(rate)))
                 .transpose()?;
             let frames = sequence::Frames::new(&loaded.project, from, "from")?;
             let ours = f64::from(size.0) / f64::from(size.1.max(1));
@@ -160,12 +167,18 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 )
                 .valid("a project whose output has file's shape"));
             }
-            let renderer =
-                sequence::Renderer::open(&loaded, "against_project", &gpu, &stop, &mut warnings)
-                    .map_err(|u| match u {
-                        sequence::Unopened::Refused(e) => e,
-                        sequence::Unopened::Failed(f) => failed(cx, &f, "against_project"),
-                    })?;
+            let renderers = sequence::Renderers::open(
+                &loaded,
+                &frames.media(),
+                "against_project",
+                &gpu,
+                &stop,
+                &mut warnings,
+            )
+            .map_err(|u| match u {
+                sequence::Unopened::Refused(e) => e,
+                sequence::Unopened::Failed(f) => failed(cx, &f, "against_project"),
+            })?;
             // A camera's pair's frames end where the pair does, as the
             // export's (the M3.11 review's R6).
             let at = if req.from.is_some() {
@@ -173,12 +186,12 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
             } else {
                 "against_project"
             };
-            let frames = frames.ended_at(renderer.end(), at)?;
+            let frames = frames.ended(&|m| renderers.end(m), at)?;
             Against::Project {
                 path: p.clone(),
                 loaded,
                 frames,
-                renderer,
+                renderers,
             }
         }
         (None, None) => return Err(ToolError::internal("nothing to compare against")),
@@ -276,7 +289,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
             Against::Project {
                 loaded,
                 frames,
-                renderer,
+                renderers,
                 ..
             } => {
                 let n = frames.at(TimeSpec::Time(a.shown.time)).ok_or_else(|| {
@@ -287,13 +300,20 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                     .at(arg.as_str())
                     .valid(format!("under {} s", seconds(frames.duration())))
                 })?;
-                let b = renderer
-                    .seek(frames.source(n), &mut warnings)
-                    .map_err(|f| at_time(cx, &f, arg, renderer.info()))?;
-                let views = frames.views(&loaded.project, n, size);
-                let img = renderer
-                    .render(&b, &views, Depth::Sixteen)
-                    .map_err(|f| failed(cx, &f, "against_project"))?;
+                // A gap's frame is black, as the export's.
+                let img = match frames.source(n) {
+                    None => sequence::black(size, Depth::Sixteen),
+                    Some((media, t)) => {
+                        let renderer = renderers.get(media)?;
+                        let b = renderer
+                            .seek(t, &mut warnings)
+                            .map_err(|f| at_time(cx, &f, arg, renderer.info()))?;
+                        let views = frames.views(&loaded.project, n, size);
+                        renderer
+                            .render(&b, &views, Depth::Sixteen)
+                            .map_err(|f| failed(cx, &f, "against_project"))?
+                    }
+                };
                 let shown = FrameTime {
                     time: frames.shown(n),
                     frame: Some(n),
@@ -360,7 +380,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
             Against::File { path, .. } => json!({"file": text::field(&path.to_string_lossy())}),
             Against::Project { path, frames, .. } => json!({
                 "project": text::field(&path.to_string_lossy()),
-                "from": frames.source(0),
+                "from": frames.start(),
             }),
         },
         "size": [size.0, size.1],
