@@ -1124,7 +1124,6 @@ impl AppState {
     /// and View ▸ Raw lenses. A pair shown stitched
     /// ([`AppState::stitched`]) is no raw view.
     pub fn raw_view(&self) -> bool {
-        use spherecut_media::spherical::Projection;
         if self.stitched() {
             return false;
         }
@@ -1133,13 +1132,9 @@ impl AppState {
         if self.reframe.doc.is_none() && self.player_file().is_some_and(crate::proxy::lrv_by_name) {
             return true;
         }
-        self.columns() > 1
-            || self.streams.iter().flatten().any(|i| {
-                !matches!(
-                    i.mapping.projection,
-                    None | Some(Projection::Equirect { .. })
-                )
-            })
+        // One picture is the project's to read, whatever its tag says
+        // (Edit ▸ Treat as equirect, M3 plan 18.2).
+        self.columns() > 1 || (self.tagged_otherwise() && !self.treated_as_equirect())
     }
 
     /// This pass's picture, with the key it is drawn by, for the overview
@@ -1688,15 +1683,17 @@ impl AppState {
             }
         }
         // A camera's pair back to one picture, its lenses shown side by
-        // side (M3 plan 18.2), for any media whose source isn't one.
-        let camera = self
-            .reframe
-            .doc
-            .as_ref()
-            .and_then(Doc::media)
-            .is_some_and(|m| m.source != Source::Equirect {});
+        // side (M3 plan 18.2), for any media whose source isn't one; and
+        // a file shown flat for its metadata alone.
+        let other = self.mistagged()
+            || self
+                .reframe
+                .doc
+                .as_ref()
+                .and_then(Doc::media)
+                .is_some_and(|m| m.source != Source::Equirect {});
         if ui
-            .add_enabled(camera, egui::Button::new(TREAT_AS_EQUIRECT))
+            .add_enabled(other, egui::Button::new(TREAT_AS_EQUIRECT))
             .clicked()
         {
             self.treat_as_equirect();

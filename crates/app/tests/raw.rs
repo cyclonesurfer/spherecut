@@ -6,7 +6,9 @@
 //! black around them. A drag there leaves the view alone, and a notice
 //! says why the pictures aren't stitched, beside the lock's own notice
 //! when the pair can't be locked (M3 plan section 9). The grid equirect
-//! opened after is projected again, with neither notice.
+//! opened after is projected again, with neither notice. A file whose
+//! one picture is tagged with a projection it isn't in opens flat, until
+//! Edit ▸ Treat as equirect makes a project of it.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -18,12 +20,18 @@ use std::time::Duration;
 
 use egui::epaint::ViewportInPixels;
 use egui_kittest::Harness;
-use spherecut_app::SpherecutApp;
-use spherecut_app::notices::{Notice, NoticeKind};
+use egui_kittest::kittest::{NodeT, Queryable};
+use spherecut_app::notices::{Notice, NoticeAction, NoticeKind};
+use spherecut_app::panes::TREATED;
+use spherecut_app::source::TREAT_AS_EQUIRECT;
 use spherecut_app::viewer::{self, RawShown, ViewerResources};
+use spherecut_app::{AppState, SpherecutApp};
+use spherecut_core::project::Source;
 use spherecut_core::{ManualClock, Rational, Time};
 use spherecut_media::backend::{FfmpegBackend, SeekMode};
 use spherecut_media::encode::MuxedAs;
+use spherecut_media::inject::{self, EntryEdit, TrackKind};
+use spherecut_media::spherical::{Projection, write};
 use spherecut_playback::lock::field;
 use spherecut_playback::{LockStatus, PlayerSnapshot};
 use spherecut_render::{Pixels, StillOptions, ViewParams, render_still};
@@ -379,4 +387,218 @@ fn the_raw_view_locks_an_mp4_pair() {
         status == Some(LockStatus::Locked),
     );
     assert_eq!(status, Some(LockStatus::Refused { field: "timing" }));
+}
+
+/// The grid equirect of [`common::grid_clip`] with a tag that isn't its
+/// picture's: a cubemap's, one stream.
+fn mistagged_clip() -> &'static Path {
+    static CLIP: OnceLock<PathBuf> = OnceLock::new();
+    CLIP.get_or_init(|| {
+        let plain = media::write(
+            &Spec {
+                name: "grid-untagged".into(),
+                width: 1024,
+                height: 512,
+                frames: 12,
+                codec: Codec::H264Lossless,
+                ..Spec::default()
+            },
+            common::tmp(),
+        )
+        .unwrap();
+        let cube = Projection::Cubemap {
+            layout: 0,
+            padding: 0,
+        };
+        let out = common::tmp().join("grid-mistagged.mp4");
+        let boxes = EntryEdit {
+            track: TrackKind::Video,
+            boxes: write::sv3d("t", &cube).unwrap(),
+        };
+        inject::inject(&plain, &out, &[boxes]).unwrap();
+        out
+    })
+}
+
+type H = Harness<'static, SpherecutApp>;
+
+/// The viewer's pixels, every notice dismissed so that two windows lay
+/// out alike, and the pointer, which kittest draws, taken away.
+fn viewer_pixels(h: &mut H) -> image::RgbaImage {
+    let s = &mut h.state_mut().state;
+    let kinds: Vec<_> = s.notices.all().iter().map(|n| n.kind.clone()).collect();
+    for k in kinds {
+        s.notices.dismiss(&k);
+    }
+    h.remove_cursor();
+    h.step();
+    h.step();
+    let image = h.render().unwrap();
+    let vp = viewport(h, image.width(), image.height());
+    image::imageops::crop_imm(
+        &image,
+        vp.left_px.unsigned_abs(),
+        vp.top_px.unsigned_abs(),
+        vp.width_px.unsigned_abs(),
+        vp.height_px.unsigned_abs(),
+    )
+    .to_image()
+}
+
+fn same_pixels(a: &image::RgbaImage, b: &image::RgbaImage) -> Result<(), String> {
+    if a.dimensions() != b.dimensions() {
+        return Err(format!("{:?} against {:?}", a.dimensions(), b.dimensions()));
+    }
+    let off: Vec<_> = a
+        .enumerate_pixels()
+        .filter(|(x, y, p)| *p != b.get_pixel(*x, *y))
+        .map(|(x, y, p)| (x, y, p.0, b.get_pixel(x, y).0))
+        .collect();
+    if let (Some(first), Some(last)) = (off.first(), off.last()) {
+        return Err(format!(
+            "{} pixels differ, from {first:?} to {last:?}",
+            off.len()
+        ));
+    }
+    Ok(())
+}
+
+/// Shown flat for its tag: no project and none on its way, the raw view,
+/// one column, and the notice with its button.
+fn flat_for_its_tag(s: &AppState) -> Result<(), String> {
+    if s.reframe.doc.is_some() || s.reframe.pending() {
+        return Err("a project".into());
+    }
+    if !s.raw_view() || s.columns() != 1 {
+        return Err("no flat picture".into());
+    }
+    let n = s.notices.get(&NoticeKind::NotEquirect).ok_or("no notice")?;
+    if n.action != Some(NoticeAction::TreatAsEquirect) || !n.impact.contains("a cubemap") {
+        return Err(format!("the notice is {n:?}"));
+    }
+    Ok(())
+}
+
+/// Shown as an equirect by its project, whose notice says so.
+fn treated(s: &AppState) -> Result<(), String> {
+    let doc = s.reframe.doc.as_ref().ok_or("no project")?;
+    let media = doc.media().ok_or("no media")?;
+    if media.source != (Source::Equirect {}) || media.path != mistagged_clip() {
+        return Err("another media".into());
+    }
+    if s.raw_view() {
+        return Err("shown flat".into());
+    }
+    let n = s.notices.get(&NoticeKind::NotEquirect).ok_or("no notice")?;
+    if n.what != TREATED || n.action.is_some() {
+        return Err(format!("the notice is {n:?}"));
+    }
+    Ok(())
+}
+
+/// Edit ▸ opened, and whether "Treat as equirect" is enabled there.
+fn treat_enabled(h: &mut H) -> Result<(), String> {
+    h.get_by_label("Edit").click();
+    h.step();
+    h.step();
+    if h.get_by_label(TREAT_AS_EQUIRECT)
+        .accesskit_node()
+        .is_disabled()
+    {
+        return Err("Treat as equirect is disabled".into());
+    }
+    Ok(())
+}
+
+fn until_flat(h: &mut H, rs: &egui_wgpu::RenderState) {
+    common::step_until(h, Duration::from_secs(20), "the flat picture", |a| {
+        flat_for_its_tag(&a.state).is_ok() && raw_last(rs).iter().flatten().count() == 1
+    });
+}
+
+fn until_treated(h: &mut H, rs: &egui_wgpu::RenderState) {
+    common::step_until(h, Duration::from_secs(20), "the equirect", |a| {
+        treated(&a.state).is_ok()
+    });
+    common::until_shown(h, rs);
+}
+
+/// A file of one stream tagged as a cubemap, whose picture is the grid
+/// equirect (docs/PROMPT.md's "let me tag a file as equirect when it
+/// isn't"; M3 plan 18.2): it opens flat with no project, and Edit ▸ Treat
+/// as equirect makes an untitled project of it, whose viewer is the
+/// rightly tagged file's byte for byte; the window exports it; saved and
+/// opened again it is still treated so, and the file opened by itself is
+/// flat again, where the notice's button does what the menu does.
+/// Controls: the flat check on the treated file and the treated check on
+/// the flat one, the picture check before the menu's click, and the menu
+/// item on the rightly tagged file, disabled.
+#[test]
+fn a_wrongly_tagged_file_is_treated_as_equirect() {
+    let gpu = common::gpu();
+
+    // The rightly tagged file's own window.
+    let rs = common::render_state(&gpu);
+    let mut parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
+    parts.open = vec![common::grid_clip().to_path_buf()];
+    let mut h: H = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
+    common::until_project(&mut h);
+    common::until_shown(&mut h, &rs);
+    let want = viewer_pixels(&mut h);
+    must_fail(
+        "a tagged equirect's Treat as equirect is enabled",
+        treat_enabled(&mut h),
+    );
+    drop(h);
+
+    let rs = common::render_state(&gpu);
+    let mut parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
+    parts.open = vec![mistagged_clip().to_path_buf()];
+    let mut h: H = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
+    until_flat(&mut h, &rs);
+    must_fail("a flat file is treated", treated(&h.state().state));
+    let flat = viewer_pixels(&mut h);
+    must_fail(
+        "the flat picture is the equirect's",
+        same_pixels(&flat, &want),
+    );
+
+    treat_enabled(&mut h).unwrap();
+    h.get_by_label(TREAT_AS_EQUIRECT).click();
+    h.step();
+    until_treated(&mut h, &rs);
+    must_fail("a treated file is flat", flat_for_its_tag(&h.state().state));
+    let got = viewer_pixels(&mut h);
+    same_pixels(&got, &want).unwrap();
+
+    // The window's export of it.
+    let out = common::tmp().join("mistagged-export.mp4");
+    h.state_mut().state.export_span(out.clone(), None, true);
+    common::step_until(&mut h, Duration::from_secs(60), "the export", |a| {
+        !a.state.export.running() && a.state.export.last.is_some()
+    });
+    assert!(
+        matches!(h.state().state.export.last, Some(Ok(_))),
+        "{:?}",
+        h.state().state.export.last
+    );
+    assert!(out.exists());
+
+    // Saved, the file by itself, then the project.
+    let project = common::tmp().join("mistagged.spherecut");
+    h.state_mut().state.save_to(project.clone(), true);
+    common::step_until(&mut h, Duration::from_secs(20), "the save", |a| {
+        !a.state.reframe.pending()
+    });
+    assert!(project.exists());
+    h.state_mut().state.open(mistagged_clip().to_path_buf());
+    until_flat(&mut h, &rs);
+    h.get_by_label(TREAT_AS_EQUIRECT).click();
+    h.step();
+    until_treated(&mut h, &rs);
+    h.state_mut().state.open(project.clone());
+    common::step_until(&mut h, Duration::from_secs(20), "the project", |a| {
+        let doc = a.state.reframe.doc.as_ref();
+        doc.is_some_and(|d| d.path.as_deref() == Some(&project)) && treated(&a.state).is_ok()
+    });
 }

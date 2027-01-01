@@ -7,8 +7,8 @@ questions last. M1's plan reserved D27 to D37 (`docs/design/m1-plan.md`,
 section 0), so each of those lands in its place with its slice, and D38
 came before some of them. M3's plan reserves D60 to D76 for M3's slices
 (`docs/design/m3-plan.md`, section 23), so a number there with no
-heading belongs to a slice not yet built (D74 and D75); D69 came from
-M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D76 from M3.20, D77 from M3.8, D78 from the review-fix slice, D79 from the
+heading belongs to a slice not yet built (D74); D69 came from
+M3.11, D71 and D80 from M3.14, D72 from M3.15, D73 from M3.16, D75 from M3.19, D76 from M3.20, D77 from M3.8, D78 from the review-fix slice, D79 from the
 VA-API stall slice, D81 to D83 from the restart of 2026-12-10, D84 from the tiering slice, D85 from the playback liveness slice, and D86 from the follow-ups to odin's rows. M4's plan takes D100 upward (`docs/design/m4-plan.md`,
 section 13), while M3 keeps D80 to D99. Superseded
 entries stay and say so.
@@ -88,6 +88,7 @@ Index:
 - D71. LRV proxies: a camera's LRV played as two halves of its one stream, on the master's frames, never for export or agents
 - D72. Exposure and white balance: the overlap's ratio split between the lenses, one zero-phase track per clip analysed as a job, a new camera project analysed as it opens
 - D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
+- D75. DJI without samples: a stitched export by its tag or shape, and a wrong tag put right by the project
 - D76. Nadir and zenith caps: drawn in rig space after the source, a fill from the ring or a PNG patch, loaded off the UI thread by one loader
 - D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 - D78. An independent check on GitHub's runner
@@ -15198,6 +15199,40 @@ covers: a clip opened and closed after its match has landed is not
 untouched. Whether the match is to count clean too is Pat's (PROGRESS.md,
 Waiting on Pat).
 
+## D75. DJI without samples: a stitched export by its tag or shape, and a wrong tag put right by the project
+
+*2027-01-01, M3.19's part that needs no samples. From
+`docs/design/m3-plan.md` 18.2, its D75 (section 23) and Pat's choice of
+2026-11-28 that the one-stream tag comes here. No schema change, no
+tool byte. The plan's raw half of D75 waits for an `.OSV`.*
+
+What:
+
+- **The project's source decides one picture.** A file of one video
+  stream that a project holds as `Source::Equirect` is projected as an
+  equirect whatever its metadata says, as exports and agents already did.
+  With no project, its tag decides, and a tag of another projection shows
+  it flat.
+- **Treat as equirect** on a file shown flat for its tag makes an
+  untitled project of it. It is offered by the Edit menu and by the
+  notice's button, never done by itself, and never for an LRV opened
+  alone, whose picture is a camera's two lenses.
+- **DJI's export.** DJI's metadata with one picture, `.LRF` apart, is a
+  stitched export: its tag or its 2:1 shape gives its layout.
+
+Why: a project already records the source, so the choice is saved with
+no new field, and the window, the export and an agent's `look` can't
+disagree. A flag on the media that overrides the tag would be a second
+place for the same fact. Opening such a file as an equirect at once was
+refused: a real cubemap would show as a smeared sphere with no word.
+
+Cost: the making isn't an undo step; opening the file again is the way
+back. A real cubemap in an agent's project shows smeared in the window
+too, under the notice that says what its metadata says.
+
+Revisit when: a DJI export arrives (dji.md Q6), a raw `.OSV` does, or
+Spherecut projects a cubemap.
+
 ## D76. Nadir and zenith caps: drawn in rig space after the source, a fill from the ring or a PNG patch, loaded off the UI thread by one loader
 
 *2026-12-21, M3.20. From `docs/design/m3-plan.md` 18.3, its D76
@@ -15363,6 +15398,10 @@ side; fs_project's layout is as it was, and M3.18's `fs_eac` binds the
 same group. On lavapipe the shader's uv clamp already held the taps
 in, so that test passes before the fix too; with the clamp cut to a
 quarter it fails before the fix and passes after.
+
+*2027-01-01:* odin's rows passed at 94da554, twice: `caps_on_radv` at
+59.16 dB and 3 LSB at worst, the caps' goldens on both, and P-SHADE at
+0.50 and 1.80 ms with the step compiled in (docs/perf.md).
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 

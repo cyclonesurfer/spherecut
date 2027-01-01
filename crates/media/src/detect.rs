@@ -243,7 +243,11 @@ pub fn guess(
         }
     }
 
-    if g.vendor.is_none() {
+    // A file with DJI's metadata and one picture that isn't the camera's
+    // proxy is a stitched export (docs/formats/dji.md section 6): what it
+    // is, its own tags and shape say, as of any file.
+    let dji_export = g.vendor.as_deref() == Some("DJI") && g.layout == Layout::Unknown;
+    if g.vendor.is_none() || dji_export {
         // A stereo box alone (`st3d` without `sv3d`) is flat 3D.
         if streams.iter().any(|s| {
             s.spherical

@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 21. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 22. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -3347,6 +3347,16 @@ or find the symbol); an amendment's are at its own date.*
       clip 8 a 35° fill and a 35° logo patch were drawn through `spherecut call` and `frame
       --project`; the camera's helmet reaches past 35°, so a cap hides its middle.
     - **Changed in place.** The header's paragraph on section 0 (the items run 1 to 21).
+22. **What M3.19 settled without samples (2027-01-01; D75).** These override 18.2's last
+    sentences and 22.1's M3.19 row, which are not rewritten.
+    - **The one-stream tag.** Amendment 7's hand-on. A file shown flat for its tag has no
+      project to edit, so "Treat as equirect" makes one (`Source::Equirect`, untitled) rather
+      than a `set_source` step; the window then reads one picture by the project's source, not
+      by its tag. The NotEquirect notice carries the button.
+    - **DJI's export.** `detect` gives a file with DJI's metadata and one picture, `.LRF`
+      apart, the layout its tag or 2:1 shape says, where it gave `Unknown`. The test's file is
+      made here; take 12 of the DJI set still settles dji.md's Q6.
+    - **Left.** The raw `.OSV` pair, all of it, for samples.
 
 ## 1. Summary
 

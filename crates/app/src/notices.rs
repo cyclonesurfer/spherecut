@@ -129,6 +129,9 @@ pub const OPEN_MASTER: &str = "Open the master";
 pub enum NoticeAction {
     /// "Stitch it": the media made a camera's stitched pair.
     StitchIt,
+    /// "Treat as equirect": a project made of a file its metadata tags
+    /// with another projection, as one equirect picture (M3 plan 18.2).
+    TreatAsEquirect,
     /// The built-in table's geometry taken (M3 plan 11.4).
     UseTableGeometry,
     /// A new project's default stitch profile undone while its step is on
@@ -526,6 +529,9 @@ impl Notices {
                             if let Some(a) = n.action {
                                 let label = match a {
                                     NoticeAction::StitchIt => crate::source::STITCH_IT,
+                                    NoticeAction::TreatAsEquirect => {
+                                        crate::source::TREAT_AS_EQUIRECT
+                                    }
                                     NoticeAction::UseTableGeometry => USE_IT,
                                     NoticeAction::UndoProfile => crate::profile::UNDO,
                                     NoticeAction::PlayProxy => PLAY_LRV,

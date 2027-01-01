@@ -347,6 +347,14 @@ open contour across the bottom of the circle, its first point repeated) [2].
   ratio plus the `Model`/encoder strings, and **ask the user** to confirm.
   The `djmd` track probably does not survive export. **[U]** (sample #12).
 
+- **Spherecut's M3 state (2027-01-01, M3.19 without samples).** A file with
+  DJI's metadata, one picture and a name other than `.LRF` is taken as a
+  stitched export: equirect by its tag, or by its 2:1 shape with a
+  `not_equirect` warning in a project. This is tested on a file made by
+  Spherecut with an empty `camd` box, not on a real export (Q6). One whose
+  tag names another projection is put right by "Treat as equirect". A raw
+  `.OSV` pair isn't stitched; it is named as one and shown as its lenses.
+
 ## 7. FFmpeg behaviour
 
 - `libavformat/mov.c` (master 179d083) has no `djmd`/`dbgi`/`camd`/OSV-specific

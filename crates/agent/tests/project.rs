@@ -794,6 +794,77 @@ fn a_project_is_made_of_an_untagged_clip_with_a_warning() {
     assert_eq!(r["warnings"], json!([]), "{r}");
 }
 
+/// DJI's stitched export (docs/formats/dji.md section 6; M3 plan 18.2's
+/// path without samples): a file with DJI's `camd` box and one 2:1
+/// picture, tagged or not, is probed as an equirect of DJI's; its project
+/// takes it as one, `set_source` tags it so, and look renders it. Only
+/// the untagged one warns. Controls: the same box on a 16:9 picture isn't
+/// an equirect, nor is the 2:1 one named as the camera's proxy (`.LRF`).
+#[test]
+fn a_dji_export_is_an_equirect() {
+    let _t = timed("a_dji_export_is_an_equirect");
+    let dir = TempDir::new("dji-export");
+    let tools = dir.tools();
+    let export = |name: &str, width: u32, spherical: bool, ext: &str| -> PathBuf {
+        let spec = Spec {
+            name: name.into(),
+            width,
+            height: 128,
+            frames: 10,
+            spherical,
+            ..Spec::default()
+        };
+        let plain = media::write(&spec, &dir.path("plain")).unwrap();
+        let mut bytes = std::fs::read(plain).unwrap();
+        bytes.extend_from_slice(&[0, 0, 0, 16]);
+        bytes.extend_from_slice(b"camd\0\0\0\0\0\0\0\0");
+        put(&dir, &format!("{name}.{ext}"), &bytes)
+    };
+    let equirect = |path: &Path| -> Result<(), String> {
+        let r = ok(&tools, "probe", json!({"files": [path]}));
+        let r = &r["files"][0];
+        if r["projection"] != "equirect" || r["camera_detail"]["vendor"] != "DJI" {
+            return Err(r.to_string());
+        }
+        Ok(())
+    };
+    for (name, spherical) in [("tagged", true), ("untagged", false)] {
+        let clip = export(name, 256, spherical, "mp4");
+        equirect(&clip).unwrap();
+        let p = dir.path(&format!("{name}.spherecut"));
+        let r = ok(
+            &tools,
+            "project",
+            json!({"file": p, "create": {"media": clip}}),
+        );
+        let warned = r["warnings"].as_array().unwrap();
+        assert_eq!(warned.is_empty(), spherical, "{name}: {r}");
+        assert!(
+            warned.iter().all(|w| w["code"] == codes::NOT_EQUIRECT),
+            "{name}: {r}"
+        );
+        ok(
+            &tools,
+            "edit",
+            edit(&p, json!([set_source(1, json!({"kind": "equirect"}))])),
+        );
+        assert_eq!(load(&p).media()[0].source, Source::Equirect {});
+        ok(
+            &tools,
+            "look",
+            json!({"project": p, "times": ["0f"], "size": 256}),
+        );
+    }
+    must_fail(
+        "a 16:9 picture is an equirect",
+        equirect(&export("wide", 228, false, "mp4")),
+    );
+    must_fail(
+        "DJI's proxy is an equirect",
+        equirect(&export("proxy", 256, false, "LRF")),
+    );
+}
+
 #[test]
 fn the_summary_and_parts_name_what_the_edits_name() {
     let dir = TempDir::new("parts");

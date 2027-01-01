@@ -407,9 +407,11 @@ pub(crate) fn not_equirect_is(report: &ProbeReport, stream: &StreamInfo) -> Opti
             Some(why) => insta360_refused(why),
             None => INSTA360_NO_CALIBRATION.into(),
         }),
-        Some(Layout::DjiDualFisheye) => {
-            Some("DJI dual fisheye, one stream per lens: stitching arrives in M3".into())
-        }
+        Some(Layout::DjiDualFisheye) => Some(
+            "DJI dual fisheye, one stream per lens, which Spherecut can't stitch yet: stitch it \
+                 in DJI's app first"
+                .into(),
+        ),
         Some(Layout::GoProEac) => {
             Some("a GoPro equi-angular cubemap pair (EAC): stitching arrives in M3".into())
         }

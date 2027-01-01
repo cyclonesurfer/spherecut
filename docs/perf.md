@@ -1794,14 +1794,19 @@ the same numbers.
 | `frame <insv>` stitched still, wall time | the `view N: frame … s` lines of `zero_copy_pair_frame_matches_the_copy` and `shared_vulkan_pair_frame_matches_the_copy` (synth's `InsvSpec::small()`, 2 × 384², each run a process of its own, under zero copy and in software) | recorded, no gate | path B's two views 0.29 and 0.28 s against software's 0.25 and 0.26 s, VA-API's 0.26 and 0.25 s against 0.25 and 0.24 s (a run alone, 36 s); both tests passed, each view 0 LSB from software, the reversed binding 92 LSB off, no slot mismatch |
 | The stitch's goldens on RADV | `goldens_on_gpu_match_reference`'s `dfish_seam` and `dfish_views` rows, and `rung2_on_radv` | the rows against their CPU and ideal references and controls, within the floors lavapipe's runs set (D32's CPU rule; never lavapipe's stored PNGs, which `goldens_on_host_llvmpipe` holds by the other-driver rule); `rung2_on_radv` against lavapipe's pictures by the other-driver rule, the seam difference with its LSB thresholds scaled to the linear light it is held in (D66), and against rung 1 by the reference rule | two checks failed: the poles' implicit-LOD control, 0 pixels past 2/255 where it must be over 0, and `rung2_on_radv`'s seam difference on the count, 6 and 7 pixels past 4 LSB (at most 6 and 5) under the rule before unit (e) scaled it; every other RADV row met its checks, and `goldens_on_host_llvmpipe` passed. Unit (e) changed both checks in the tests (D66), and odin's rerun at aef3e69 (PR #41) passed all three rows twice, as PROGRESS's M3.7 note gives |
 
-M3.20 on odin (the nadir and zenith caps, DECISIONS D76): pending.
-The rows owed, each run by `cargo xtask hw-test --no-tier1` with
-`--only` for each: `caps_on_radv` (the caps' pictures on RADV against
-lavapipe's by D32's other-driver rule, the mirrored patch its control),
-the caps' rows in `goldens_on_gpu_match_reference` and
-`goldens_on_host_llvmpipe`, `rung2_on_radv` with the cap step compiled
-in, and `bench_stitch_pass`'s P-SHADE (within 0.8 ms at 1080p and 2.0
-ms at 4K) with its two caps-on cases recorded.
+M3.20 on odin (the nadir and zenith caps, DECISIONS D76), 2027-01-01 at
+94da554, Mesa 26.2.7, twice (`hw-reports/m320-94da554d/`): all five
+tests passed both times. `caps_on_radv`: 12 pictures, worst 59.16 dB and
+3 LSB from lavapipe's. `rung2_on_radv` with the cap step compiled in: 87
+pictures, worst 51.55 dB and 5.87 LSB. `bench_stitch_pass`, medians of 3:
+
+| Stitch pass | 1920x1080 | 3840x2160 |
+|---|---|---|
+| No cap (P-SHADE: at most 0.8 and 2.0 ms) | 0.50 / 0.50 ms | 1.80 / 1.80 ms |
+| A 35° nadir patch, looking down (recorded, no gate) | 0.54 / 0.54 ms | 2.08 / 2.08 ms |
+| A 35° nadir fill, looking down (recorded, no gate) | 0.72 / 0.71 ms | 2.67 / 2.67 ms |
+
+Before the cap step it read 0.49 and 1.90 ms.
 
 ### Framework 13 Pro (Intel Xe3, Arch)
 

@@ -196,6 +196,11 @@ pub struct Reframe {
     /// The span the player was given since its last open.
     span: Option<PlaySpan>,
     making: Option<Making>,
+    /// The file Edit ▸ Treat as equirect asked a project of, though its
+    /// metadata names another projection (M3 plan 18.2): the making goes
+    /// on for it, where it stops for any other flat picture. Let go with
+    /// the project, so that the same file opened again shows flat.
+    treated: Option<PathBuf>,
     /// "Stitch it"'s job, one at a time.
     stitching: Option<Stitching>,
     loading: Option<(PathBuf, Job<Loaded>)>,
@@ -306,6 +311,7 @@ impl Reframe {
     /// made or loaded. A save under way goes on, for an older project.
     pub(crate) fn let_go(&mut self) {
         self.doc = None;
+        self.treated = None;
         self.generation += 1;
         self.look = Look::Keyed;
         self.applied = None;
@@ -708,6 +714,7 @@ impl AppState {
             crate::profile::push_profile_notice(&mut self.notices, notice);
         }
         self.rig_tick();
+        self.mistag_tick();
         crate::caps::tick(self);
         // The source's notices, set again when there is another project
         // or its revision has changed (an edit, an undo, a redo).
@@ -837,6 +844,7 @@ impl AppState {
     pub(crate) fn notice_action(&mut self, action: NoticeAction) {
         match action {
             NoticeAction::StitchIt => self.stitch_it(),
+            NoticeAction::TreatAsEquirect => self.treat_as_equirect(),
             NoticeAction::UseTableGeometry => self.use_table_geometry(),
             NoticeAction::UndoProfile => {
                 // A look under way kept as key edits is then the step on
@@ -954,10 +962,91 @@ impl AppState {
         }
     }
 
+    /// Whether an open stream's metadata names a projection other than
+    /// equirect.
+    pub(crate) fn tagged_otherwise(&self) -> bool {
+        self.streams.iter().flatten().any(|i| {
+            !matches!(
+                i.mapping.projection,
+                None | Some(Projection::Equirect { .. })
+            )
+        })
+    }
+
+    /// Whether the open file is one picture shown flat for its metadata
+    /// alone, which Edit ▸ Treat as equirect makes a project of (M3 plan
+    /// 18.2): one stream, tagged with another projection, with no project
+    /// and none on its way. An LRV opened alone is none: its picture is a
+    /// camera's two lenses.
+    pub fn mistagged(&self) -> bool {
+        self.reframe.doc.is_none()
+            && !self.reframe.pending()
+            && self.columns() == 1
+            && self.snapshot.state != PlayState::Failed
+            && self
+                .player_file()
+                .is_some_and(|p| !crate::proxy::lrv_by_name(p))
+            && self.tagged_otherwise()
+    }
+
+    /// Whether the open project holds its file's one picture as equirect,
+    /// whatever the file's metadata says: the project's source decides,
+    /// as it does for an export and for agents (M3 plan 18.2).
+    pub(crate) fn treated_as_equirect(&self) -> bool {
+        self.columns() == 1
+            && self
+                .reframe
+                .doc
+                .as_ref()
+                .and_then(Doc::media)
+                .is_some_and(|m| {
+                    m.source == (Source::Equirect {})
+                        && self.player_file() == Some(m.path.as_path())
+                })
+    }
+
+    /// The NotEquirect notice kept to what the window shows: the button
+    /// that treats the file as equirect while it is flat for its tag, and
+    /// what the project does with it once it is treated so.
+    fn mistag_tick(&mut self) {
+        if self.notices.get(&NoticeKind::NotEquirect).is_none() {
+            return;
+        }
+        if self.treated_as_equirect() {
+            let said = self
+                .notices
+                .get(&NoticeKind::NotEquirect)
+                .is_some_and(|n| n.what == crate::panes::TREATED);
+            if !said
+                && let Some(p) = self
+                    .streams
+                    .iter()
+                    .flatten()
+                    .find_map(|i| i.mapping.projection.clone())
+            {
+                self.notices.push(crate::panes::treated_notice(&p));
+            }
+        } else {
+            let action = self.mistagged().then_some(NoticeAction::TreatAsEquirect);
+            self.notices.set_action(&NoticeKind::NotEquirect, action);
+        }
+    }
+
     /// Edit ▸ Treat as equirect (M3 plan 18.2): the open project's media
     /// made one picture, one step under [`TREAT_AS_EQUIRECT`], for a media
-    /// whose source isn't already; "Stitch it" is then the way back.
+    /// whose source isn't already; "Stitch it" is then the way back. For a
+    /// file shown flat for its metadata alone ([`AppState::mistagged`]),
+    /// which has no project, an untitled project of it as an equirect:
+    /// opening the file again is the way back, and a saved project keeps
+    /// it.
     pub fn treat_as_equirect(&mut self) {
+        if self.mistagged() {
+            if let Some(path) = self.player_file().map(Path::to_path_buf) {
+                self.reframe.treated = Some(path.clone());
+                self.reframe.making = Some(Making::Opening(path));
+            }
+            return;
+        }
         let Some(media) = self.reframe.doc.as_ref().and_then(Doc::media) else {
             return;
         };
@@ -1041,13 +1130,10 @@ impl AppState {
                         .cloned(),
                     None => {
                         // Pictures shown flat side by side, or a source in
-                        // another projection, have no view to key.
-                        let flat = self.streams.iter().flatten().any(|i| {
-                            !matches!(
-                                i.mapping.projection,
-                                None | Some(Projection::Equirect { .. })
-                            )
-                        });
+                        // another projection, have no view to key,
+                        // but for a file the user treats as equirect.
+                        let flat =
+                            self.tagged_otherwise() && self.reframe.treated.as_ref() != Some(&path);
                         if self.columns() > 1 || flat {
                             return;
                         }

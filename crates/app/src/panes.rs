@@ -387,6 +387,29 @@ pub fn stream_text(info: &VideoStreamInfo) -> String {
     s
 }
 
+/// What a projection other than equirect is called in a notice.
+fn projection_words(p: &Projection) -> String {
+    match p {
+        Projection::Equirect { .. } => "equirect".into(),
+        Projection::Cubemap { .. } => "a cubemap".into(),
+        Projection::Mesh => "a mesh projection".into(),
+        Projection::Other { fourcc } => format!("a projection Spherecut doesn't know ({fourcc})"),
+    }
+}
+
+/// The NotEquirect notice's head once the project treats the file as
+/// equirect.
+pub const TREATED: &str = "Treated as equirect";
+
+/// The notice of a file the open project treats as equirect though its
+/// metadata names projection `p` (M3 plan 18.2).
+pub(crate) fn treated_notice(p: &Projection) -> Notice {
+    Notice::new(NoticeKind::NotEquirect, Severity::Info, TREATED).impact(format!(
+        "its metadata says {}; the project's choice stands, and the file isn't changed",
+        projection_words(p)
+    ))
+}
+
 /// The notices a stream's info calls for (section 7.8).
 pub fn stream_notices(info: &VideoStreamInfo) -> Vec<Notice> {
     use NoticeKind as K;
@@ -397,8 +420,9 @@ pub fn stream_notices(info: &VideoStreamInfo) -> Vec<Notice> {
         Some(p) => v.push(
             Notice::new(K::NotEquirect, Severity::Warning, "Not an equirect source").impact(
                 format!(
-                    "it is {p:?}, shown flat in the raw view: what Spherecut stitches is a \
-                     camera's two-lens file, with its calibration"
+                    "its metadata says {}, so it is shown flat; if it is really a 360 equirect \
+                     picture, treat it as one",
+                    projection_words(p)
                 ),
             ),
         ),

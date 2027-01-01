@@ -1160,7 +1160,8 @@ without waiting.
   make none and say why, and so does a camera's file whose first lens
   can't be opened (the making ends with that open's notice). The window's source edits are `source`'s: "Stitch
   it" (the `StitchIt` notice's button, for an equirect media of a
-  camera's file), "Treat as equirect" (Edit menu), Swap lenses and the
+  camera's file), "Treat as equirect" (Edit menu; for a file shown flat
+  only for its tag it makes the project instead, M3.19), Swap lenses and the
   table's geometry when it supersedes the stored one (11.4), each one
   `set_source` and one undo step through `AppState::edit`.
 * **The Stitch pane** (`stitch`, M3.10, D70), the lower row's third
