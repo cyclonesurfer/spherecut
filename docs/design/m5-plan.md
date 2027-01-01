@@ -85,6 +85,54 @@ and what it replaces, as m3-plan.md's section 0 does.
   is never M2's one clip: `single_clip` refuses it, and it renders as a sequence,
   black and silent.
 
+### Amendment 3 (2027-01-01, M5.3's build)
+
+- **8, the operations' forms.** `insert` and `overwrite` take `track`, `at`, `media`,
+  `source` `{start, end}`, an optional `audio` track and an optional `view` in
+  `add_clip`'s form; without one the clip gets the view a new project starts with, its
+  keys at the source's start (`InitialView::anim`, which `Project::untitled` now uses
+  too). `razor` takes `at` and `tracks` (every track by default; a locked one is left
+  alone); `lift` and `ripple_delete` `clips`; `trim` `clip`, `edge`, `by` and
+  `ripple`; `roll`, `slip` and `slide` `clip` and `by`; `move_clips` `clips`, `by` and
+  `to`; each but `razor` a `linked`, true by default. `at` is the sequence's time and
+  frames, `source` the media's, and `by` a signed time at the sequence's rate (a sign
+  before any of A1's forms, or `[num, den]` with a signed `num`), the only signed time
+  an agent gives. They are the server's ops (`reference::SERVER_OPS`) after
+  `apply_profile`.
+- **8, an operation that changes nothing is refused**, `bad_edit` at `edits[i]`:
+  `out_of_range` where the whole `by` was clamped (naming what stopped it), `invalid`
+  for a razor over a gap or on a cut, a `by` of 0, or a lift of no clip. The agent
+  asked for a change that can't be made, usually from a wrong picture of the timeline;
+  a refusal says so where a warning is easily missed, and a no-op would record a step
+  that does nothing (or, were every edit of a call empty, no step, a result shape of
+  its own).
+- **8, the answer.** `ids` keeps its shape, one entry a wire edit that added
+  something; an insert's or overwrite's new clip comes first, then its sound, then the
+  second halves of the clips it cut (core adds those first). `clamped` lists
+  `{edit, by}`, `by` what was left out with the ask's sign, only where there is a clamp.
+  Each list stops at 15,000 characters and counts the rest (`ids_left_out`,
+  `clamped_left_out`): `RESULT_CHARS` is checked after the save, and a call of many
+  razors could pass it. `outside_trim` leaves out the clips an operation added, moved,
+  trimmed or cut, whose keys and markers stay in the file's time by design (D120,
+  D121). An operation read after an earlier edit of the call was refused isn't
+  planned: the scratch copy isn't what it would be planned on.
+- **8, `project`.** Part `sequence` already was a value of `part`; it now takes `from`
+  and `to` (the sequence's time) and lists the clips that start between them, in time
+  order across the tracks, a page of at most `SEQUENCE_CLIPS` (100) or `VIEW_CHARS` of
+  clips, with `more` and `next_from` as the view part pages keys (a time starts at
+  most one clip a track, so a page always lists some). The summary listed every clip,
+  which a sequence of 10,000 makes a few MB against its few KB: it lists
+  `SUMMARY_CLIPS` (20), track by track, each with its `track`, and `clips_left_out`.
+  No new part value: project.json's words say part sequence's times are the
+  sequence's, the bytes taken from `part`'s description, tools/list 12,286 of 12,288;
+  no raise and no D130.
+- **8, the other ops** m5-plan 8 lists: `link`, `add_track` and `set_track` are
+  M5.1's `set_link`, `add_track` and `set_track`; the transition, speed, nesting,
+  relinking and sequence ops come with M5.8 to M5.12.
+- **10, the end to end test** (an agent's cut rendered as the library exports the same
+  operations' project) takes 6 s here and is a `Why::Cost` line in the heavy set,
+  since M5.2 left Tier 1's total at its limit.
+
 ## 1. Summary
 
 M2 built the project model with room for many sequences, tracks and clips but holds it
