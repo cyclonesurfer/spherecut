@@ -33,7 +33,7 @@ use crate::contract::Warning;
 use crate::error::{ToolError, codes};
 use crate::jobs::Analysis;
 use crate::jobs::Jobs;
-use crate::limits::{EDITS_PER_CALL, LABEL_CHARS};
+use crate::limits::{EDITS_PER_CALL, LABEL_CHARS, PROJECT_EDITS_PER_CALL};
 use crate::{still, text};
 
 #[derive(Debug, Deserialize)]
@@ -59,12 +59,17 @@ pub struct UndoRequest {
 /// The most ids a result lists for one edit; past it, the count.
 const IDS_LISTED: usize = 50;
 
-/// The most characters a result's `ids`, and apart from it its
-/// `clamped`, take: past it, the wire edits left are counted
-/// (`ids_left_out`, `clamped_left_out`), so that a call of many
-/// operations, each of which may add a clip on every track, keeps its
-/// result within `RESULT_CHARS`.
-const LISTED_CHARS: usize = 15_000;
+/// The most characters a result's `ids` take: past it, the wire edits
+/// left are counted (`ids_left_out`), so that a call of many operations,
+/// each of which may add a clip on every track, keeps its result within
+/// `RESULT_CHARS`. Room for `EDITS_PER_CALL` edits of one id each (some
+/// 26 characters an entry), as every call listed them before M5.3.
+const IDS_CHARS: usize = 28_000;
+
+/// The most characters a result's `clamped` takes, past which the clamps
+/// left are counted (`clamped_left_out`): what `IDS_CHARS` leaves of
+/// `RESULT_CHARS` for it, with room for the rest of the result.
+const CLAMPS_CHARS: usize = 4_000;
 
 /// `edit`: `jobs` is the server's, where an exposure match runs as a job
 /// (D72), and `None` for a call that ends with its call (`spherecut
@@ -171,7 +176,11 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     let mut leads: Vec<usize> = Vec::with_capacity(req.edits.len());
     let mut clamps: Vec<(usize, Time)> = Vec::new();
     let mut applied = None;
+    let mut made_edits = 0usize;
     for (i, v) in req.edits.into_iter().enumerate() {
+        // The call's time is checked between edits: a long call's worker
+        // stops at its deadline and lets the project go.
+        cx.call.check()?;
         let op = timeline::operation(v.get("op").and_then(Value::as_str));
         let (list, lead) = match op {
             Some(op) => {
@@ -208,6 +217,18 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
                 (vec![e], 0)
             }
         };
+        made_edits += list.len();
+        if made_edits > PROJECT_EDITS_PER_CALL {
+            return Err(ToolError::new(
+                codes::OUT_OF_RANGE,
+                format!(
+                    "the call's edits up to this one make {made_edits} changes to the project, \
+                     past the {PROJECT_EDITS_PER_CALL} a call may make"
+                ),
+            )
+            .at(format!("edits[{i}]"))
+            .next("nothing was saved; make the operations in calls of their own"));
+        }
         if applied.is_none()
             && let Err(err) = scratch.apply(&list)
         {
@@ -1401,7 +1422,7 @@ fn wire_index(spans: &[usize], core: usize) -> usize {
 /// each wire edit became and `leads` how many of a wire edit's ids go
 /// first (an insert's new clip and its sound, added after the clips it
 /// cut). Each wire edit's list holds at most [`IDS_LISTED`], else their
-/// count; the lists stop at [`LISTED_CHARS`], and the wire edits left
+/// count; the lists stop at [`IDS_CHARS`], and the wire edits left
 /// with ids are counted, the second value.
 fn made(edits: &[Edit], spans: &[usize], leads: &[usize]) -> (Vec<Value>, usize) {
     fn ids<V>(keys: &[Key<V>]) -> Vec<u64> {
@@ -1453,7 +1474,7 @@ fn made(edits: &[Edit], spans: &[usize], leads: &[usize]) -> (Vec<Value>, usize)
             json!({ "edit": i, "count": ids.len() })
         };
         let n = entry.to_string().len();
-        if left_out > 0 || chars + n > LISTED_CHARS {
+        if left_out > 0 || chars + n > IDS_CHARS {
             left_out += 1;
             continue;
         }
@@ -1464,7 +1485,7 @@ fn made(edits: &[Edit], spans: &[usize], leads: &[usize]) -> (Vec<Value>, usize)
 }
 
 /// Each operation's clamp, `(wire index, what was left out)`, as the
-/// result's `clamped` lists it, up to [`LISTED_CHARS`]; the clamps left
+/// result's `clamped` lists it, up to [`CLAMPS_CHARS`]; the clamps left
 /// are counted, the second value.
 fn clamps_listed(clamps: &[(usize, Time)]) -> (Vec<Value>, usize) {
     let mut listed = Vec::new();
@@ -1472,7 +1493,7 @@ fn clamps_listed(clamps: &[(usize, Time)]) -> (Vec<Value>, usize) {
     for (k, (i, t)) in clamps.iter().enumerate() {
         let entry = json!({ "edit": i, "by": proj::time(*t) });
         let n = entry.to_string().len();
-        if chars + n > LISTED_CHARS {
+        if chars + n > CLAMPS_CHARS {
             return (listed, clamps.len() - k);
         }
         chars += n;
@@ -1608,6 +1629,36 @@ mod tests {
         reference::project(reference::media(Path::new("/m/a.mp4")), None)
             .unwrap()
             .0
+    }
+
+    /// A call's `ids` list every one of `EDITS_PER_CALL` edits of one id
+    /// each, as before M5.3 (the M5.3 review's third finding), and stop
+    /// within `IDS_CHARS` when the entries are long, counting the wire
+    /// edits left out. Control: the long entries, given to the same check
+    /// of none left out, fail it.
+    #[test]
+    fn ids_list_a_full_call_of_single_ids_and_stop_at_their_cap() {
+        let marker = |n: u64| Edit::AddMarker {
+            clip: ClipId(4),
+            marker: spherecut_core::project::Marker {
+                id: MarkerId(100_000 + n),
+                at: Time::ZERO,
+                name: String::new(),
+            },
+        };
+        let single: Vec<Edit> = (0..EDITS_PER_CALL as u64).map(marker).collect();
+        let spans = vec![1; single.len()];
+        let leads = vec![0; single.len()];
+        let (listed, left_out) = made(&single, &spans, &leads);
+        assert_eq!((listed.len(), left_out), (EDITS_PER_CALL, 0));
+        // Each wire edit 40 markers: an entry of some 280 characters.
+        let long: Vec<Edit> = (0..(EDITS_PER_CALL as u64) * 40).map(marker).collect();
+        let spans = vec![40; EDITS_PER_CALL];
+        let (listed, left_out) = made(&long, &spans, &leads);
+        let chars: usize = listed.iter().map(|e| e.to_string().len()).sum();
+        assert!(chars <= IDS_CHARS, "{chars}");
+        assert_eq!(listed.len() + left_out, EDITS_PER_CALL);
+        must_fail("the long entries, none left out", left_out == 0);
     }
 
     /// Every example in the reference, in the file's form, but those the

@@ -926,7 +926,26 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
         .map(|(i, c)| (c.at, i, clip(c)))
         .collect();
     all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
-    let (mut count, mut chars) = (0, 0);
+    let track = |t: &Track, clips: Vec<Value>| {
+        json!({
+            "id": t.id.0,
+            "kind": value(&t.kind),
+            "label": text::field(&s.track_label(t)),
+            "name": text::field(&t.name),
+            "muted": t.muted,
+            "locked": t.locked,
+            "clips": clips,
+        })
+    };
+    // The tracks' own entries count toward the page as its clips do: a
+    // name of 200 characters is listed twice (as the label too), and 32
+    // tracks of such names would take half the page.
+    let base: usize = s
+        .tracks
+        .iter()
+        .map(|t| track(t, Vec::new()).to_string().len())
+        .sum();
+    let (mut count, mut chars) = (0, base);
     let mut next_from = None;
     for (at, _, c) in &all {
         let n = c.to_string().len();
@@ -950,17 +969,7 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
         .tracks
         .iter()
         .zip(listed)
-        .map(|(t, clips)| {
-            json!({
-                "id": t.id.0,
-                "kind": value(&t.kind),
-                "label": text::field(&s.track_label(t)),
-                "name": text::field(&t.name),
-                "muted": t.muted,
-                "locked": t.locked,
-                "clips": clips,
-            })
-        })
+        .map(|(t, clips)| track(t, clips))
         .collect();
     let mut out = json!({
         "id": s.id.0,

@@ -466,7 +466,7 @@ pub(crate) fn signed(arg: &str, v: &Value, rate: Option<FrameRate>) -> Result<Ti
             .at(arg)
             .valid(BY_FORMS)
     };
-    match v {
+    let t = match v {
         Value::String(s) => {
             let (minus, rest) = match s.trim().as_bytes().first() {
                 Some(b'-') => (true, &s.trim()[1..]),
@@ -478,7 +478,7 @@ pub(crate) fn signed(arg: &str, v: &Value, rate: Option<FrameRate>) -> Result<Ti
             }
             let t =
                 proj::at(arg, &TimeArg::Text(rest.to_owned()), rate).map_err(|e| bad(e.message))?;
-            Ok(if minus { negative(t) } else { t })
+            if minus { negative(t) } else { t }
         }
         Value::Array(a) => {
             let (Some(num), Some(den), 2) = (
@@ -493,12 +493,19 @@ pub(crate) fn signed(arg: &str, v: &Value, rate: Option<FrameRate>) -> Result<Ti
             }
             Rational::new(num, den)
                 .map(Time::seconds)
-                .map_err(|e| bad(e.to_string()))
+                .map_err(|e| bad(e.to_string()))?
         }
         Value::Object(_) => serde_json::from_value(v.clone())
-            .map_err(|e| bad(format!("doesn't read as the file's time: {e}"))),
-        _ => Err(bad("a bare number is refused".into())),
+            .map_err(|e| bad(format!("doesn't read as the file's time: {e}")))?,
+        _ => return Err(bad("a bare number is refused".into())),
+    };
+    // The operations clamp a move by its size, `-by` for one to the left:
+    // a time whose negation doesn't fit (a numerator of i64::MIN) would
+    // skip the clamp, so it is refused here, as past any move.
+    if Time::ZERO.checked_sub(t).is_err() {
+        return Err(bad("is past any move a sequence holds".into()));
     }
+    Ok(t)
 }
 
 /// `-t`: every time `look::time` gives is small enough to negate.
@@ -514,6 +521,25 @@ mod tests {
 
     use crate::ops::look;
     use crate::reference;
+
+    /// A `by` whose negation doesn't fit is refused, never handed to the
+    /// clamp, which would read its size as 0 (the M5.3 review's fifth
+    /// finding). Control: one more than it reads.
+    #[test]
+    fn a_by_of_the_least_numerator_is_refused() {
+        for v in [
+            json!([i64::MIN, 1]),
+            json!({"exact": format!("{}", i64::MIN)}),
+        ] {
+            let e = signed("edits[0].by", &v, None).unwrap_err();
+            assert_eq!(e.code, codes::BAD_ARGUMENT, "{v}: {e:?}");
+            assert!(e.message.contains("past any move"), "{v}: {e:?}");
+        }
+        must_fail(
+            "a numerator of i64::MIN + 1, refused",
+            signed("edits[0].by", &json!([i64::MIN + 1, 1]), None).is_err(),
+        );
+    }
 
     fn project() -> Project {
         reference::project(reference::media(std::path::Path::new("/m/a.mp4")), None)
@@ -552,6 +578,70 @@ mod tests {
         must_fail(
             "look's time of \"-10f\"",
             look::time("t", &TimeArg::Text("-10f".into())),
+        );
+    }
+
+    /// In a 30 fps sequence, a 25 fps file's clip: an insert's `at`
+    /// counts the sequence's frames and its `source` the file's, and a
+    /// trim's `by` on that clip the sequence's (the M5.3 review's fourth
+    /// finding: every other fixture is 30 fps throughout, where reading
+    /// either at the other's rate passes). Control: the same check of the
+    /// times read at the other rates fails.
+    #[test]
+    fn frames_count_the_sequences_rate_for_at_and_by_and_the_files_for_source() {
+        let mut p = project();
+        let mut slow = reference::media(std::path::Path::new("/m/b.mp4"));
+        slow.video.rate = FrameRate::FPS_25;
+        p.apply(&[spherecut_core::project::Edit::AddMedia { media: slow }])
+            .unwrap();
+        let b = p
+            .media()
+            .iter()
+            .find(|m| m.video.rate == FrameRate::FPS_25)
+            .unwrap()
+            .id;
+        let a = read(
+            0,
+            "insert",
+            json!({"op": "insert", "track": 3, "at": "30f", "media": b.0,
+                   "source": {"start": "5f", "end": "30f"}}),
+            &p,
+        )
+        .unwrap();
+        let What::Lay { at, cut, .. } = &a.what else {
+            panic!("{a:?}")
+        };
+        let secs = |t: Time| t.to_secs_f64();
+        let read_at = (
+            secs(*at),
+            secs(cut.clip.source.start),
+            secs(cut.clip.source.end),
+        );
+        let expected = |r: (f64, f64, f64)| {
+            (r.0 - 1.0).abs() < 1e-12 && (r.1 - 0.2).abs() < 1e-12 && (r.2 - 1.2).abs() < 1e-12
+        };
+        assert!(expected(read_at), "{read_at:?}");
+        must_fail(
+            "at read at the file's rate and source at the sequence's",
+            expected((30.0 / 25.0, 5.0 / 30.0, 1.0)),
+        );
+        let planned = a.plan(0, &p).unwrap();
+        p.apply(&planned.edits).unwrap();
+        let clip = p.clips().find(|c| c.media == b).map(|c| c.id).unwrap();
+        let t = read(
+            1,
+            "trim",
+            json!({"op": "trim", "clip": clip.0, "edge": "tail", "by": "-5f"}),
+            &p,
+        )
+        .unwrap();
+        let What::Trim { by, .. } = t.what else {
+            panic!("{t:?}")
+        };
+        assert!((secs(by) + 5.0 / 30.0).abs() < 1e-12, "{}", secs(by));
+        must_fail(
+            "by read at the file's rate",
+            (secs(by) + 5.0 / 25.0).abs() < 1e-12,
         );
     }
 

@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use spherecut_agent::error::codes;
-use spherecut_agent::limits::{SEQUENCE_CLIPS, SUMMARY_CLIPS};
+use spherecut_agent::limits::{
+    EDITS_PER_CALL, PROJECT_EDITS_PER_CALL, SEQUENCE_CLIPS, SUMMARY_CLIPS,
+};
 use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError, reference};
@@ -555,6 +557,37 @@ fn a_clamp_is_reported_and_a_plan_of_nothing_is_refused() {
         "the call without the refused edit left the file as it was",
         std::fs::read(&p).unwrap() == bytes,
     );
+
+    // After an operation that made several of core's edits, a refusal
+    // still names its own wire index, never a count of core's edits.
+    let bytes = std::fs::read(&p).unwrap();
+    let args = edit(
+        &p,
+        json!([
+            {"op": "insert", "track": 3, "at": "2", "media": 12,
+             "source": {"start": "5", "end": "6"}, "audio": 13},
+            {"op": "set_trim", "clip": 19, "end": "8.5"},
+            {"op": "roll", "clip": 99, "by": "1f"},
+        ]),
+    );
+    let e = call(&tools, "edit", args).unwrap_err();
+    assert_eq!(e.code, codes::BAD_EDIT, "{e:?}");
+    assert_eq!(e.argument.as_deref(), Some("edits[2]"), "{e:?}");
+    assert!(
+        e.message.starts_with("roll refused, not_found"),
+        "{}",
+        e.message
+    );
+    assert_eq!(std::fs::read(&p).unwrap(), bytes, "the refused call saved");
+    // Control: the insert is more than one of core's edits, so a core
+    // index would differ from the wire's.
+    let mut c = cut(MEDIA_B, 0, 5, 6);
+    c.audio = Some(A1);
+    let made = timeline::insert(&load(&p), V1, s(2), &c)
+        .unwrap()
+        .edits
+        .len();
+    must_fail("the insert is one core edit", made <= 1);
 }
 
 /// `by` is a signed time, refused in words that say so; a form that
@@ -767,4 +800,120 @@ fn a_long_sequence_pages_from_next_from() {
         "{summary}"
     );
     assert_eq!(summary["clips_left_out"], total - SUMMARY_CLIPS);
+}
+
+/// A page that ends inside a time where two clips start (a linked pair
+/// on V2 and A1) leaves both to the next page, which lists both: no clip
+/// is listed twice or missed. Control: the hundredth and hundred-and-
+/// first clips in time order do start together, so the page's end does
+/// fall inside such a time.
+#[test]
+fn a_page_that_ends_among_clips_that_start_together_leaves_them_all_to_the_next() {
+    let dir = TempDir::new("pairs");
+    let tools = dir.tools();
+    let p = dir.timeline("a.spherecut");
+    // One clip on V2 at 12 s (past clip 19's end, so the insert cuts
+    // nothing) makes five before the pairs, so the page's hundredth clip
+    // is the first of a pair.
+    let mut edits = vec![json!({"op": "insert", "track": 14, "at": "12", "media": 1,
+                                "source": {"start": "0", "end": "10f"}})];
+    edits.extend((0..60).map(|i| {
+        json!({"op": "insert", "track": 14, "at": format!("{}f", 600 + 10 * i),
+               "media": 1, "source": {"start": "0", "end": "10f"}, "audio": 13})
+    }));
+    ok(&tools, "edit", edit(&p, json!(edits)));
+    let project = load(&p);
+    let mut starts: Vec<Time> = project.clips().map(|c| c.at).collect();
+    starts.sort_unstable();
+    assert_eq!(starts.len(), 125);
+    must_fail(
+        "the page's end falls between two starts",
+        starts[SEQUENCE_CLIPS - 1] != starts[SEQUENCE_CLIPS],
+    );
+    let mut seen = Vec::new();
+    let mut pages = Vec::new();
+    let mut from: Option<Value> = None;
+    loop {
+        assert!(pages.len() < 5, "too many pages");
+        let mut args = json!({"file": p, "part": "sequence"});
+        if let Some(f) = &from {
+            args["from"] = f.clone();
+        }
+        let q = ok(&tools, "project", args);
+        let listed: Vec<u64> = q["tracks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|t| t["clips"].as_array().unwrap().clone())
+            .map(|c| c["id"].as_u64().unwrap())
+            .collect();
+        pages.push(listed.len());
+        seen.extend(listed);
+        if q["more"] != true {
+            break;
+        }
+        from = Some(q["next_from"].clone());
+    }
+    assert_eq!(
+        pages,
+        [SEQUENCE_CLIPS - 1, 26],
+        "the first page leaves the pair"
+    );
+    let mut unique = seen.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), seen.len(), "a clip listed twice");
+    assert_eq!(seen.len(), starts.len(), "a clip missed");
+}
+
+/// A call whose operations make more than `PROJECT_EDITS_PER_CALL` of
+/// core's edits (each move of V2's eleven clips is eleven) is refused at
+/// the wire edit that passes it, and saves nothing. Control: the same
+/// call without that edit and those after it is taken, so the refusal came
+/// where the count passed, not before. (Moves of a few clips, not
+/// ripples over many: core validates the whole project after each of
+/// its edits, so the test's cost goes with the clips as well as the
+/// edits.)
+#[test]
+fn a_call_past_the_edits_a_call_may_make_is_refused_where_it_passes_them() {
+    let dir = TempDir::new("cap");
+    let tools = dir.tools();
+    let p = dir.timeline("a.spherecut");
+    let laid: Vec<Value> = (0..11)
+        .map(|i| {
+            json!({"op": "insert", "track": 14, "at": format!("{}", 20 + 2 * i), "media": 1,
+                   "source": {"start": "0", "end": "1"}})
+        })
+        .collect();
+    ok(&tools, "edit", edit(&p, json!(laid)));
+    let on_v2: Vec<u64> = load(&p)
+        .track(V2)
+        .map(|(_, t)| t.clips.iter().map(|c| c.id.0).collect())
+        .unwrap();
+    assert_eq!(on_v2.len(), 11);
+    let bytes = std::fs::read(&p).unwrap();
+    let moves: Vec<Value> = (0..EDITS_PER_CALL)
+        .map(|_| json!({"op": "move_clips", "clips": on_v2, "by": "1f"}))
+        .collect();
+    let e = call(&tools, "edit", edit(&p, json!(moves))).unwrap_err();
+    assert_eq!(e.code, codes::OUT_OF_RANGE, "{e:?}");
+    assert!(
+        e.message
+            .contains(&format!("past the {PROJECT_EDITS_PER_CALL}")),
+        "{}",
+        e.message
+    );
+    let i: usize = e
+        .argument
+        .as_deref()
+        .and_then(|a| a.strip_prefix("edits[")?.strip_suffix(']')?.parse().ok())
+        .unwrap_or_else(|| panic!("{e:?}"));
+    assert!(i > 0 && i < moves.len(), "{e:?}");
+    assert_eq!(std::fs::read(&p).unwrap(), bytes, "the refused call saved");
+    // Control: the edits before it fit (a dry run, which plans as the
+    // call does and skips only the save).
+    let mut args = edit(&p, json!(moves[..i]));
+    args["dry_run"] = json!(true);
+    let fits = call(&tools, "edit", args);
+    must_fail("the edits before the refused one, refused", fits.is_err());
 }

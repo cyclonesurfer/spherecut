@@ -380,6 +380,7 @@ fn limit_values() -> Vec<(&'static str, String)> {
         ("LISTED", n(LISTED)),
         ("MAX_PIXELS", format!("2^{}", MAX_PIXELS.trailing_zeros())),
         ("EDITS_PER_CALL", n(EDITS_PER_CALL)),
+        ("PROJECT_EDITS_PER_CALL", n(PROJECT_EDITS_PER_CALL)),
         ("LABEL_CHARS", n(LABEL_CHARS)),
         ("VIEW_KEYS", n(VIEW_KEYS)),
         ("VIEW_CHARS", n(VIEW_CHARS)),

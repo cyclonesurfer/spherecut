@@ -186,6 +186,15 @@ pub const DBFS_FLOOR: f64 = -120.0;
 /// 4.3).
 pub const EDITS_PER_CALL: usize = 1000;
 
+/// The most edits of the project one `edit` call may make once its
+/// operations are planned (M5.3): an operation becomes an edit for every
+/// clip it moves or cuts, so a call of a few ripples near the start of a
+/// long sequence could otherwise make hundreds of thousands, each
+/// validated on the whole project, past the call's time and the history's
+/// size. As many as a sequence holds clips, so one ripple over the whole
+/// of its longest track fits.
+pub const PROJECT_EDITS_PER_CALL: usize = 10_000;
+
 /// The most characters of an `edit` call's label.
 pub const LABEL_CHARS: usize = 200;
 

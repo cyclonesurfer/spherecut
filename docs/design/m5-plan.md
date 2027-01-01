@@ -110,7 +110,7 @@ and what it replaces, as m3-plan.md's section 0 does.
   something; an insert's or overwrite's new clip comes first, then its sound, then the
   second halves of the clips it cut (core adds those first). `clamped` lists
   `{edit, by}`, `by` what was left out with the ask's sign, only where there is a clamp.
-  Each list stops at 15,000 characters and counts the rest (`ids_left_out`,
+  `ids` stops at 28,000 characters and `clamped` at 4,000, each counting the rest (`ids_left_out`,
   `clamped_left_out`): `RESULT_CHARS` is checked after the save, and a call of many
   razors could pass it. `outside_trim` leaves out the clips an operation added, moved,
   trimmed or cut, whose keys and markers stay in the file's time by design (D120,

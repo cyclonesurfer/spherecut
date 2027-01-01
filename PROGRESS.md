@@ -293,8 +293,9 @@ list limit held).
   clip first, then its sound, then the second halves of the clips it
   cut (core adds those first); a razor's second halves. `clamped`
   lists `{edit, by}` where an operation stopped short, `by` what was
-  left out with the ask's sign. Each list stops at 15,000 characters
-  and counts the rest (`ids_left_out`, `clamped_left_out`), since
+  left out with the ask's sign. `ids` stops at 28,000 characters and
+  `clamped` at 4,000, each counting the rest (`ids_left_out`,
+  `clamped_left_out`), since
   `RESULT_CHARS` is checked after the save and a call of many razors
   could pass it. `outside_trim` leaves out the clips an operation
   added, moved, trimmed or cut (a razor's halves both keep the whole
@@ -354,6 +355,43 @@ list limit held).
   `set_link`, `add_track` and `set_track`; the transition, speed,
   nesting, relinking and sequence ops come with M5.8 to M5.12. Core's
   operations and their property tests weren't touched.
+- **Review.** A fresh review found no major bug; its findings, all
+  taken:
+  1. A call's wire edits expand into core edits without a bound (each
+     ripple moves every later clip), and the call's deadline was never
+     checked in that loop: `run` checks it
+     before each wire edit and refuses past `PROJECT_EDITS_PER_CALL`
+     (10,000) of core's edits, `out_of_range` at the edit that passed
+     it, nothing saved. `cut.rs` sends 1,000 moves of V2's eleven clips:
+     refused at `edits[909]`, the 9,999 edits before it taken (control,
+     a dry run). Core validates the whole project after each of its
+     edits, so a call's cost goes with edits times clips: 38 inserts
+     rippling some 270 clips each, 10,000 edits, took 12 s to plan in a
+     debug build. Left for M5.5, where the timeline pane's ripples meet
+     it.
+  2. Part `sequence`'s page budget counted clips only; 32 tracks with
+     names of 200 characters (listed twice, as the label too) took half
+     the page unseen. The tracks' own entries now start the count.
+  3. `ids`'s cap (then 4,000 characters for all lists) cut a call of
+     10,000 single adds short: `ids` stops at 28,000 and `clamped` at
+     4,000, and a unit test fills a call of single ids to its cap.
+  4. No fixture told the sequence's rate from a media's: every test
+     was 30 fps throughout. A unit test reads an insert of a 25 fps
+     file in the 30 fps sequence (`at` at 30, `source` at 25) and a
+     trim's `by` on that clip at 30 (control: the other rates miss).
+  5. A `by` of `i64::MIN` has no negation and read as a clamp of 0
+     size: refused as past any move a sequence holds (control:
+     `i64::MIN + 1` reads).
+  6. Test gaps: a refusal at `edits[2]` after an insert that made
+     several of core's edits names the wire index (control: core's
+     plan of it is more than one edit); a page that ends among a linked
+     pair's two starts leaves both to the next, 99 then 26, no repeat
+     or miss (control: the 100th and 101st clips do start together).
+  Agents' lib tests 121 passed; `cut` 8 (2.6 s, 1.9 s more than
+  before; Tier 1's total, about 693 s after M5.2's move, is near its
+  700), `docs`, `protocol` and `fuzz` pass; `project` 53 passed, 3
+  failed, each this box's JPEG encoder. Clippy on the agent crate and
+  its rustdoc with `-D warnings` clean.
 
 ### M5.2: export, `render` and `frame --project` of a sequence
 

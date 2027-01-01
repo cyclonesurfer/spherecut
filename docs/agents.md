@@ -485,7 +485,8 @@ when a call gives `output` and `project` when it gives `create`, as are
   `insert`'s or `overwrite`'s `ids` are its new clip, then its linked
   sound (with `audio`), then the second halves of the clips it cut; a
   `razor`'s are the second halves, each with the whole clip's keys and
-  markers. `ids` and `clamped` take at most 15,000 characters each;
+  markers. `ids` takes at most 28,000 characters (room for 1,000 edits of
+  one id each) and `clamped` 4,000;
   `ids_left_out` and `clamped_left_out` count the entries left out. An
   operation that would change nothing (all of it clamped, a `razor`
   over a gap or on a cut, a `by` of 0) is refused `bad_edit` at
@@ -1045,6 +1046,7 @@ test; a test checks that each is listed here.
 | `LISTED` | 20 | times a list in `analyze`'s summary gives |
 | `MAX_PIXELS` | 2^27 | the largest picture decoded (D24): over it is `too_large` |
 | `EDITS_PER_CALL` | 1,000 | edits in one `edit`, one undo step |
+| `PROJECT_EDITS_PER_CALL` | 10,000 | changes to the project one `edit` makes once its operations are planned (a ripple is one for every clip it moves) |
 | `LABEL_CHARS` | 200 | characters of an edit's label |
 | `VIEW_KEYS` | 200 | keys a track in a `view` part, and markers or a target's keys in theirs |
 | `VIEW_CHARS` | 30,000 | characters of keys in a `view` part |
