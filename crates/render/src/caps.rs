@@ -178,6 +178,43 @@ pub enum PatchError {
 /// `TooManyPixels` for one past the limits). No word of any error quotes
 /// the file or names the path.
 pub fn load_patch(path: &Path, fingerprint: &Fingerprint) -> Result<Patch, PatchError> {
+    let data = read_patch(path)?;
+    let now = fingerprint_of(&data);
+    if now.bytes != fingerprint.bytes {
+        return Err(PatchError::NotTheFileSet {
+            why: format!("its size is {} bytes, not {}", now.bytes, fingerprint.bytes),
+        });
+    }
+    if now.head != fingerprint.head {
+        return Err(PatchError::NotTheFileSet {
+            why: "its first MiB is different".into(),
+        });
+    }
+    let (w, h, rgba) = decode_png(&data)?;
+    Ok(patch_of_rgba(w, h, &rgba))
+}
+
+/// The fingerprint of the PNG at `path`, to set a cap with: the file read
+/// and decoded as [`load_patch`] reads it, so that one it would refuse is
+/// refused here, in the same words. Never on the UI thread.
+pub fn fingerprint_patch(path: &Path) -> Result<Fingerprint, PatchError> {
+    let data = read_patch(path)?;
+    decode_png(&data)?;
+    Ok(fingerprint_of(&data))
+}
+
+/// The size and the first MiB's hash of a patch's whole bytes, as core's
+/// `media_status` takes a media's.
+fn fingerprint_of(data: &[u8]) -> Fingerprint {
+    let head = &data[..data.len().min(HEAD_BYTES as usize)];
+    Fingerprint {
+        bytes: data.len() as u64,
+        head: format!("{:016x}", fnv1a64(head)),
+    }
+}
+
+/// The bytes of the regular file at `path`, at most [`MAX_PATCH_BYTES`].
+fn read_patch(path: &Path) -> Result<Vec<u8>, PatchError> {
     // may_block("opening a file") first, then O_NONBLOCK and a regular
     // file only; the size is judged here on the opened file.
     let file = spherecut_core::fs::open_regular(path, u64::MAX).map_err(PatchError::Unreadable)?;
@@ -193,19 +230,7 @@ pub fn load_patch(path: &Path, fingerprint: &Fingerprint) -> Result<Patch, Patch
     if read > MAX_PATCH_BYTES {
         return Err(PatchError::TooLarge { bytes: read });
     }
-    if read != fingerprint.bytes {
-        return Err(PatchError::NotTheFileSet {
-            why: format!("its size is {read} bytes, not {}", fingerprint.bytes),
-        });
-    }
-    let head = &data[..data.len().min(HEAD_BYTES as usize)];
-    if format!("{:016x}", fnv1a64(head)) != fingerprint.head {
-        return Err(PatchError::NotTheFileSet {
-            why: "its first MiB is different".into(),
-        });
-    }
-    let (w, h, rgba) = decode_png(&data)?;
-    Ok(patch_of_rgba(w, h, &rgba))
+    Ok(data)
 }
 
 /// The most `image` may allocate to decode a patch: a 4096² RGBA picture
@@ -1140,8 +1165,20 @@ mod tests {
         let e = load_patch(&path, &other_head).unwrap_err();
         assert!(matches!(e, PatchError::NotTheFileSet { .. }), "{e:?}");
         assert_eq!(e.to_string(), "its first MiB is different");
-        // Control: the fingerprint it was taken with loads.
+        // Control: the fingerprint it was taken with loads, which is the
+        // one a cap is set with.
         load_patch(&path, &fp).unwrap();
+        assert_eq!(fingerprint_patch(&path).unwrap(), fp);
+        must_fail(
+            "a fingerprint a byte longer is the file's",
+            fingerprint_patch(&path).unwrap() == longer,
+        );
+        // What can't be drawn gives no fingerprint, in the loader's words.
+        let (junk, junk_fp) = dir.file("junk.png", b"not a picture");
+        assert_eq!(
+            fingerprint_patch(&junk).unwrap_err().to_string(),
+            load_patch(&junk, &junk_fp).unwrap_err().to_string()
+        );
     }
 
     #[test]

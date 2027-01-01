@@ -236,6 +236,9 @@ pub struct Reframe {
     /// here, not in the doc, so that the job outlives a project let go
     /// for the join at exit.
     pub cap_loads: crate::caps::CapLoads,
+    /// The Inspector's Caps section's PNG paths and their reading, here
+    /// for the same reason.
+    pub cap_entries: crate::cap_controls::CapEntries,
     /// The viewer shows a 360 output as it exports, the whole sphere
     /// turned to its front (amendment 2 item 37).
     pub equirect_preview: bool,
@@ -356,6 +359,7 @@ impl Reframe {
         crate::fine_tune::let_jobs_go(&mut self.stitch, &mut self.threads);
         self.profiles.let_jobs_go(&mut self.threads);
         self.cap_loads.let_go(&mut self.threads);
+        self.cap_entries.let_go(&mut self.threads);
         crate::exposure::let_jobs_go(&mut self.stitch, &mut self.threads);
     }
 
@@ -719,6 +723,7 @@ impl AppState {
         }
         self.rig_tick();
         self.mistag_tick();
+        crate::cap_controls::tick(self);
         crate::caps::tick(self);
         // The source's notices, set again when there is another project
         // or its revision has changed (an edit, an undo, a redo).
@@ -1814,6 +1819,7 @@ impl AppState {
 
     pub fn undo(&mut self) {
         self.end_look();
+        crate::cap_controls::drop_looks(self);
         let Some(doc) = &mut self.reframe.doc else {
             return;
         };
@@ -1824,6 +1830,7 @@ impl AppState {
 
     pub fn redo(&mut self) {
         self.end_look();
+        crate::cap_controls::drop_looks(self);
         let Some(doc) = &mut self.reframe.doc else {
             return;
         };

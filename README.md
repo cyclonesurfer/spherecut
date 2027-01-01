@@ -643,10 +643,12 @@ painted from a thin ring of the picture just outside the disc, or a
 picture should show, at most 16 MiB and 4096 pixels a side, with
 forward at its top for the nadir and at its bottom for the zenith and
 right at its right, so it reads upright looking straight down or up;
-`rotation_deg` turns it clockwise as seen. The window has no Caps
-control yet: with the project closed in the window, an agent's `edit`
-with `set_caps`, or `spherecut call` as here, sets one, or the project
-file's media `caps` can be edited by hand:
+`rotation_deg` turns it clockwise as seen. In the window, the
+Inspector's **Caps** section sets them: "Fill" or "PNG" for the nadir
+and the zenith, each with its size and edge, a fill's ring and a PNG's
+turn; look straight down to see the nadir's. A PNG is given by its whole
+path. With the project closed in the window, an agent's `edit` with
+`set_caps`, or `spherecut call` as here, sets one too:
 
 ```sh
 spherecut call edit '{"file": "trip.spherecut", "edits": [{"op": "set_caps", "media": 1,

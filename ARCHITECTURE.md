@@ -1429,9 +1429,14 @@ without waiting.
   draw anew. The viewer, the overview (a capped equirect re-projected
   at identity) and the LRV proxy (the master's caps over the LRV's
   halves) draw them; a patch that can't be drawn leaves its pole
-  uncapped under the `CapPatch` notice. The window has no Caps control:
-  an agent's `set_caps` or the project file sets them. The window's
-  export reads its patches on the export's own thread.
+  uncapped under the `CapPatch` notice. The window's
+  export reads its patches on the export's own thread. The Inspector's
+  Caps section (`app::cap_controls`) sets them: a choice is one
+  `set_caps` at once; a number is the Inspector's `number()`, shown while
+  held through `Doc.caps_preview`, which `app::caps` follows in place of
+  the stored caps, and one `set_caps` when let go; a PNG's path is read
+  on a job (`render::caps::fingerprint_patch`), and is stored with its
+  fingerprint once it decodes.
 * **The timeline prototype** (`spherecut --timeline-proto`, hidden,
   M2.2b, D53) is the toolkit check's (D26): `proto::TimelineProto`, on
   the device the viewer would take, draws 500 seeded clips on 6 tracks

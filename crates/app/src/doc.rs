@@ -164,6 +164,10 @@ pub struct Doc {
     /// 5.2), shown until the change ends, as [`Doc::tune_preview`] is:
     /// the project changes only then. Any edit, undo or redo drops it.
     pub stabilize_preview: Option<spherecut_core::project::Stabilize>,
+    /// The caps with a number being changed in the Inspector, shown until
+    /// the change ends, as [`Doc::tune_preview`] is: the project changes
+    /// only then. Any edit, undo or redo drops it.
+    pub caps_preview: Option<spherecut_core::project::Caps>,
     /// What [`Doc::sync_rig`] last looked at, the cheap first look: while
     /// it is unchanged nothing the rig is built from can have changed.
     rig_looked: Option<RigLook>,
@@ -225,6 +229,7 @@ impl Doc {
             rig: None,
             tune_preview: None,
             stabilize_preview: None,
+            caps_preview: None,
             rig_looked: None,
             rig_took: None,
             rig_given: 0,
@@ -425,6 +430,7 @@ impl Doc {
         self.front_preview = None;
         self.tune_preview = None;
         self.stabilize_preview = None;
+        self.caps_preview = None;
     }
 
     /// Undo, giving the step's label.

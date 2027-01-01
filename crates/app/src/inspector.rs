@@ -1,7 +1,8 @@
 //! The Inspector (M2 plan section 10.1): the view at the playhead in
 //! numbers, editable on a key; the selected keys' time, ease and spin,
 //! and what an orientation key aims at; the trim; the sequence's output,
-//! a 360 output's front, and the rate; and the look-at targets.
+//! a 360 output's front, and the rate; the look-at targets; and the
+//! nadir and zenith caps (`crate::cap_controls`).
 //!
 //! A number being changed shows in the viewer as it changes, through the
 //! project's preview (amendment 2 item 39), and becomes one undo step
@@ -17,6 +18,7 @@ use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{LensShape, MIN_HFOV_DEG, Morph, Projection};
 
 use crate::app::AppState;
+use crate::cap_controls;
 use crate::doc::{self, Doc, Lane, MAX_FOV_DEG};
 use crate::reframe::Look;
 use crate::timeline::EASES;
@@ -50,6 +52,8 @@ pub enum Field {
     Spin(KeyId),
     /// One of a 360 output's front's yaw, pitch and roll.
     Front(usize),
+    /// One of a pole's cap's numbers (`crate::cap_controls`).
+    Cap(spherecut_render::caps::Pole, crate::cap_controls::CapNumber),
     /// One of the Stitch pane's numbers (M3 plan 13.3), on a form of the
     /// pane's own.
     Stitch(crate::stitch::StitchField),
@@ -81,6 +85,9 @@ pub(crate) enum Action {
     /// A tune being changed in the Stitch pane, for the doc's
     /// `tune_preview`, as `Preview` is a view's.
     Tune(Option<spherecut_sphere::rig::Tune>),
+    /// The media's caps with a number being changed, for the doc's
+    /// `caps_preview`.
+    Caps(Option<spherecut_core::project::Caps>),
     Rename(Option<(TargetId, String)>),
     MorphTo(Projection),
     Seek(Time),
@@ -129,6 +136,7 @@ impl Form<'_> {
             Field::Morph(_) => 0.005,
             Field::Frame(_) | Field::Spin(_) => 0.1,
             Field::Stitch(f) => stitch_speed(f),
+            Field::Cap(_, n) => n.speed(),
             _ => 0.25,
         };
         let formatter = ui.style().number_formatter.clone();
@@ -210,6 +218,7 @@ impl Form<'_> {
         self.actions.push(Action::Editing(None));
         self.actions.push(Action::Preview(None));
         self.actions.push(Action::Front(None));
+        self.actions.push(Action::Caps(None));
         self.actions.push(Action::Edit(label, edits));
     }
 }
@@ -254,7 +263,7 @@ pub fn inspector_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let flat = s.reframe.flat_output().is_some();
     let ins = &s.reframe.inspector;
     let (editing, rename, morph_to) = (ins.editing, ins.rename.clone(), ins.morph_to);
-    let mut actions = Vec::new();
+    let (mut actions, mut asks) = (Vec::new(), Vec::new());
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
@@ -282,16 +291,20 @@ pub fn inspector_ui(s: &mut AppState, ui: &mut egui::Ui) {
             sequence_section(ui, &mut form);
             ui.separator();
             targets_section(ui, &mut form, t, centre, rename);
+            ui.separator();
+            cap_controls::section(ui, &mut form, &s.reframe.cap_entries, &mut asks);
             // A field that went away mid-change (the playhead left its
             // key, the selection changed) is let go, its key unchanged.
             if form.editing.is_some() && !form.drawn {
                 form.actions.push(Action::Editing(None));
                 form.actions.push(Action::Preview(None));
                 form.actions.push(Action::Front(None));
+                form.actions.push(Action::Caps(None));
             }
             actions = form.actions;
         });
     apply(s, actions);
+    cap_controls::apply(s, asks);
 }
 
 fn view_section(
@@ -994,6 +1007,11 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
             Action::Tune(t) => {
                 if let Some(doc) = &mut s.reframe.doc {
                     doc.tune_preview = t;
+                }
+            }
+            Action::Caps(c) => {
+                if let Some(doc) = &mut s.reframe.doc {
+                    doc.caps_preview = c;
                 }
             }
             Action::Rename(r) => s.reframe.inspector.rename = r,

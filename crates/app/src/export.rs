@@ -271,8 +271,12 @@ impl AppState {
     /// plays, or a drag runs (the look's, the scrub's, the strip's, a
     /// curve's, the front's or a seam drag).
     pub(crate) fn export_held(&self) -> bool {
-        self.snapshot.want_play
-            || self.drag.is_some()
+        self.snapshot.want_play || self.dragging()
+    }
+
+    /// Whether a drag runs: [`AppState::export_held`]'s.
+    pub(crate) fn dragging(&self) -> bool {
+        self.drag.is_some()
             || self.scrub.pending()
             || self.reframe.strip.dragging()
             || self.reframe.curves.dragging()

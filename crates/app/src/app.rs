@@ -1455,6 +1455,7 @@ impl AppState {
             || crate::fine_tune::pending(self)
             || crate::exposure::pending(self)
             || crate::caps::pending(self)
+            || crate::cap_controls::pending(self)
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {

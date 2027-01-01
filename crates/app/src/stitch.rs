@@ -1168,6 +1168,7 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
             Action::Edit(label, edits) => record(s, label, &edits),
             Action::Preview(_)
             | Action::Front(_)
+            | Action::Caps(_)
             | Action::Rename(_)
             | Action::MorphTo(_)
             | Action::Seek(_) => {}

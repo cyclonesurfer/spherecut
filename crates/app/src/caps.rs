@@ -4,8 +4,9 @@
 //! numbers alone updating the shown media's `MediaCaps` on the UI thread
 //! with no file read; one `MediaCaps` for the shown media; and the notice
 //! that names each pole whose patch can't be drawn, that pole drawn
-//! uncapped. The window has no control of its own for the caps (the
-//! plan's scope): agents' `set_caps` and the project file set them.
+//! uncapped. The caps come from the Inspector's Caps section
+//! ([`crate::cap_controls`], whose held number stands in for the stored
+//! one), agents' `set_caps` and the project file.
 //!
 //! The viewer, the overview and the LRV proxy draw the shown media's caps
 //! through [`crate::viewer::ViewerSource`], in the projection's debug
@@ -139,7 +140,9 @@ pub struct Drawn {
 
 /// A caps job and what it was asked for: the project's `Reframe`
 /// generation, the media and its caps, as they were then. Its answer is
-/// taken only while all three are the doc's now (profile.rs's `ours`).
+/// taken only while the first two are the doc's now and the caps' files
+/// too ([`same_files`]): numbers changed since are written over it, so
+/// that a number dragged while a PNG is read asks for no second reading.
 #[derive(Debug)]
 pub(crate) struct Asked {
     pub(crate) generation: u64,
@@ -228,12 +231,12 @@ pub(crate) fn equirect_media(s: &AppState) -> Option<MediaId> {
 /// Never waits.
 pub(crate) fn tick(s: &mut AppState) {
     let generation = s.reframe.generation();
-    let now = s
-        .reframe
-        .doc
-        .as_ref()
-        .and_then(Doc::media)
-        .map(|m| (m.id, m.caps.clone()));
+    // The caps with a number being changed in the Inspector stand in for
+    // the stored ones while it is held.
+    let now = s.reframe.doc.as_ref().and_then(|d| {
+        let m = d.media()?;
+        Some((m.id, d.caps_preview.as_ref().unwrap_or(&m.caps).clone()))
+    });
     poll(s, generation, now.as_ref());
     let Some((media, caps)) = now else {
         clear(s);
@@ -245,10 +248,13 @@ pub(crate) fn tick(s: &mut AppState) {
     }
     let loads = &s.reframe.cap_loads;
     let same_media = loads.drawn.as_ref().is_some_and(|d| d.media == media);
-    let asked_now = loads
+    let asked_for = loads
         .asked
         .as_ref()
-        .is_some_and(|a| a.generation == generation && a.media == media && a.of == caps);
+        .filter(|a| a.generation == generation && a.media == media)
+        .map(|a| &a.of);
+    let asked_these = asked_for == Some(&caps);
+    let asked_now = asked_for.is_some_and(|of| same_files(of, &caps));
     if same_media && loads.drawn.as_ref().is_some_and(|d| d.of == caps) {
         // Drawn as they are: a look again at a failed patch under way is
         // kept, and one is asked when it is due.
@@ -261,10 +267,9 @@ pub(crate) fn tick(s: &mut AppState) {
         }
         return;
     }
-    if asked_now {
-        return;
-    }
-    // Numbers alone: the uniform written again, no file read.
+    // Numbers alone: the uniform written again, no file read, and a look
+    // again under way kept.
+    let mut by_numbers = true;
     let loads = &mut s.reframe.cap_loads;
     if let Some(d) = loads.drawn.as_mut()
         && d.media == media
@@ -282,13 +287,21 @@ pub(crate) fn tick(s: &mut AppState) {
                     d.rev = loads.next_rev;
                     loads.next_rev += 1;
                 }
-                drop_asked(s);
+                if !asked_now {
+                    drop_asked(s);
+                }
                 return;
             }
             Err(e) => {
                 tracing::warn!(error = %e, "the caps' numbers can't be written: made again");
+                by_numbers = false;
             }
         }
+    }
+    // One job reads these files whatever the numbers do meanwhile; where
+    // they couldn't be written, only a job for these very caps will do.
+    if asked_these || (asked_now && by_numbers) {
+        return;
     }
     ask(s, generation, media, caps);
 }
@@ -307,7 +320,7 @@ fn poll(s: &mut AppState, generation: u64, now: Option<&(MediaId, Caps)>) {
         Poll::Lost => Err(LOAD_STOPPED.to_owned()),
     };
     let ours = asked.generation == generation
-        && now.is_some_and(|(media, caps)| *media == asked.media && *caps == asked.of);
+        && now.is_some_and(|(media, caps)| *media == asked.media && same_files(&asked.of, caps));
     if !ours {
         // Stale: dropped, and the look below asks for the caps now.
         return;
@@ -536,7 +549,7 @@ fn stopped_notice(why: &str) -> Notice {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc;
     use std::sync::{Arc, OnceLock};
@@ -566,7 +579,7 @@ mod tests {
     /// An app on lavapipe with no file, as profile.rs's tests build one,
     /// its doctor's check taken as lost, holding an untitled project of
     /// an equirect media whose caps are `caps`, recorded as an edit.
-    fn app_with(caps: &Caps) -> SpherecutApp {
+    pub(crate) fn app_with(caps: &Caps) -> SpherecutApp {
         let mut app = SpherecutApp::new(AppParts {
             gpu: gpu().clone(),
             backend: Arc::new(FfmpegBackend::new()),
@@ -606,12 +619,12 @@ mod tests {
     }
 
     /// The shown media's id.
-    fn media(s: &AppState) -> MediaId {
+    pub(crate) fn media(s: &AppState) -> MediaId {
         s.reframe.doc.as_ref().and_then(Doc::media).unwrap().id
     }
 
     /// `caps` recorded on the media, as an edit.
-    fn set(s: &mut AppState, caps: &Caps) {
+    pub(crate) fn set(s: &mut AppState, caps: &Caps) {
         let media = media(s);
         assert!(s.edit(
             "Caps",
@@ -633,7 +646,7 @@ mod tests {
     }
 
     /// A nadir fill of ring `ring_deg`.
-    fn fill(ring_deg: f64) -> Caps {
+    pub(crate) fn fill(ring_deg: f64) -> Caps {
         Caps {
             nadir: cap(CapMode::Fill { ring_deg }, 0.0),
             zenith: None,
@@ -642,7 +655,7 @@ mod tests {
 
     /// A 64-texel glyph patch PNG written as `name` in a folder of the
     /// test binary's own, and its fingerprint.
-    fn patch_file(name: &str) -> (PathBuf, Fingerprint) {
+    pub(crate) fn patch_file(name: &str) -> (PathBuf, Fingerprint) {
         let dir = std::env::temp_dir().join(format!("spherecut-app-caps-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = patch_png(64, 64, &glyph_rgba(64)).unwrap();
@@ -703,15 +716,29 @@ mod tests {
         }
     }
 
-    /// A job asked for caps A, the doc's caps edited to B before A's
-    /// answer lands: the answer is dropped, a job is asked for B, and
+    /// A job asked for caps A, the doc's caps edited to B, a PNG, before
+    /// A's answer lands: the answer is dropped, a job is asked for B, and
     /// nothing is drawn.
     ///
     /// Control: the same with the doc left at A takes the answer, drawn
     /// with A and a revision above 0, so the check sees a taken one.
     #[test]
     fn a_stale_caps_answer_is_dropped() {
-        let (a, b) = (fill(2.0), fill(3.0));
+        let gone = Fingerprint {
+            bytes: 1,
+            head: "0000000000000000".into(),
+        };
+        let b = CapMode::Patch {
+            path: "/nowhere/b.png".into(),
+            fingerprint: gone,
+        };
+        let (a, b) = (
+            fill(2.0),
+            Caps {
+                nadir: cap(b, 0.0),
+                zenith: None,
+            },
+        );
         let run = |edit_to_b: bool| {
             let mut app = app_with(&a);
             let answer = plant(&mut app.state, &a);
@@ -841,6 +868,71 @@ mod tests {
         settle(s);
         assert_eq!(s.reframe.cap_loads.reads.load(Ordering::SeqCst), 2);
         assert!(s.notices.get(&NoticeKind::CapPatch).is_some());
+    }
+
+    /// A cap's number dragged while its PNG is read (the Caps control's
+    /// review, 2027-01-01): the job asked for first goes on, whatever the
+    /// numbers held, and its answer is drawn with the last of them, the
+    /// file read once.
+    ///
+    /// Control: a held fingerprint changed asks another job.
+    #[test]
+    fn a_number_dragged_while_a_png_is_read_asks_for_one_reading() {
+        let (path, fingerprint) = patch_file("drag.png");
+        let patch = |cap_deg: f64, bytes: u64| {
+            let mut nadir = cap(
+                CapMode::Patch {
+                    path: path.clone(),
+                    fingerprint: Fingerprint {
+                        bytes,
+                        ..fingerprint.clone()
+                    },
+                },
+                0.0,
+            );
+            nadir.as_mut().unwrap().cap_deg = cap_deg;
+            Caps {
+                nadir,
+                zenith: None,
+            }
+        };
+        let hold_at = |s: &mut AppState, caps: Caps| {
+            s.reframe.doc.as_mut().unwrap().caps_preview = Some(caps);
+            tick(s);
+        };
+        let first_goes_on = |s: &AppState, first: &Caps| match &s.reframe.cap_loads.asked {
+            Some(a) if a.of == *first => Ok(()),
+            other => Err(format!("asked {:?}", other.as_ref().map(|a| &a.of))),
+        };
+        let first = patch(20.0, fingerprint.bytes);
+        let mut app = app_with(&first);
+        let s = &mut app.state;
+        let hold = Arc::new(CapsHold::new());
+        s.controls.caps_hold = Some(hold.clone());
+        tick(s);
+        for deg in 21..=40 {
+            hold_at(s, patch(f64::from(deg), fingerprint.bytes));
+            first_goes_on(s, &first).unwrap();
+        }
+        hold.release();
+        settle(s);
+        let loads = &s.reframe.cap_loads;
+        let d = loads.drawn.as_ref().expect("drawn");
+        assert_eq!(
+            (&d.of, &d.failed),
+            (&patch(40.0, fingerprint.bytes), &[None, None])
+        );
+        assert_eq!(loads.reads.load(Ordering::SeqCst), 1);
+
+        let mut app = app_with(&first);
+        let s = &mut app.state;
+        s.controls.caps_hold = Some(hold.clone());
+        hold.close();
+        tick(s);
+        hold_at(s, patch(21.0, fingerprint.bytes + 1));
+        must_fail("another file", first_goes_on(s, &first));
+        hold.release();
+        settle(s);
     }
 
     /// The notice's words for a failing nadir, a failing zenith and

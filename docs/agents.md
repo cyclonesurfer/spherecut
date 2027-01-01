@@ -790,7 +790,7 @@ instead:
 | A camera's file opened as a new project with its camera's default stitch profile | None: `project` with `create` applies no profile; `edit` with `apply_profile` after it |
 | The Stitch pane's Exposure line: Off, Fixed, Match now, Auto (M3.15) | `edit` with `set_stitch` and `gains` (Off, a whole Fixed, or a whole Auto track) |
 | The Exposure line's Analyse, the rerun after a quiet second, and a new camera project's analysis | `edit` with `set_stitch`'s `gains` `{"mode": "auto"}` alone in a server, which starts a `job`; `job` waits for it or cancels it (Cancel); `spherecut call` refuses the form; `project` with `create` keeps the gains `off` |
-| None for the nadir and zenith caps: the window has no Caps control (M3.20, D76); it draws the caps and its CapPatch notice names a pole whose PNG can't be drawn | `edit` with `set_caps`, with the project closed in the window |
+| The Inspector's Caps section: no cap, a fill or a PNG for the nadir and the zenith, and its numbers (D76); the CapPatch notice names a pole whose PNG can't be drawn | `edit` with `set_caps`, its `caps` whole, with the project closed in the window |
 | View ▸ Proxies (LRV), Settings' "Play the LRV when present" and a notice's "Play the LRV" (M3.14) | None: they choose the file the viewer plays and change no project; agents' tools read the master |
 | "Open the master", on an LRV opened alone (M3.14, D80) | `probe` the LRV: its `companion` is the master, when it is beneath the roots, and `verified` or not; then `look` at the master, or `project` with `create` of it |
 | View ▸ Raw lenses (M3.10) | `look` at the media's file with `mode: "raw"` |

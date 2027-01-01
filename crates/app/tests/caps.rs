@@ -1,6 +1,7 @@
 //! The caps in the window on lavapipe (M3 plan 18.3, D76): the viewer's
 //! equirect fill and capped pair against the still renderer, an undone
-//! `set_caps` redrawing a paused frame once, and a missing patch's notice.
+//! `set_caps` redrawing a paused frame once, a missing patch's notice, and
+//! the Inspector's Caps section.
 //!
 //! Each test opens a window of its own on a thread marked as the UI
 //! thread, so that a patch read anywhere but a job panics through
@@ -17,10 +18,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use egui::epaint::ViewportInPixels;
+use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use egui_tiles::Tile;
 use glam::DQuat;
 use image::RgbaImage;
+use spherecut_app::cap_controls::{self, CapNumber, Kind, USE_PNG, WHOLE_PATH};
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::viewer::{DrawKey, ViewerResources};
 use spherecut_app::{AppState, Pane, SpherecutApp};
@@ -33,7 +37,7 @@ use spherecut_core::video::VideoPlanes;
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoFrame, VideoRequest};
 use spherecut_media::probe::probe;
 use spherecut_media::project::camera_source;
-use spherecut_render::caps::{CapsSpec, patch_png};
+use spherecut_render::caps::{CapsSpec, Pole, patch_png};
 use spherecut_render::readback::Texels;
 use spherecut_render::still::srgb_oetf;
 use spherecut_render::{
@@ -49,7 +53,8 @@ use spherecut_testkit::control::must_fail;
 /// tests running beside it at times), plus 20 %, rounded up.
 /// M3.20's design put the window's share at about 4.5 to 5.5 s with two
 /// windows; this binary opens four, one a test. It is printed against,
-/// never enforced.
+/// never enforced. With the Inspector's test, its fifth, it takes 6.1 to
+/// 6.4 s (2027-01-01).
 const BUDGET_S: f64 = 8.4;
 
 /// When the binary's first test began.
@@ -892,5 +897,235 @@ fn the_viewers_capped_pair_is_the_still_renderers_within_1_lsb() {
             within_1_lsb(&image, &vp, &plain),
         );
     }
+    finish(h);
+}
+
+/// Step until `done`, for at most [`WAIT`].
+fn until(h: &mut H, what: &str, mut done: impl FnMut(&H) -> bool) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        if done(h) {
+            return;
+        }
+        assert!(start.elapsed() < WAIT, "{what}: not within {WAIT:?}");
+        common::pace(Duration::from_millis(5));
+    }
+}
+
+/// The open media's caps, as they are stored.
+fn stored(h: &H) -> Caps {
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    doc.media().unwrap().caps.clone()
+}
+
+/// Whether the history has one step more than `before`'s, labelled
+/// `label`, and the stored caps are `want`.
+fn one_step(h: &H, before: usize, label: &str, want: &Caps) -> Result<(), String> {
+    let s = &h.state().state;
+    let now = done(s);
+    if now != before + 1 {
+        return Err(format!("{now} steps after {before}"));
+    }
+    let undo = s.reframe.doc.as_ref().unwrap().undo_label();
+    if undo.as_deref() != Some(label) {
+        return Err(format!("the last step is {undo:?}, not {label:?}"));
+    }
+    if stored(h) != *want {
+        return Err(format!("{:?}, not {want:?}", stored(h)));
+    }
+    Ok(())
+}
+
+/// The Inspector's control `label` of `role`, scrolled to until its rect
+/// stands still.
+fn to(h: &mut H, role: Role, label: &str) {
+    h.get_by_role_and_label(role, label).scroll_to_me();
+    let (mut last, mut still) = (None, 0);
+    until(h, label, |h| {
+        let r = h.get_by_role_and_label(role, label).rect();
+        still = if last == Some(r) { still + 1 } else { 0 };
+        last = Some(r);
+        still >= 3
+    });
+}
+
+/// `pole`'s menu opened and `kind` chosen.
+fn choose(h: &mut H, pole: Pole, kind: Kind) {
+    let menu = cap_controls::title(pole);
+    to(h, Role::ComboBox, menu);
+    h.get_by_role_and_label(Role::ComboBox, menu).click();
+    until(h, "the menu's choices", |h| {
+        h.query_by_role_and_label(Role::Button, kind.label())
+            .is_some()
+    });
+    h.get_by_role_and_label(Role::Button, kind.label()).click();
+    steps(h, 3);
+}
+
+/// `text` typed over what the nadir PNG's path field holds.
+fn type_path(h: &mut H, text: &str) {
+    let label = cap_controls::png_label(Pole::Nadir);
+    to(h, Role::TextInput, label);
+    h.get_by_role_and_label(Role::TextInput, label).focus();
+    steps(h, 2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    steps(h, 1);
+    h.get_by_role_and_label(Role::TextInput, label)
+        .type_text(text);
+    until(h, "the path typed", |h| {
+        h.get_by_role_and_label(Role::TextInput, label)
+            .value()
+            .is_some_and(|v| v == text)
+    });
+    // The pass after the typing's drops the last path's refusal.
+    steps(h, 1);
+}
+
+/// "Use this PNG" pressed.
+fn use_png(h: &mut H) {
+    to(h, Role::Button, USE_PNG);
+    h.get_by_role_and_label(Role::Button, USE_PNG).click();
+}
+
+/// Whether the viewer is the still renderer's picture with `caps`, within
+/// 1 LSB.
+fn draws(
+    h: &mut H,
+    rs: &egui_wgpu::RenderState,
+    gpu: &spherecut_render::Gpu,
+    caps: &Caps,
+) -> Result<(), String> {
+    let (image, key, vp) = shown(h, rs);
+    let frame = grid_frame(h, &key);
+    let size = (vp.width_px as u32, vp.height_px as u32);
+    let opts = StillOptions {
+        filter: key.filter,
+        ..StillOptions::default()
+    };
+    let want = still(gpu, &*frame, &key.view, size, Some(&spec(caps)), opts);
+    within_1_lsb(&image, &vp, &want)
+}
+
+/// W5: the Inspector's Caps section on the grid clip, looking straight
+/// down (D76's note of 2027-01-01). "Fill" from the nadir's menu is one
+/// step storing the new cap, drawn as the still renderer draws it. The
+/// size held at 30° shows in the viewer with nothing stored and no PNG
+/// read, and let go is one step; its undo gives the caps back. "PNG"
+/// stores nothing until a path is used: one that isn't whole and one that
+/// isn't there are refused under the field with no step, and the glyph's
+/// is one step with the file's fingerprint and the cap's own numbers, read
+/// off the window's thread, which is marked. "No cap" is one step that
+/// leaves none.
+///
+/// Controls: the held size against the stored caps' picture; `one_step`
+/// while the size is held; the PNG against the fill's picture.
+#[test]
+fn the_inspectors_caps_section_makes_one_step_a_change() {
+    let _t = timed("the_inspectors_caps_section_makes_one_step_a_change");
+    let gpu = common::gpu();
+    let path = common::tmp().join("w5").join("nadir.png");
+    let fingerprint = write_patch(&path, &glyph_png());
+    let (rs, mut h) = grid_down(&gpu);
+    h.state_mut()
+        .tree
+        .make_active(|_, tile| matches!(tile, Tile::Pane(Pane::Inspector)));
+    steps(&mut h, 2);
+    assert_eq!(stored(&h), Caps::default());
+
+    // A fill.
+    let before = done(&h.state().state);
+    choose(&mut h, Pole::Nadir, Kind::Fill);
+    let filled = Caps {
+        nadir: cap(fill()),
+        zenith: None,
+    };
+    let label = cap_controls::step(Pole::Nadir, Kind::Fill);
+    one_step(&h, before, label, &filled).unwrap();
+    until_caps(&mut h, &rs, 0);
+    draws(&mut h, &rs, &gpu, &filled).unwrap();
+
+    // Its size, held and let go.
+    let size = cap_controls::label(Pole::Nadir, CapNumber::Size);
+    let mut wide = filled.clone();
+    wide.nadir.as_mut().unwrap().cap_deg = 30.0;
+    let (before, rev) = (done(&h.state().state), caps_rev(&rs));
+    to(&mut h, Role::SpinButton, size);
+    h.get_by_role_and_label(Role::SpinButton, size).focus();
+    until(&mut h, "the size focused", |h| {
+        h.get_by_role_and_label(Role::SpinButton, size).is_focused()
+    });
+    h.get_by_role_and_label(Role::SpinButton, size)
+        .set_value_accesskit(30.0);
+    until_caps(&mut h, &rs, rev);
+    must_fail("a step while held", one_step(&h, before, size, &wide));
+    assert_eq!(
+        (done(&h.state().state), stored(&h)),
+        (before, filled.clone())
+    );
+    draws(&mut h, &rs, &gpu, &wide).unwrap();
+    must_fail(
+        "the held size against the stored caps",
+        draws(&mut h, &rs, &gpu, &filled),
+    );
+    h.key_press(Key::Enter);
+    until(&mut h, "the size let go", |h| {
+        done(&h.state().state) > before
+    });
+    one_step(&h, before, size, &wide).unwrap();
+    draws(&mut h, &rs, &gpu, &wide).unwrap();
+    let reads = h.state().state.reframe.cap_loads.reads.clone();
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 0);
+    h.state_mut().state.undo();
+    steps(&mut h, 2);
+    assert_eq!(stored(&h), filled);
+
+    // A PNG: nothing until its path is used, and no step for one that
+    // can't be.
+    let before = done(&h.state().state);
+    choose(&mut h, Pole::Nadir, Kind::Png);
+    type_path(&mut h, "nadir.png");
+    use_png(&mut h);
+    until(&mut h, "the whole path asked for", |h| {
+        h.query_by_label(WHOLE_PATH).is_some()
+    });
+    let gone = path.with_file_name("gone.png");
+    type_path(&mut h, gone.to_str().unwrap());
+    assert!(h.query_by_label(WHOLE_PATH).is_none(), "the words stay");
+    use_png(&mut h);
+    until(&mut h, "the missing PNG refused", |h| {
+        h.query_by_label_contains("Not used: it can't be read")
+            .is_some()
+    });
+    assert_eq!(
+        (done(&h.state().state), stored(&h)),
+        (before, filled.clone())
+    );
+    type_path(&mut h, path.to_str().unwrap());
+    let rev = caps_rev(&rs);
+    use_png(&mut h);
+    let patched = Caps {
+        nadir: cap(patch(&path, &fingerprint)),
+        zenith: None,
+    };
+    until(&mut h, "the PNG stored", |h| {
+        done(&h.state().state) > before
+    });
+    let label = cap_controls::png_label(Pole::Nadir);
+    one_step(&h, before, label, &patched).unwrap();
+    until_caps(&mut h, &rs, rev);
+    draws(&mut h, &rs, &gpu, &patched).unwrap();
+    must_fail(
+        "the PNG against the fill",
+        draws(&mut h, &rs, &gpu, &filled),
+    );
+
+    // None.
+    let before = done(&h.state().state);
+    choose(&mut h, Pole::Nadir, Kind::None);
+    let label = cap_controls::step(Pole::Nadir, Kind::None);
+    one_step(&h, before, label, &Caps::default()).unwrap();
+    common::until_shown(&mut h, &rs);
+    uncapped(&mut h, &rs, &gpu).unwrap();
     finish(h);
 }

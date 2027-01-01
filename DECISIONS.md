@@ -15520,6 +15520,24 @@ and edge (0° to 5°), one `set_caps` of the whole block for each choice or
 number let go. A patch's PNG stays chosen by agents and by hand; the row
 names it and can take it away.
 
+*2027-01-01, the Caps control built:* the Inspector's last section,
+`app::cap_controls`. It goes further than the note above in two ways. It
+sets a PNG, by its whole path: the notice of a changed or missing PNG
+tells the user to set the caps again, which the window couldn't do. The
+path is read on a job (`render::caps::fingerprint_patch`, the loader's
+own read and decode), so a file that can't be drawn is refused under the
+field in the loader's words and is never stored. And it shows a fill's
+ring (0° to 30° in the window; a stored ring past that is shown, not
+pulled in) and a PNG's turn. A new cap is 20° with a 2° edge, its ring
+2° out, the numbers `set_caps`'s example gives agents; going from a fill
+to a PNG keeps the size and edge. A number held shows through the doc's
+`caps_preview`, which writes the uniform and reads no file: a load under
+way goes on whatever the numbers do, and its answer takes the newest
+ones, since a drag would otherwise start a load a pass. A PNG being read
+for the section is given up when its path is typed over, its pole's kind
+chosen anew, or a step undone or redone (its own step would end the
+redo), and its answer waits while another number is held or a drag runs.
+
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 
 *2026-11-11, M3 slice M3.8's fix round. Updates D25 and D31. What it
