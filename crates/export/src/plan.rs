@@ -2,9 +2,15 @@
 //! 8.2): output frame `n` is at sequence time `n / rate`, which shows the
 //! source at `in + n / rate`, and there is one for every `n` with
 //! `n / rate < out − in`, counted exactly.
+//!
+//! A sequence of clips (m5-plan 4, D122) is a [`SequencePlan`]: output
+//! frame `n` is at sequence time `start + n / rate` and shows what
+//! `Sequence::video_at` shows there, a clip's source or a gap, the frames
+//! grouped in segments, each a run of frames that show the same clip (or
+//! a gap). With one clip at 0 its frames and times are [`FramePlan`]'s.
 
 use spherecut_core::TimeError;
-use spherecut_core::project::Range;
+use spherecut_core::project::{Clip, ClipId, MediaId, Range, Sequence, TrackKind};
 use spherecut_core::time::{FrameRate, Rounding, Time};
 use spherecut_media::backend::VideoStreamInfo;
 
@@ -156,6 +162,293 @@ pub fn frame_count(length: Time, rate: FrameRate) -> Result<u64, TimeError> {
     Ok(frames.round(Rounding::Ceil) as u64)
 }
 
+/// What an output frame of a sequence's export shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shot {
+    /// No video clip: black, and in the audio only what the audio tracks
+    /// and the clips' sound put there.
+    Gap,
+    /// A video clip's source: sequence time `t` shows its media at
+    /// `start + (t − at)`, `Clip::source_time`'s rule.
+    Clip {
+        clip: ClipId,
+        media: MediaId,
+        /// Where the clip starts in the sequence.
+        at: Time,
+        /// Where its trim starts in its media.
+        start: Time,
+    },
+}
+
+impl Shot {
+    /// The shot a frame shows from `clip`.
+    fn of(clip: &Clip) -> Shot {
+        Shot::Clip {
+            clip: clip.id,
+            media: clip.media,
+            at: clip.at,
+            start: clip.source.start,
+        }
+    }
+
+    /// The media time sequence time `t` shows, `None` for a gap.
+    pub fn source_time(&self, t: Time) -> Result<Option<Time>, TimeError> {
+        match *self {
+            Shot::Gap => Ok(None),
+            Shot::Clip { at, start, .. } => Ok(Some(start.checked_add(t.checked_sub(at)?)?)),
+        }
+    }
+
+    /// The clip shown, `None` for a gap.
+    pub fn clip(&self) -> Option<ClipId> {
+        match *self {
+            Shot::Gap => None,
+            Shot::Clip { clip, .. } => Some(clip),
+        }
+    }
+
+    /// The clip's media, `None` for a gap.
+    pub fn media(&self) -> Option<MediaId> {
+        match *self {
+            Shot::Gap => None,
+            Shot::Clip { media, .. } => Some(media),
+        }
+    }
+}
+
+/// A run of consecutive output frames that show the same clip, or a gap:
+/// frames `first` to `first + count − 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Segment {
+    pub first: u64,
+    /// At least one.
+    pub count: u64,
+    pub shot: Shot,
+}
+
+impl Segment {
+    /// The frame after its last.
+    pub fn end(&self) -> u64 {
+        self.first + self.count
+    }
+}
+
+/// The frames of the export of a sequence (m5-plan 4, D122): output
+/// frame `n` is at sequence time `start + n / rate`, and there is one for
+/// every `n` with `start + n / rate < end`, counted exactly, each showing
+/// the topmost unmuted video clip under its time ([`Sequence::video_at`]),
+/// or a gap. The frames are grouped in [`Segment`]s, maximal runs that
+/// show the same clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SequencePlan {
+    /// The export's start in the sequence: frame 0's time.
+    start: Time,
+    /// Where it ends in the sequence.
+    end: Time,
+    rate: FrameRate,
+    count: u64,
+    /// `count / rate`.
+    duration: Time,
+    /// In order, together every frame once.
+    segments: Vec<Segment>,
+}
+
+impl SequencePlan {
+    /// The frames of `sequence` at its rate over `range`, in sequence
+    /// time (the whole sequence, from 0 to [`Sequence::end`], when
+    /// `None`; a range past the end is brought back to it). A video clip
+    /// whose media's picture ends before its trim does, as a camera's
+    /// pair whose shorter lens ends first (`ended`, that end in the
+    /// clip's media time, `None` where it doesn't), shows until there,
+    /// and the sequence's end is then the latest clip end with those
+    /// brought back: with one clip at 0 this is [`ended_at`]'s rule.
+    /// `Invalid` for a range with no frame in it.
+    pub fn new(
+        sequence: &Sequence,
+        range: Option<Range>,
+        ended: &dyn Fn(&Clip) -> Option<Time>,
+    ) -> Result<SequencePlan, ExportError> {
+        let too_long = |e: TimeError| ExportError::Invalid(format!("the sequence's frames: {e}"));
+        let rate = sequence.rate;
+        // Where each clip's picture ends in the sequence.
+        let clip_end = |c: &Clip| -> Result<Time, TimeError> {
+            let end = c.end();
+            match ended(c) {
+                Some(e) if e < c.source.end => {
+                    let at = c.at.checked_add(e.checked_sub(c.source.start)?)?;
+                    Ok(at.min(end))
+                }
+                _ => Ok(end),
+            }
+        };
+        let mut last = Time::ZERO;
+        for t in &sequence.tracks {
+            for c in &t.clips {
+                let end = match t.kind {
+                    TrackKind::Video => clip_end(c).map_err(too_long)?,
+                    TrackKind::Audio => c.end(),
+                };
+                last = last.max(end);
+            }
+        }
+        let (start, end) = match range {
+            Some(r) => (r.start, r.end.min(last)),
+            None => (Time::ZERO, last),
+        };
+        let length = end.checked_sub(start).map_err(too_long)?;
+        let count = frame_count(length, rate).map_err(too_long)?;
+        if count == 0 {
+            return Err(ExportError::Invalid(format!(
+                "the sequence from {:.3} s to {:.3} s has no frames",
+                start.to_secs_f64(),
+                end.to_secs_f64()
+            )));
+        }
+        let mut plan = SequencePlan {
+            start,
+            end,
+            rate,
+            count,
+            duration: Time::ZERO,
+            segments: Vec::new(),
+        };
+        // The last frame's end fits, so every frame's time does.
+        plan.duration = plan.export_time(count).map_err(too_long)?;
+        plan.sequence_time(count).map_err(too_long)?;
+
+        // The times where what shows can change: every unmuted video
+        // clip's start and (brought back) end inside the export.
+        let video: Vec<_> = sequence
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video && !t.muted)
+            .collect();
+        let mut edges = vec![start, end];
+        for t in &video {
+            for c in &t.clips {
+                for e in [c.at, clip_end(c).map_err(too_long)?] {
+                    if e > start && e < end {
+                        edges.push(e);
+                    }
+                }
+            }
+        }
+        edges.sort();
+        edges.dedup();
+        // The topmost clip whose (brought back) span holds `t`.
+        let shown = |t: Time| -> Result<Shot, TimeError> {
+            for track in video.iter().rev() {
+                if let Some(c) = track.clip_at(t)
+                    && t < clip_end(c)?
+                {
+                    return Ok(Shot::of(c));
+                }
+            }
+            Ok(Shot::Gap)
+        };
+        // The first frame at or after sequence time `t`.
+        let frame_at = |t: Time| -> Result<u64, TimeError> {
+            Ok(frame_count(t.checked_sub(start)?, rate)?.min(count))
+        };
+        for pair in edges.windows(2) {
+            let [from, to] = [pair[0], pair[1]];
+            let (first, after) = (
+                frame_at(from).map_err(too_long)?,
+                frame_at(to).map_err(too_long)?,
+            );
+            if after <= first {
+                continue;
+            }
+            let shot = shown(from).map_err(too_long)?;
+            match plan.segments.last_mut() {
+                Some(s) if s.shot == shot && s.end() == first => s.count += after - first,
+                _ => plan.segments.push(Segment {
+                    first,
+                    count: after - first,
+                    shot,
+                }),
+            }
+        }
+        Ok(plan)
+    }
+
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    pub fn rate(&self) -> FrameRate {
+        self.rate
+    }
+
+    /// How long the export lasts: `count / rate`.
+    pub fn duration(&self) -> Time {
+        self.duration
+    }
+
+    /// The export's span in the sequence: from frame 0's time to where
+    /// the range or the sequence ends (the audio's span too).
+    pub fn span(&self) -> Range {
+        Range {
+            start: self.start,
+            end: self.end,
+        }
+    }
+
+    /// Frame `n`'s time in the export, `n / rate`: it fits for every `n`
+    /// up to [`count`](Self::count).
+    pub fn export_time(&self, n: u64) -> Result<Time, TimeError> {
+        let n = i64::try_from(n).map_err(|_| TimeError::Overflow)?;
+        self.rate.frame_to_time(n)
+    }
+
+    /// Frame `n`'s time in the sequence, `start + n / rate`: it fits for
+    /// every `n` up to [`count`](Self::count).
+    pub fn sequence_time(&self, n: u64) -> Result<Time, TimeError> {
+        self.start.checked_add(self.export_time(n)?)
+    }
+
+    /// The segments, in order, every frame in one.
+    pub fn segments(&self) -> &[Segment] {
+        &self.segments
+    }
+
+    /// The segment frame `n` is in, by its place in
+    /// [`segments`](Self::segments); `None` past the last frame.
+    pub fn segment_of(&self, n: u64) -> Option<usize> {
+        let i = self.segments.partition_point(|s| s.first <= n);
+        let i = i.checked_sub(1)?;
+        (n < self.segments[i].end()).then_some(i)
+    }
+
+    /// What frame `n` shows: `None` past the last frame.
+    pub fn shot(&self, n: u64) -> Option<Shot> {
+        self.segment_of(n).map(|i| self.segments[i].shot)
+    }
+
+    /// The media time frame `n` shows, `None` for a gap or past the last
+    /// frame.
+    pub fn source_time(&self, n: u64) -> Result<Option<Time>, TimeError> {
+        match self.shot(n) {
+            None => Ok(None),
+            Some(shot) => shot.source_time(self.sequence_time(n)?),
+        }
+    }
+
+    /// Each media a frame shows, once, in the order the frames first
+    /// show it.
+    pub fn media(&self) -> Vec<MediaId> {
+        let mut seen = Vec::new();
+        for s in &self.segments {
+            if let Some(m) = s.shot.media()
+                && !seen.contains(&m)
+            {
+                seen.push(m);
+            }
+        }
+        seen
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use proptest::prelude::*;
@@ -208,7 +501,330 @@ mod tests {
         ));
     }
 
+    use spherecut_core::project::{
+        Caps, ClipId, Fingerprint, INITIAL_VIEW, Media, MediaId, MediaVideo, Project, Source,
+        Stabilize, Track, TrackId, TrackKind,
+    };
+
+    /// A project of one 100 s clip at `rate`: its sequence and clip are
+    /// the templates the sequences below are made of.
+    fn template(rate: FrameRate) -> Project {
+        let media = Media {
+            id: MediaId::NEW,
+            path: "/clips/a.mp4".into(),
+            fingerprint: Fingerprint {
+                bytes: 1,
+                head: "0000000000000000".into(),
+            },
+            video: MediaVideo {
+                stream: 0,
+                width: 1024,
+                height: 512,
+                rate,
+                duration: Time::from_secs(100),
+            },
+            source: Source::default(),
+            caps: Caps::default(),
+            stabilize: Stabilize::default(),
+        };
+        Project::untitled(media, INITIAL_VIEW).unwrap()
+    }
+
+    /// A clip `id` of media `media` showing its source from `start` for
+    /// `length`, at `at` in the sequence.
+    fn clip_of(p: &Project, id: u64, media: u64, at: Time, start: Time, length: Time) -> Clip {
+        Clip {
+            id: ClipId(id),
+            media: MediaId(media),
+            at,
+            source: Range {
+                start,
+                end: start.checked_add(length).unwrap(),
+            },
+            ..p.the_clip().clone()
+        }
+    }
+
+    /// `p`'s sequence with these tracks, each a kind, muted or not, and
+    /// its clips, sorted.
+    fn sequence_of(p: &Project, tracks: Vec<(TrackKind, bool, Vec<Clip>)>) -> Sequence {
+        let tracks = tracks
+            .into_iter()
+            .enumerate()
+            .map(|(i, (kind, muted, mut clips))| {
+                clips.sort_by_key(|c| (c.at, c.id));
+                Track {
+                    id: TrackId(1000 + i as u64),
+                    kind,
+                    name: String::new(),
+                    muted,
+                    locked: false,
+                    clips,
+                }
+            })
+            .collect();
+        Sequence {
+            tracks,
+            ..p.the_sequence().clone()
+        }
+    }
+
+    /// What each frame of `plan` shows, frame by frame from `sequence`'s
+    /// own `video_at`, beside what the plan says: (clip, source time).
+    fn naive(sequence: &Sequence, plan: &SequencePlan) -> Vec<Option<(ClipId, Time)>> {
+        (0..plan.count())
+            .map(|n| {
+                let t = plan.sequence_time(n).unwrap();
+                sequence.video_at(t).map(|(c, s)| (c.id, s))
+            })
+            .collect()
+    }
+
+    fn planned(plan: &SequencePlan) -> Vec<Option<(ClipId, Time)>> {
+        (0..plan.count())
+            .map(|n| {
+                let shot = plan.shot(n).unwrap();
+                let s = plan.source_time(n).unwrap();
+                shot.clip().zip(s)
+            })
+            .collect()
+    }
+
+    /// With one clip at 0 the plan's frames and their times are
+    /// `FramePlan`'s over the trim (narrowed by a range as `render
+    /// --range` narrows it), at every rate, so that an export of M2's
+    /// shape makes the frames it made. Control: a plan whose frames start
+    /// a frame late, given to the same check, fails.
+    #[test]
+    fn one_clip_at_0_is_the_frame_plan() {
+        let same = |seq: &SequencePlan, frames: &FramePlan| {
+            seq.count() == frames.count()
+                && seq.duration() == frames.duration()
+                && seq.rate() == frames.rate()
+                && seq.segments().len() == 1
+                && (0..=frames.count()).all(|n| {
+                    seq.export_time(n).unwrap() == frames.sequence_time(n).unwrap()
+                        && (n == frames.count()
+                            || seq.source_time(n).unwrap() == Some(frames.source_time(n).unwrap()))
+                })
+        };
+        for rate in [
+            FrameRate::FPS_23_976,
+            FrameRate::FPS_25,
+            FrameRate::FPS_29_97,
+            FrameRate::FPS_60,
+        ] {
+            let p = template(rate);
+            for (start, length) in [
+                (Time::ZERO, Time::from_secs(2)),
+                (secs(1, 3), secs(7, 5)),
+                (secs(1001, 30000), secs(1001, 30000)),
+                (secs(5, 2), secs(1, 1000)),
+            ] {
+                let c = clip_of(&p, 1, 1, Time::ZERO, start, length);
+                let trim = c.source;
+                let s = sequence_of(&p, vec![(TrackKind::Video, false, vec![c])]);
+                let seq = SequencePlan::new(&s, None, &|_| None).unwrap();
+                let frames = FramePlan::new(trim, rate).unwrap();
+                assert!(same(&seq, &frames), "{rate:?} {trim:?}");
+                // A range narrows it as a trim within the trim does.
+                let (a, b) = (secs(1, 7), length);
+                if a < b {
+                    let r = Range { start: a, end: b };
+                    let seq = SequencePlan::new(&s, Some(r), &|_| None).unwrap();
+                    let narrowed = Range {
+                        start: trim.start.checked_add(a).unwrap(),
+                        end: trim.end,
+                    };
+                    let frames = FramePlan::new(narrowed, rate).unwrap();
+                    assert!(same(&seq, &frames), "{rate:?} {trim:?} from {a:?}");
+                }
+                // The control: the frames a frame late.
+                let late = Range {
+                    start: trim.start.checked_add(rate.frame_duration()).unwrap(),
+                    end: trim.end.checked_add(rate.frame_duration()).unwrap(),
+                };
+                let frames = FramePlan::new(late, rate).unwrap();
+                spherecut_testkit::control::must_fail(
+                    "the frame plan a frame late",
+                    same(&seq, &frames),
+                );
+            }
+        }
+    }
+
+    /// A clip whose picture ends early (a camera's pair's shorter lens)
+    /// shows until there: the rest of its span shows the clip beneath it,
+    /// or a gap, and the export ends at the latest end left. With one
+    /// clip it is `ended_at`'s trim.
+    #[test]
+    fn a_clip_whose_picture_ends_early_shows_until_there() {
+        let rate = FrameRate::FPS_30;
+        let p = template(rate);
+        let s = |x: i64| Time::from_secs(x);
+        let lone = clip_of(&p, 1, 1, Time::ZERO, s(1), s(4));
+        let seq = sequence_of(&p, vec![(TrackKind::Video, false, vec![lone.clone()])]);
+        let ends = |c: &Clip| (c.media == MediaId(1)).then(|| s(3));
+        let plan = SequencePlan::new(&seq, None, &ends).unwrap();
+        let trim = ended_at(lone.source, Some(s(3)));
+        assert_eq!(plan.count(), FramePlan::new(trim, rate).unwrap().count());
+        assert_eq!(plan.count(), 60);
+
+        // Over a clip of media 2 below it, and before a gap and a clip.
+        let below = clip_of(&p, 2, 2, Time::ZERO, Time::ZERO, s(3));
+        let after = clip_of(&p, 3, 2, s(5), Time::ZERO, s(1));
+        let seq = sequence_of(
+            &p,
+            vec![
+                (TrackKind::Video, false, vec![below, after]),
+                (TrackKind::Video, false, vec![lone]),
+            ],
+        );
+        let plan = SequencePlan::new(&seq, None, &ends).unwrap();
+        let shots: Vec<(u64, u64, Option<ClipId>)> = plan
+            .segments()
+            .iter()
+            .map(|g| (g.first, g.count, g.shot.clip()))
+            .collect();
+        assert_eq!(
+            shots,
+            vec![
+                (0, 60, Some(ClipId(1))),
+                (60, 30, Some(ClipId(2))),
+                (90, 60, None),
+                (150, 30, Some(ClipId(3))),
+            ]
+        );
+    }
+
+    /// A range past the sequence's end is brought back to it, and one
+    /// with no frame is refused.
+    #[test]
+    fn a_range_is_held_to_the_sequence() {
+        let rate = FrameRate::FPS_30;
+        let p = template(rate);
+        let s = |x: i64| Time::from_secs(x);
+        let c = clip_of(&p, 1, 1, s(1), Time::ZERO, s(2));
+        let seq = sequence_of(&p, vec![(TrackKind::Video, false, vec![c])]);
+        let whole = SequencePlan::new(&seq, None, &|_| None).unwrap();
+        assert_eq!(whole.count(), 90);
+        assert_eq!(whole.segments()[0].shot, Shot::Gap);
+        assert_eq!(whole.media(), vec![MediaId(1)]);
+        let past = Range {
+            start: s(2),
+            end: s(9),
+        };
+        let plan = SequencePlan::new(&seq, Some(past), &|_| None).unwrap();
+        assert_eq!(plan.count(), 30);
+        assert_eq!(
+            plan.span(),
+            Range {
+                start: s(2),
+                end: s(3)
+            }
+        );
+        assert_eq!(plan.source_time(0).unwrap(), Some(s(1)));
+        let none = Range {
+            start: s(3),
+            end: s(4),
+        };
+        assert!(matches!(
+            SequencePlan::new(&seq, Some(none), &|_| None),
+            Err(ExportError::Invalid(_))
+        ));
+    }
+
+    /// A random sequence: up to three video tracks (some muted) and an
+    /// audio track, each clip at a time in 120ths of a second so that
+    /// edges fall between frames at every rate, lengths likewise.
+    fn arb_sequence() -> impl Strategy<Value = (Vec<(bool, Vec<(i64, i64, i64)>)>, i64, usize)> {
+        let track = (
+            prop::bool::weighted(0.2),
+            prop::collection::vec((0i64..40, 1i64..400, 0i64..200), 0..6),
+        );
+        (prop::collection::vec(track, 1..4), 0i64..2000, 0usize..8)
+    }
+
+    const RATES: [FrameRate; 8] = [
+        FrameRate::FPS_23_976,
+        FrameRate::FPS_24,
+        FrameRate::FPS_25,
+        FrameRate::FPS_29_97,
+        FrameRate::FPS_30,
+        FrameRate::FPS_50,
+        FrameRate::FPS_59_94,
+        FrameRate::FPS_60,
+    ];
+
     proptest! {
+        /// The plan's segments hold the frames in order, each segment a
+        /// maximal run of one shot, and every frame shows what
+        /// `Sequence::video_at` shows at its time, source time and all:
+        /// the segments against a frame-by-frame evaluation.
+        #[test]
+        fn the_segments_are_video_at_frame_by_frame(
+            (tracks, range_from, rate) in arb_sequence(),
+        ) {
+            let rate = RATES[rate];
+            let p = template(rate);
+            let tick = |k: i64| secs(k, 120);
+            let mut id = 0;
+            let mut tracks: Vec<(TrackKind, bool, Vec<Clip>)> = tracks
+                .into_iter()
+                .map(|(muted, clips)| {
+                    // Gaps then lengths, so the clips never overlap.
+                    let mut at = 0;
+                    let clips = clips
+                        .into_iter()
+                        .map(|(gap, len, start)| {
+                            id += 1;
+                            at += gap;
+                            let c = clip_of(&p, id, id % 3 + 1, tick(at), tick(start), tick(len));
+                            at += len;
+                            c
+                        })
+                        .collect();
+                    (TrackKind::Video, muted, clips)
+                })
+                .collect();
+            tracks.push((
+                TrackKind::Audio,
+                false,
+                vec![clip_of(&p, 999, 1, tick(10), Time::ZERO, tick(300))],
+            ));
+            let seq = sequence_of(&p, tracks);
+            if seq.end() == Time::ZERO {
+                return Ok(());
+            }
+            let range = (range_from > 0).then(|| Range {
+                start: secs(range_from, 1000),
+                end: seq.end(),
+            });
+            let plan = match SequencePlan::new(&seq, range, &|_| None) {
+                Ok(p) => p,
+                Err(_) => {
+                    // Only a range that starts at or past the end.
+                    prop_assert!(range.is_some_and(|r| r.start >= r.end));
+                    return Ok(());
+                }
+            };
+            let a = range.map_or(Time::ZERO, |r| r.start);
+            prop_assert_eq!(plan.count(), frame_count(seq.end().checked_sub(a).unwrap(), rate).unwrap());
+            // In order, back to back, each at least a frame, no two
+            // neighbours the same shot.
+            let mut next = 0;
+            for (i, s) in plan.segments().iter().enumerate() {
+                prop_assert_eq!(s.first, next);
+                prop_assert!(s.count >= 1);
+                if i > 0 {
+                    prop_assert_ne!(plan.segments()[i - 1].shot, s.shot);
+                }
+                next = s.end();
+            }
+            prop_assert_eq!(next, plan.count());
+            prop_assert_eq!(planned(&plan), naive(&seq, &plan));
+        }
+
         /// Every counted frame starts before the end, and the next one
         /// doesn't.
         #[test]
