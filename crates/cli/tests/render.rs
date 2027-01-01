@@ -2772,7 +2772,7 @@ fn a_sequences_render_is_frame_projects_stills_and_the_librarys_file() {
 
     let gap = 10..13;
     let mut stills = Vec::new();
-    for n in 0..17usize {
+    for (n, exported) in exported.iter().enumerate() {
         let png = dir.join(format!("f{n}.png"));
         let r = still_of(&p, &png, &["--frame", &n.to_string()]);
         assert_eq!(r["sequence"]["frame"]["frame"], n, "{r}");
@@ -2787,12 +2787,9 @@ fn a_sequences_render_is_frame_projects_stills_and_the_librarys_file() {
                 (&json!("none"), &json!("none"))
             );
             assert!(all_black(&still), "frame {n}'s still isn't black");
-            assert!(
-                all_black(&exported[n]),
-                "the render's frame {n} isn't black"
-            );
+            assert!(all_black(exported), "the render's frame {n} isn't black");
         } else {
-            let (psnr, ssim) = measure(&still, &exported[n]);
+            let (psnr, ssim) = measure(&still, exported);
             eprintln!("frame {n}: {psnr:.2} dB, SSIM {ssim:.5}");
             assert!(
                 psnr >= 48.5 && ssim >= 0.994,

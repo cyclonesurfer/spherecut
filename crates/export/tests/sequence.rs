@@ -244,8 +244,8 @@ fn three_clips_of_two_files_and_a_gap_export_each_from_its_own_clip() {
         );
         refs.push(want);
     }
-    for n in 10..13 {
-        assert!(black(&got[n]), "frame {n}, in the gap, isn't black");
+    for (n, frame) in got.iter().enumerate().take(13).skip(10) {
+        assert!(black(frame), "frame {n}, in the gap, isn't black");
     }
 
     let floors = |m: &[(f64, f64)]| {
