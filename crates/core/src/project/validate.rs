@@ -272,21 +272,94 @@ impl Project {
                 }
                 _ => {}
             }
-            if s.tracks.len() != 1 || s.tracks[0].kind != TrackKind::Video {
-                return fail(Code::Limit, "this version edits one video track");
-            }
-            let track = &s.tracks[0];
-            if track.clips.len() != 1 {
+            self.check_tracks(s)?;
+        }
+        Ok(())
+    }
+
+    /// A sequence's tracks (D120): at least one video track, at most
+    /// [`TRACKS`] of a kind and [`CLIPS`] clips; on each track clips
+    /// sorted and their spans disjoint; links paired across kinds.
+    fn check_tracks(&self, s: &super::Sequence) -> Result<(), Problem> {
+        let video = s
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .count();
+        let audio = s.tracks.len() - video;
+        if video == 0 {
+            return fail(Code::Invalid, "a sequence has at least one video track");
+        }
+        if video > TRACKS || audio > TRACKS {
+            return fail(
+                Code::Limit,
+                format!("a sequence has at most {TRACKS} video and {TRACKS} audio tracks"),
+            );
+        }
+        let clips: usize = s.tracks.iter().map(|t| t.clips.len()).sum();
+        if clips > CLIPS {
+            return fail(
+                Code::Limit,
+                format!("a sequence has at most {CLIPS} clips, and this one {clips}"),
+            );
+        }
+        if clips == 0 {
+            return fail(Code::Invalid, "a sequence has at least one clip");
+        }
+        for track in &s.tracks {
+            check_name("a track", &track.name, true)?;
+            if !track.clips.is_sorted_by_key(|c| (c.at, c.id)) {
                 return fail(
-                    Code::Limit,
-                    format!(
-                        "this version edits one clip, and the track has {}",
-                        track.clips.len()
-                    ),
+                    Code::Invalid,
+                    format!("track {}'s clips are not in time order", track.id),
                 );
             }
             for c in &track.clips {
                 self.check_clip(c)?;
+            }
+            for w in track.clips.windows(2) {
+                if w[1].at < w[0].end() {
+                    return fail(
+                        Code::Exists,
+                        format!(
+                            "clips {} and {} overlap on track {} ({:.3} s is before {:.3} s)",
+                            w[0].id,
+                            w[1].id,
+                            track.id,
+                            w[1].at.to_secs_f64(),
+                            w[0].end().to_secs_f64()
+                        ),
+                    );
+                }
+            }
+        }
+        for track in &s.tracks {
+            for c in &track.clips {
+                let Some(other) = c.link else { continue };
+                let partner = s
+                    .tracks
+                    .iter()
+                    .find_map(|t| t.clips.iter().find(|p| p.id == other).map(|p| (t.kind, p)));
+                let Some((kind, p)) = partner else {
+                    return fail(
+                        Code::NotFound,
+                        format!(
+                            "clip {} links to clip {other}, which isn't in its sequence",
+                            c.id
+                        ),
+                    );
+                };
+                if kind == track.kind || p.link != Some(c.id) || p.media != c.media {
+                    return fail(
+                        Code::Invalid,
+                        format!(
+                            "clip {} links to clip {other}, which isn't its partner: a link \
+                             pairs a video clip and an audio clip of one media, each naming \
+                             the other",
+                            c.id
+                        ),
+                    );
+                }
             }
         }
         Ok(())
@@ -366,8 +439,15 @@ impl Project {
             );
         };
         let length = media.video.duration;
-        if c.at != Time::ZERO {
-            return fail(Code::Limit, "this version starts the clip at 0");
+        if c.at < Time::ZERO || c.at.checked_add(length).is_err() {
+            return fail(
+                Code::OutOfRange,
+                format!(
+                    "clip {} starts at {:.3} s, before the sequence's start or too late to end",
+                    c.id,
+                    c.at.to_secs_f64()
+                ),
+            );
         }
         let Range { start, end } = c.source;
         if start < Time::ZERO || end > length || start >= end {

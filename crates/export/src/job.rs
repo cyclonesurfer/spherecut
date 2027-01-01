@@ -516,7 +516,11 @@ impl Prepared {
 /// preset, its trim has frames, an encoder for its codec is there.
 pub fn prepare(job: &ExportJob) -> Result<Prepared, ExportError> {
     let sequence = job.project.the_sequence();
-    let clip = job.project.the_clip();
+    // A sequence of clips exports from M5.2 on (m5-plan 4).
+    let clip = job
+        .project
+        .single_clip("the export")
+        .map_err(|p| ExportError::Invalid(p.message))?;
     if job.project.media_by_id(clip.media).is_none() {
         return Err(ExportError::Invalid(format!(
             "the clip's media {} isn't in the project",

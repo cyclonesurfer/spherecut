@@ -65,8 +65,12 @@ pub fn load(cx: &Ctx, arg: &str, path: &Path) -> Result<Loaded, ToolError> {
         .load(&name)
         .map_err(|e| folder_error(arg, e))?
         .project;
+    // A sequence of clips renders and plays from M5.2 on (m5-plan 4).
+    let clip = project
+        .single_clip("this tool")
+        .map_err(|p| ToolError::new(codes::NOT_YET, p.message).at(arg))?;
     let media = project
-        .media_by_id(project.the_clip().media)
+        .media_by_id(clip.media)
         .ok_or_else(|| ToolError::internal("the clip's media isn't in the project"))?
         .clone();
     not_yet(arg, &media)?;

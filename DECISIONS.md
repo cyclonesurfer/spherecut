@@ -17257,24 +17257,30 @@ couldn't look at them); and probe reading record 3 through `imu_span`.
 
 A sequence holds video and audio tracks; a frame shows the topmost
 video clip under the playhead, and audio sums every clip and audio track
-under it. Clips on a track never overlap, a gap is the fill and silence,
-and every clip edge lands on the sequence's frame grid; a source at
-another rate shows the frame whose span covers the sequence frame's
-start, as the export's `FramePlan` already does. A clip's keys, markers
+under it. Clips on a track never overlap and a gap is the fill and
+silence. Edges are exact times, as every other time in a project is:
+the sequence's frame n shows what is under n/rate, the window and
+agents put edges on the frame grid when they cut, and nothing in the
+model requires it, so a change of the sequence's rate never leaves a
+project invalid (m5-plan amendment 1). A source at another rate shows
+the frame whose span covers the time, as the export's `FramePlan`
+already does. A clip's keys, markers
 and view stay in its source time, as M2 stores them, so moving or
 slipping a clip carries its reframing with its picture. A video clip and
 the audio clip cut beside it from the same media share a `link`, and
 edits move them together unless asked not to (J and L cuts). Schema 5
 adds the new keys; a schema 1 to 4 project is already a valid schema 5
 sequence (one video track, one clip at 0) and migrates with nothing
-rewritten. Limits: 64 sequences, 16 tracks of a kind, 10,000 clips a
-sequence.
+rewritten. Limits: one sequence until M5.12's edits add more, 16
+tracks of a kind, 10,000 clips a sequence, at least one video track and
+one clip.
 
 Instead of: keys in sequence time (every M2 project would change
 meaning, and a slip would leave the reframing behind); overlapping clips
 on one track with a stacking order (what tracks are for; transitions sit
-on a cut, D127); edges off the frame grid (every surface would have to
-agree how to round them).
+on a cut, D127); edges held to the frame grid by validation (a change of
+rate would then need every clip moved, and rational times already say
+exactly which frame shows what).
 
 Revisit if: Pat wants a clip's reframing to stay put in sequence time
 when the clip is slipped (m5-plan question 1).
@@ -17291,7 +17297,13 @@ none as one undo step. The only new primitives are `SetClip` (a clip's
 a split is a `SetClip` and an `AddClip` whose keys, markers and view are
 the original's copied with fresh ids. Locked tracks are never touched;
 an edge pushed past its media is clamped and the clamp reported;
-snapping is the window's choice of delta, never the model's. Agents get
+snapping is the window's choice of delta, never the model's. An
+operation builds its list on a copy, each edit applied and validated in
+turn, so a list it returns applies edit by edit, and an edit that names
+a clip the list adds (the linked second halves of a razor cut) names the
+id `apply` will give it, ids being handed out in order. Ripple delete is
+refused when a clip on another unlocked track sits in the gap; a slide
+never moves a clip past the sequence's end. Agents get
 each operation as an `edit` op beside the primitives, so the window and
 agents make the same lists.
 

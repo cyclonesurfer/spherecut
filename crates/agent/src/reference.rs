@@ -43,8 +43,8 @@ pub const SERVER_OPS: &[&str] = &["apply_profile"];
 pub const OPS: &[Op] = &[
     Op {
         op: "add_media",
-        does: "Add a video to the project, by path (probed beneath the roots). M2's one clip \
-               uses only the first.",
+        does: "Add a video to the project, by path (probed beneath the roots); add_clip puts \
+               it in the sequence.",
         example: r#"{"op": "add_media", "path": "clips/b.mp4"}"#,
     },
     Op {
@@ -54,13 +54,44 @@ pub const OPS: &[Op] = &[
     },
     Op {
         op: "add_clip",
-        does: "Add a clip to a track. Refused (limit) in this version: a sequence has one clip.",
+        does: "Add a clip to a track where no clip is; at counts the sequence's frames. \
+               render and the window show one clip until M5.2; a clip whose link names an \
+               unlinked clip of the other track kind links the two.",
         example: r#"{"op": "add_clip", "track": 3, "clip": {"media": 1, "source": {"start": "0", "end": "5"}, "at": "10", "markers": [], "view": {"mode": "level", "orientation": [{"at": "0", "value": {"view": {"ypr_deg": [0, 0, 0]}}}], "fov": [{"at": "0", "value": 100}], "projection": [{"at": "0", "value": "rectilinear"}]}}}"#,
     },
     Op {
         op: "remove_clip",
-        does: "Remove a clip with its keys and markers. Refused (limit) in this version.",
+        does: "Remove a clip with its keys and markers; its linked clip is unlinked.",
         example: r#"{"op": "remove_clip", "clip": 4}"#,
+    },
+    Op {
+        op: "set_clip",
+        does: "Move or trim a clip: at (the sequence's frames), start and end (its file's), \
+               track (same kind, same sequence); any left out stay. It may not overlap \
+               another clip on its track.",
+        example: r#"{"op": "set_clip", "clip": 4, "at": "30f", "end": "8"}"#,
+    },
+    Op {
+        op: "set_link",
+        does: "Unlink a clip, then link it to link, an unlinked clip of the same media on a \
+               track of the other kind; leave link out to unlink.",
+        example: r#"{"op": "set_link", "clip": 4}"#,
+    },
+    Op {
+        op: "add_track",
+        does: "Add an empty video or audio track at index among the sequence's tracks (the \
+               end if left out); the last video track is drawn on top.",
+        example: r#"{"op": "add_track", "sequence": 2, "track": {"kind": "audio", "clips": []}}"#,
+    },
+    Op {
+        op: "remove_track",
+        does: "Remove a track with no clips.",
+        example: r#"{"op": "remove_track", "track": 3}"#,
+    },
+    Op {
+        op: "set_track",
+        does: "A track's name, muted or locked (a locked track's clips stay put).",
+        example: r#"{"op": "set_track", "track": 3, "name": "Main", "locked": true}"#,
     },
     Op {
         op: "set_trim",

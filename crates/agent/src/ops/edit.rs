@@ -1161,8 +1161,9 @@ pub(crate) fn wire(arg: &str, mut v: Value, project: &Project) -> Result<Edit, T
         .to_owned();
     let (media, sequence) = rates(&op, obj, project);
     let clip_at = format!("{arg}.clip.at");
+    let own_at = format!("{arg}.at");
     let rate = |at: &str| {
-        if op == "add_clip" && at == clip_at {
+        if (op == "add_clip" && at == clip_at) || (op == "set_clip" && at == own_at) {
             sequence
         } else {
             media
@@ -1198,7 +1199,7 @@ fn rates(
     let of_media = |m: u64| p.media_by_id(MediaId(m)).map(|m| m.video.rate);
     let of_clip = |c: u64| p.clip(ClipId(c)).and_then(|c| of_media(c.media.0));
     let media = match op {
-        "set_trim" | "add_key" | "set_keys" | "set_view_path" | "add_marker" => {
+        "set_trim" | "set_clip" | "add_key" | "set_keys" | "set_view_path" | "add_marker" => {
             id("clip").and_then(of_clip)
         }
         "set_key" => id("key").and_then(|k| {
@@ -1231,15 +1232,18 @@ fn rates(
             .and_then(of_media),
         _ => None,
     };
-    let sequence = (op == "add_clip")
-        .then(|| id("track"))
-        .flatten()
-        .and_then(|t| {
+    let sequence = match op {
+        "add_clip" => id("track").and_then(|t| {
             p.sequences()
                 .iter()
                 .find(|s| s.tracks.iter().any(|tr| tr.id.0 == t))
                 .map(|s| s.rate)
-        });
+        }),
+        "set_clip" => id("clip")
+            .and_then(|c| p.track_of(ClipId(c)))
+            .map(|(s, _)| s.rate),
+        _ => None,
+    };
     (media, sequence)
 }
 

@@ -16,7 +16,7 @@ use super::anim::{AimDir, Ease, Key, KeyTrack, Orient, OrientMode, Orientation, 
 use super::validate::{Code, Problem, check_fov};
 use super::{
     Caps, Clip, ClipId, ExportSettings, Gains, KeyId, Marker, MarkerId, Media, MediaId, Output,
-    ProfileRef, Project, SequenceId, Source, Stabilize, TargetId, TrackId,
+    ProfileRef, Project, SequenceId, Source, Stabilize, TargetId, Track, TrackId,
 };
 use crate::time::{FrameRate, Time};
 
@@ -35,15 +35,59 @@ pub enum Edit {
     RemoveMedia {
         media: MediaId,
     },
-    /// Add a clip to a track. M2: refused, the track has its one clip.
+    /// Add a clip to a track, where no clip is (D120). A clip whose
+    /// `link` names an unlinked clip links it back.
     AddClip {
         track: TrackId,
         clip: Clip,
     },
-    /// Remove a clip with its keys and markers. M2: refused, it is the
-    /// only clip.
+    /// Remove a clip with its keys and markers; its linked partner is
+    /// left unlinked (the inverse links it again).
     RemoveClip {
         clip: ClipId,
+    },
+    /// Move or trim one clip (D121): where it starts in the sequence,
+    /// the source's in and out, and the track (of the same kind, in the
+    /// same sequence). At least one. Its inverse holds the old values.
+    SetClip {
+        clip: ClipId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        end: Option<Time>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track: Option<TrackId>,
+    },
+    /// Unlink a clip from its partner, then, with `link`, link it to
+    /// that clip, which must be unlinked (D120).
+    SetLink {
+        clip: ClipId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        link: Option<ClipId>,
+    },
+    /// Add an empty track to a sequence at `index` among its tracks (the
+    /// end when left out).
+    AddTrack {
+        sequence: SequenceId,
+        track: Track,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<usize>,
+    },
+    /// Remove a track with no clips.
+    RemoveTrack {
+        track: TrackId,
+    },
+    /// A track's name, mute or lock (at least one).
+    SetTrack {
+        track: TrackId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        muted: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        locked: Option<bool>,
     },
     /// The source's in and out.
     SetTrim {
@@ -271,6 +315,11 @@ impl Edit {
             Edit::RemoveMedia { .. } => "remove_media",
             Edit::AddClip { .. } => "add_clip",
             Edit::RemoveClip { .. } => "remove_clip",
+            Edit::SetClip { .. } => "set_clip",
+            Edit::SetLink { .. } => "set_link",
+            Edit::AddTrack { .. } => "add_track",
+            Edit::RemoveTrack { .. } => "remove_track",
+            Edit::SetTrack { .. } => "set_track",
             Edit::SetTrim { .. } => "set_trim",
             Edit::SetOutput { .. } => "set_output",
             Edit::SetRate { .. } => "set_rate",
@@ -296,11 +345,16 @@ impl Edit {
     }
 
     /// Every `op` name, in the enum's order.
-    pub const OPS: [&'static str; 25] = [
+    pub const OPS: [&'static str; 30] = [
         "add_media",
         "remove_media",
         "add_clip",
         "remove_clip",
+        "set_clip",
+        "set_link",
+        "add_track",
+        "remove_track",
+        "set_track",
         "set_trim",
         "set_output",
         "set_rate",
@@ -470,6 +524,35 @@ impl Project {
         Ok(())
     }
 
+    /// Take clip `id` off its track.
+    fn take_clip(&mut self, id: ClipId) -> Result<Clip, Problem> {
+        self.sequences
+            .iter_mut()
+            .flat_map(|s| &mut s.tracks)
+            .find_map(|t| {
+                let i = t.clips.iter().position(|c| c.id == id)?;
+                Some(t.clips.remove(i))
+            })
+            .ok_or_else(|| Problem::new(Code::NotFound, format!("there is no clip {id}")))
+    }
+
+    /// Put `clip` on track `to`, in order.
+    fn put_clip(&mut self, to: TrackId, clip: Clip) -> Result<(), Problem> {
+        let Some(t) = self
+            .sequences
+            .iter_mut()
+            .flat_map(|s| &mut s.tracks)
+            .find(|t| t.id == to)
+        else {
+            return fail(Code::NotFound, format!("there is no track {to}"));
+        };
+        let i = t
+            .clips
+            .partition_point(|c| (c.at, c.id) < (clip.at, clip.id));
+        t.clips.insert(i, clip);
+        Ok(())
+    }
+
     fn clip_or_fail(&mut self, id: ClipId) -> Result<&mut Clip, Problem> {
         match self.clip_mut(id) {
             Some(c) => Ok(c),
@@ -512,7 +595,7 @@ impl Project {
     }
 
     /// Apply one edit, filling in its new ids, and return what undoes it.
-    fn apply_one(&mut self, edit: &mut Edit, ids: Ids) -> Result<Vec<Edit>, Problem> {
+    pub(super) fn apply_one(&mut self, edit: &mut Edit, ids: Ids) -> Result<Vec<Edit>, Problem> {
         Ok(match edit {
             Edit::AddMedia { media } => {
                 self.give(&mut media.id.0, ids, "media entry")?;
@@ -538,6 +621,23 @@ impl Project {
             Edit::AddClip { track, clip } => {
                 self.give_clip(clip, ids)?;
                 let id = *track;
+                if let Some(p) = clip.link {
+                    match self.clip(p) {
+                        None => {
+                            return fail(
+                                Code::NotFound,
+                                format!("the new clip links to clip {p}, which isn't there"),
+                            );
+                        }
+                        Some(c) if c.link.is_some() => {
+                            return fail(
+                                Code::InUse,
+                                format!("the new clip links to clip {p}, which has a link"),
+                            );
+                        }
+                        Some(_) => {}
+                    }
+                }
                 let Some(t) = self
                     .sequences
                     .iter_mut()
@@ -550,6 +650,9 @@ impl Project {
                     .clips
                     .partition_point(|c| (c.at, c.id) < (clip.at, clip.id));
                 t.clips.insert(i, clip.clone());
+                if let Some(p) = clip.link {
+                    self.clip_or_fail(p)?.link = Some(clip.id);
+                }
                 vec![Edit::RemoveClip { clip: clip.id }]
             }
             Edit::RemoveClip { clip } => {
@@ -565,7 +668,173 @@ impl Project {
                 let Some((track, clip)) = found else {
                     return fail(Code::NotFound, format!("there is no clip {id}"));
                 };
+                if let Some(p) = clip.link
+                    && let Some(partner) = self.clip_mut(p)
+                {
+                    partner.link = None;
+                }
                 vec![Edit::AddClip { track, clip }]
+            }
+            Edit::SetClip {
+                clip,
+                at,
+                start,
+                end,
+                track,
+            } => {
+                if at.is_none() && start.is_none() && end.is_none() && track.is_none() {
+                    return fail(
+                        Code::Invalid,
+                        "set_clip needs `at`, `start`, `end`, `track` or more",
+                    );
+                }
+                let id = *clip;
+                let Some((sequence, from)) = self.track_of(id).map(|(s, t)| (s.id, t.id)) else {
+                    return fail(Code::NotFound, format!("there is no clip {id}"));
+                };
+                let to = track.unwrap_or(from);
+                if to != from {
+                    let (kind_from, kind_to) = match (self.track(from), self.track(to)) {
+                        (Some((_, a)), Some((s, b))) if s.id == sequence => (a.kind, b.kind),
+                        (_, Some(_)) => {
+                            return fail(
+                                Code::Invalid,
+                                format!("track {to} is in another sequence than clip {id}"),
+                            );
+                        }
+                        _ => return fail(Code::NotFound, format!("there is no track {to}")),
+                    };
+                    if kind_from != kind_to {
+                        return fail(
+                            Code::Invalid,
+                            format!("clip {id} can't move to track {to}, of the other kind"),
+                        );
+                    }
+                }
+                let mut c = self.take_clip(id)?;
+                let old = (c.at, c.source);
+                c.at = at.unwrap_or(c.at);
+                c.source.start = start.unwrap_or(c.source.start);
+                c.source.end = end.unwrap_or(c.source.end);
+                self.put_clip(to, c)?;
+                vec![Edit::SetClip {
+                    clip: id,
+                    at: Some(old.0),
+                    start: Some(old.1.start),
+                    end: Some(old.1.end),
+                    track: (to != from).then_some(from),
+                }]
+            }
+            Edit::SetLink { clip, link } => {
+                let id = *clip;
+                let old = self.clip_or_fail(id)?.link;
+                if let Some(p) = *link {
+                    if p == id {
+                        return fail(Code::Invalid, format!("clip {id} can't link to itself"));
+                    }
+                    match self.clip(p) {
+                        None => return fail(Code::NotFound, format!("there is no clip {p}")),
+                        Some(c) if c.link.is_some() && c.link != Some(id) => {
+                            return fail(
+                                Code::InUse,
+                                format!("clip {p} is linked to clip {}", c.link.unwrap_or(id)),
+                            );
+                        }
+                        Some(_) => {}
+                    }
+                }
+                if let Some(o) = old
+                    && let Some(c) = self.clip_mut(o)
+                {
+                    c.link = None;
+                }
+                self.clip_or_fail(id)?.link = *link;
+                if let Some(p) = *link {
+                    self.clip_or_fail(p)?.link = Some(id);
+                }
+                vec![Edit::SetLink {
+                    clip: id,
+                    link: old,
+                }]
+            }
+            Edit::AddTrack {
+                sequence,
+                track,
+                index,
+            } => {
+                if !track.clips.is_empty() {
+                    return fail(
+                        Code::Invalid,
+                        "a new track is empty: add its clips with add_clip",
+                    );
+                }
+                self.give(&mut track.id.0, ids, "track")?;
+                let id = *sequence;
+                let s = self.sequence_or_fail(id)?;
+                let i = index.unwrap_or(s.tracks.len());
+                if i > s.tracks.len() {
+                    return fail(
+                        Code::OutOfRange,
+                        format!("index {i} is past the sequence's {} tracks", s.tracks.len()),
+                    );
+                }
+                s.tracks.insert(i, track.clone());
+                *index = Some(i);
+                vec![Edit::RemoveTrack { track: track.id }]
+            }
+            Edit::RemoveTrack { track } => {
+                let id = *track;
+                let Some((sequence, i)) = self
+                    .sequences
+                    .iter()
+                    .find_map(|s| s.tracks.iter().position(|t| t.id == id).map(|i| (s.id, i)))
+                else {
+                    return fail(Code::NotFound, format!("there is no track {id}"));
+                };
+                let s = self.sequence_or_fail(sequence)?;
+                if let Some(c) = s.tracks[i].clips.first() {
+                    return fail(
+                        Code::InUse,
+                        format!("track {id} holds clip {}; remove its clips first", c.id),
+                    );
+                }
+                let t = s.tracks.remove(i);
+                vec![Edit::AddTrack {
+                    sequence,
+                    track: t,
+                    index: Some(i),
+                }]
+            }
+            Edit::SetTrack {
+                track,
+                name,
+                muted,
+                locked,
+            } => {
+                if name.is_none() && muted.is_none() && locked.is_none() {
+                    return fail(Code::Invalid, "set_track needs `name`, `muted` or `locked`");
+                }
+                let id = *track;
+                let Some(t) = self
+                    .sequences
+                    .iter_mut()
+                    .flat_map(|s| &mut s.tracks)
+                    .find(|t| t.id == id)
+                else {
+                    return fail(Code::NotFound, format!("there is no track {id}"));
+                };
+                let old = (t.name.clone(), t.muted, t.locked);
+                if let Some(n) = name {
+                    t.name.clone_from(n);
+                }
+                t.muted = muted.unwrap_or(t.muted);
+                t.locked = locked.unwrap_or(t.locked);
+                vec![Edit::SetTrack {
+                    track: id,
+                    name: Some(old.0),
+                    muted: Some(old.1),
+                    locked: Some(old.2),
+                }]
             }
             Edit::SetTrim { clip, start, end } => {
                 if start.is_none() && end.is_none() {

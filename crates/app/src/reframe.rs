@@ -403,6 +403,12 @@ fn open_file(path: &Path) -> Loaded {
         Err(e) => return Err(locked(path, e)),
     };
     let loaded = folder.load(&name).map_err(|e| e.to_string())?;
+    // The timeline pane reads a sequence of clips from M5.5 on (m5-plan
+    // 6.1); until then the window says why it can't open one.
+    loaded
+        .project
+        .single_clip("the window")
+        .map_err(|p| p.message)?;
     let status = file::media_status(&loaded.project);
     Ok(Opened {
         project: loaded.project,

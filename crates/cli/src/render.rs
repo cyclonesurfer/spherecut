@@ -499,7 +499,10 @@ pub(crate) fn media<'p>(
     doing: &str,
     warnings: &mut Vec<Warning>,
 ) -> Result<&'p Media, Failure> {
-    let clip = project.the_clip();
+    // A sequence of clips renders from M5.2 on (m5-plan 4).
+    let clip = project
+        .single_clip(doing)
+        .map_err(|p| failure(codes::NOT_YET, p.message))?;
     let status = file::media_status(project);
     let Some((m, status)) = project
         .media()

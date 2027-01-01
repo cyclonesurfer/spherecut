@@ -1,7 +1,7 @@
 //! The project model (M2 plan sections 3 to 5, DECISIONS D47 and D48).
 //!
-//! A [`Project`] holds media, one sequence with one track and one clip
-//! (M2's limits, [`limits`]), and look-at targets. It changes only through
+//! A [`Project`] holds media, one sequence of video and audio tracks whose
+//! clips never overlap on a track (D120, [`limits`]), and look-at targets. It changes only through
 //! [`Project::apply`], which takes a list of [`Edit`]s and applies all of
 //! them or none, so the GUI, the CLI and A2's agents change it the same
 //! way; [`History`] keeps the undo steps, and [`file`](mod@file) saves and loads it.
@@ -21,6 +21,7 @@ pub mod file;
 pub mod folder;
 pub mod history;
 pub mod source;
+pub mod timeline;
 mod validate;
 
 use std::fmt;
@@ -67,8 +68,13 @@ pub mod limits {
     pub const FLAT_SHORT_SIDES: [u32; 3] = [1080, 1440, 2160];
     /// An equirect output's width, in pixels; its height is half.
     pub const EQUIRECT_WIDTHS: [u32; 3] = [3840, 5760, 7680];
-    /// M2 edits one clip: one sequence, one video track, one clip at 0.
+    /// Sequences per project: one until M5.12's nested sequences, whose
+    /// edits add more (m5-plan amendment 1).
     pub const SEQUENCES: usize = 1;
+    /// Tracks of one kind (video or audio) in a sequence (D120).
+    pub const TRACKS: usize = 16;
+    /// Clips in a sequence, over all its tracks (D120).
+    pub const CLIPS: usize = 10_000;
 }
 
 macro_rules! ids {
@@ -125,7 +131,7 @@ pub struct Project {
     next_id: u64,
     /// Sorted by id.
     media: Vec<Media>,
-    /// M2: exactly one.
+    /// One until nested sequences (M5.12).
     sequences: Vec<Sequence>,
     /// Look-at targets, project-wide, sorted by id.
     targets: Vec<Target>,
@@ -203,7 +209,8 @@ pub struct Sequence {
     pub output: Output,
     /// The export choices last made for this sequence.
     pub export: ExportSettings,
-    /// M2: one video track.
+    /// Video and audio tracks in any order; a frame shows the topmost
+    /// video clip under it, the last video track's first (D120).
     pub tracks: Vec<Track>,
 }
 
@@ -213,14 +220,27 @@ pub struct Track {
     #[serde(default)]
     pub id: TrackId,
     pub kind: TrackKind,
-    /// Sorted by `at`, then id. M2: one clip.
+    /// Sorted by `at`, then id; on one track their spans never overlap
+    /// (D120).
     pub clips: Vec<Clip>,
+    /// Shown in the timeline; empty reads as "V1", "A2" and so on
+    /// ([`Sequence::track_label`]). Schema 5.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Left out of what is seen or heard, the export's too. Schema 5.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    /// No editing operation changes its clips (D121). Schema 5.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackKind {
     Video,
+    /// Schema 5: a clip's sound, with no picture (D120).
+    Audio,
 }
 
 /// A clip: a trimmed piece of a media file, and how the camera looks at
@@ -233,11 +253,19 @@ pub struct Clip {
     pub media: MediaId,
     /// The trim: the source's [start, end), in its own time.
     pub source: Range,
-    /// Where the clip starts in the sequence. M2: always 0.
+    /// Where the clip starts in the sequence: its span there is `[at,
+    /// at + duration)` (D120).
     pub at: Time,
     /// In the source's time, sorted by time, then id.
     pub markers: Vec<Marker>,
+    /// How the camera looks, in the source's time. An audio clip's is
+    /// kept (a split copies it) and never drawn.
     pub view: ViewAnim,
+    /// The clip on a track of the other kind cut with this one from the
+    /// same media, which editing operations move with it (D120's links;
+    /// J and L cuts trim one alone). Schema 5.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<ClipId>,
 }
 
 /// A span of time, [start, end).
@@ -468,6 +496,9 @@ impl Project {
             tracks: vec![Track {
                 id: track,
                 kind: TrackKind::Video,
+                name: String::new(),
+                muted: false,
+                locked: false,
                 clips: vec![Clip {
                     id: clip,
                     media: media_id,
@@ -478,6 +509,7 @@ impl Project {
                     at: Time::ZERO,
                     markers: Vec::new(),
                     view: anim,
+                    link: None,
                 }],
             }],
         });
@@ -536,14 +568,71 @@ impl Project {
         self.clips().find(|c| c.id == id)
     }
 
-    /// M2's one clip, which [`Project::validate`] makes sure is there.
+    /// The first clip of the sequence's first track that has one: the
+    /// clip a surface that edits one clip shows. A surface that renders
+    /// the sequence must first ask [`Project::single_clip`], which refuses
+    /// a sequence of more than one clip until that surface reads the
+    /// sequence (M5.2 to M5.5).
+    ///
+    /// # Panics
+    ///
+    /// If the sequence has no clip, which only a test's project can.
     pub fn the_clip(&self) -> &Clip {
-        &self.sequences[0].tracks[0].clips[0]
+        let s = &self.sequences[0];
+        let i = s
+            .tracks
+            .iter()
+            .position(|t| !t.clips.is_empty())
+            .unwrap_or(0);
+        &s.tracks[i].clips[0]
     }
 
-    /// M2's one sequence.
+    /// The project's one sequence (M5.12 adds more).
     pub fn the_sequence(&self) -> &Sequence {
         &self.sequences[0]
+    }
+
+    /// `Ok` with the clip when the sequence is M2's shape, one video
+    /// clip at 0 and nothing else; otherwise `Code::Limit`, naming
+    /// `surface`, for the surfaces that don't yet read a sequence of
+    /// clips.
+    pub fn single_clip(&self, surface: &str) -> Result<&Clip, Problem> {
+        let s = self.the_sequence();
+        let clips: usize = s.tracks.iter().map(|t| t.clips.len()).sum();
+        let first = s
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .find_map(|t| t.clips.first());
+        match first {
+            Some(c) if clips == 1 && c.at == Time::ZERO => Ok(c),
+            _ => Err(Problem::new(
+                Code::Limit,
+                format!(
+                    "{surface} handles one video clip at the sequence's start, and this \
+                     sequence has {clips} clips on {} tracks, which this version of {surface} \
+                     can't show yet",
+                    s.tracks.len()
+                ),
+            )),
+        }
+    }
+
+    /// The sequence and track holding clip `id`.
+    pub fn track_of(&self, id: ClipId) -> Option<(&Sequence, &Track)> {
+        self.sequences.iter().find_map(|s| {
+            s.tracks
+                .iter()
+                .find(|t| t.clips.iter().any(|c| c.id == id))
+                .map(|t| (s, t))
+        })
+    }
+
+    /// Track `id`, with its sequence.
+    pub fn track(&self, id: TrackId) -> Option<(&Sequence, &Track)> {
+        self.sequences
+            .iter()
+            .find_map(|s| s.tracks.iter().find(|t| t.id == id).map(|t| (s, t)))
     }
 
     /// Whether `other` holds the same things, whatever the two revisions
@@ -573,7 +662,81 @@ impl Project {
     }
 }
 
+impl Sequence {
+    /// Where the sequence ends: the latest clip end on any track, 0 with
+    /// none.
+    pub fn end(&self) -> Time {
+        self.tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .map(Clip::end)
+            .max()
+            .unwrap_or(Time::ZERO)
+    }
+
+    /// The name the timeline shows for `track`: its own, or "V1", "A1"
+    /// counted among the tracks of its kind, first track first.
+    pub fn track_label(&self, track: &Track) -> String {
+        if !track.name.is_empty() {
+            return track.name.clone();
+        }
+        let n = self
+            .tracks
+            .iter()
+            .filter(|t| t.kind == track.kind)
+            .position(|t| t.id == track.id)
+            .map_or(0, |i| i + 1);
+        match track.kind {
+            TrackKind::Video => format!("V{n}"),
+            TrackKind::Audio => format!("A{n}"),
+        }
+    }
+
+    /// The topmost video clip whose span holds `t`, with the time in its
+    /// source: what the frame at `t` shows (D120). The last video track
+    /// is the top; a muted track shows nothing.
+    pub fn video_at(&self, t: Time) -> Option<(&Clip, Time)> {
+        self.tracks
+            .iter()
+            .rev()
+            .filter(|tr| tr.kind == TrackKind::Video && !tr.muted)
+            .find_map(|tr| tr.clip_at(t))
+            .map(|c| (c, c.source_time(t)))
+    }
+}
+
+impl Track {
+    /// The clip whose span `[at, end)` holds `t`.
+    pub fn clip_at(&self, t: Time) -> Option<&Clip> {
+        // Clips are sorted and disjoint: the last that starts at or
+        // before t is the only one that can hold it.
+        let i = self.clips.partition_point(|c| c.at <= t);
+        let c = self.clips.get(i.checked_sub(1)?)?;
+        (t < c.end()).then_some(c)
+    }
+}
+
 impl Clip {
+    /// Where the clip ends in the sequence.
+    pub fn end(&self) -> Time {
+        self.at.checked_add(self.duration()).unwrap_or(self.at)
+    }
+
+    /// The source time the sequence's `t` shows (1:1 until M5.11's
+    /// speed).
+    pub fn source_time(&self, t: Time) -> Time {
+        t.checked_sub(self.at)
+            .and_then(|d| self.source.start.checked_add(d))
+            .unwrap_or(self.source.start)
+    }
+
+    /// The sequence time that shows source time `s`.
+    pub fn sequence_time(&self, s: Time) -> Time {
+        s.checked_sub(self.source.start)
+            .and_then(|d| self.at.checked_add(d))
+            .unwrap_or(self.at)
+    }
+
     /// The clip's length in the sequence.
     pub fn duration(&self) -> Time {
         // validate keeps start < end, both small enough to subtract.

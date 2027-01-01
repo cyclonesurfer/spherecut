@@ -14,7 +14,31 @@ and M5 doesn't wait on it; M5 is built so that the 0.1 edit Pat makes can use it
 ## 0. Amendments (read first)
 
 Later changes to this plan are listed here, newest last, each with the date, the slice
-and what it replaces, as m3-plan.md's section 0 does. None yet.
+and what it replaces, as m3-plan.md's section 0 does.
+
+### Amendment 1 (2027-01-01, M5.1's build)
+
+- **3.1, the frame grid.** Edges are exact times and validation doesn't hold them to
+  the sequence's grid: frame n shows what is under n/rate, the window and agents cut on
+  the grid, and a change of rate never invalidates a project (D120 as recorded).
+- **3.2, schema 5.** Schema 5 holds M5.1's keys (audio tracks; a track's `name`,
+  `muted`, `locked`; a clip's `link`), each written only when set. Later slices' keys
+  (speed, transitions, nesting, sequence markers) come with their slices, optional with
+  a default, so a file M5.1 writes still opens; a slice whose key can't default bumps
+  the schema.
+- **3.3, limits.** `SEQUENCES` stays 1 until M5.12 adds the edits that make more; a
+  sequence needs a video track and a clip. An audio-only media (a music bed) isn't a
+  media yet: `Media` needs a picture, and M5.9 or M6 relaxes it.
+- **3.4, the primitives.** Besides `SetClip` and `SetLink`, tracks have `AddTrack`
+  (empty), `RemoveTrack` (empty) and `SetTrack` (name, mute, lock). `AddClip` with a
+  `link` links its partner back and `RemoveClip` unlinks it, so each undoes the other.
+  Ripple delete is refused when a clip on another unlocked track sits in the gap (lock
+  that track or lift); a slide stops at the sequence's end. Operations plan on a copy,
+  edit by edit (D121), and per-edit validation stays.
+- **Until a surface reads a sequence.** `Project::single_clip(surface)` refuses a
+  sequence of more than one clip, or one clip not at 0, by the surface's name: the
+  export, `render` and `frame --project`, agents' project tools and the window call it,
+  until M5.2 to M5.5 make each read the sequence.
 
 ## 1. Summary
 

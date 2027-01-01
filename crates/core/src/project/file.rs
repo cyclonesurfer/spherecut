@@ -49,8 +49,10 @@ pub const FORMAT: &str = concat!(crate::brand::slug!(), ".project");
 /// stored translation by a convention of two readings (`"tz"`:
 /// `"as_stored"` or `"camera_centre"`) where schema 2 had a sign
 /// (`"as_stored"` or `"negated"`; the project review's F021); schema 4
-/// is M4.7's, whose media have a `stabilize` block (D110).
-pub const SCHEMA: u64 = 4;
+/// is M4.7's, whose media have a `stabilize` block (D110); schema 5 is
+/// M5.1's, whose sequences may hold audio tracks and many clips, with
+/// tracks' `name`, `muted` and `locked` and clips' `link` (D120).
+pub const SCHEMA: u64 = 5;
 /// A project file's extension.
 pub const EXTENSION: &str = APP_SLUG;
 /// The largest project file read: 10,000 keys on each track are a few MB.
@@ -284,8 +286,9 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
         // `check_translations` reads (F021): what it passes, schema 3's
         // types read as they stand, once the word it names is rewritten.
         // Schema 3 media have no `stabilize`, which reads as Off; no
-        // rewrite. A later schema's migrations go here.
-        Some(s @ (1 | 2 | 3 | SCHEMA)) => s,
+        // rewrite. Schema 4's one clip is a schema 5 sequence as it
+        // stands (D120). A later schema's migrations go here.
+        Some(s @ (1 | 2 | 3 | 4 | SCHEMA)) => s,
         _ => {
             return Err(FileError::NotProject(
                 "its \"schema\" is not a schema number".into(),
@@ -295,6 +298,7 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
     let mut unread_tz = Vec::new();
     if let Some(project) = top.get("project") {
         check_sources(project, schema)?;
+        check_timeline(project, schema)?;
         if schema == 2 {
             unread_tz = check_translations(project)?;
         }
@@ -451,6 +455,51 @@ fn check_sources(project: &Value, schema: u64) -> Result<(), FileError> {
                      file was edited or its \"schema\" mislabelled; mark it schema {SCHEMA} if \
                      it is one"
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Schema 5's timeline keys (D120): an audio track, a track's `name`,
+/// `muted` or `locked`, or a clip's `link` in an older file means it was
+/// edited or its schema mislabelled, as [`check_sources`] says of a
+/// media's keys. Schema 5 writes them only when set, so none is required.
+fn check_timeline(project: &Value, schema: u64) -> Result<(), FileError> {
+    if schema >= 5 {
+        return Ok(());
+    }
+    let Some(Value::Array(sequences)) = project.get("sequences") else {
+        return Ok(());
+    };
+    let refuse = |what: &str| {
+        Err(FileError::Invalid(Problem::new(
+            Code::Invalid,
+            format!(
+                "a track or clip has {what}, which a schema {schema} file never wrote: the file \
+                 was edited or its \"schema\" mislabelled; mark it schema {SCHEMA} if it is one"
+            ),
+        )))
+    };
+    for s in sequences {
+        let Some(Value::Array(tracks)) = s.get("tracks") else {
+            continue;
+        };
+        for t in tracks {
+            let Value::Object(t) = t else { continue };
+            for key in ["name", "muted", "locked"] {
+                if t.contains_key(key) {
+                    return refuse(&format!("a \"{key}\""));
+                }
+            }
+            if t.get("kind").and_then(Value::as_str) == Some("audio") {
+                return refuse("the kind \"audio\"");
+            }
+            let Some(Value::Array(clips)) = t.get("clips") else {
+                continue;
+            };
+            if clips.iter().any(|c| c.get("link").is_some()) {
+                return refuse("a \"link\"");
             }
         }
     }
