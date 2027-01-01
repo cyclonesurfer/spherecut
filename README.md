@@ -28,8 +28,8 @@ which is provisional until two more takes settle it (M3.12). An X5's
 8K take scrubs and seeks on its LRV, the camera's low-resolution copy
 beside it: the same stitch at 832 a lens, every frame number the
 master's (M3.14, DECISIONS D71). A fill or a picture can cover the
-tripod at the bottom of the sphere, or the top, set by an agent or in
-the project file (M3.20, DECISIONS D76). A 360 file whose tag names
+tripod at the bottom of the sphere, or the top, set in the Inspector,
+by an agent or in the project file (M3.20, DECISIONS D76). A 360 file whose tag names
 another projection is put right by "Treat as equirect", and DJI's own
 stitched export opens as one (M3.19, DECISIONS D75). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows

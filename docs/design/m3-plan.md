@@ -3387,6 +3387,16 @@ or find the symbol); an amendment's are at its own date.*
       9.0.2 prefix before M3 closes (PROGRESS's Known issues has what it showed).
     - **M3 closes as "done pending samples":** the X5's geometry waits for takes 14 and 15
       (M3.12), GoPro's pair and raw DJI for files of theirs (M3.18, M3.19).
+25. **What M3.17's run on odin settled (2027-01-01).** It overrides the places it names.
+    - **The full hw-test ran at ae6b5b2e:** 88 passed, 3 failed, 12 skipped of 103. 19.5's table has
+      the targets it met. Two of the failures are the rows of takes 18 and 19, unwritten until the
+      takes come (M4); the third was `tier2_teardown`'s own control, which is next.
+    - **The teardown row's control (amendment 23).** It took a held hardware decoder's `/dev/dri`
+      files for the sign that it is held. Vulkan Video holds none that the process didn't have
+      (six files of other kinds), so the control compares all of the process's open files with a
+      held software job's, and the `/dev/dri` ones are printed. Nothing had leaked.
+    - **Left for samples:** take 16's 5.7K30 rows, and M1's row on its Studio export (clip 12).
+      huginn's rows gate nothing (D82).
 
 ## 1. Summary
 
@@ -5467,11 +5477,11 @@ estimator (16); the LRV frame map and `Columns` (15).
 
 | Target | Where it stands | M3's gate |
 |---|---|---|
-| The UI at display refresh | `gui_smoke` | `gui_smoke` stitched (M3.10, M3.17) |
-| 5.7K30 raw in real time on odin and huginn | odin: 143 fps per lens at 5.7K60 in the raw view (path B); huginn: VA-API pair decode 1.61 to 1.95× at 5.7K60, no engine run | `bench_playback_x5_stitched` on the synthetic 2×2880² and take 16; huginn's K2, when its answer comes |
-| 8K30 in real time, at least on proxies | the LRV decodes at 24 to 35×; odin raw 8K30 path B 81 fps per lens | the stitched LRV at 0 dropped (gated); raw 8K30 recorded |
-| A seek under ~150 ms on proxies | LRV exact seek p95 21 to 22 ms; raw 8K p95 370 to 380 ms | the stitched LRV pair seek, p95 < 150 ms |
-| A reframed 4K30 export at real time | 33.9 to 34.0 fps from 5.7K equirect (H.264 at High: 33.96 at 0663e05, 33.92 at 5316176; 32.5 at 6993987) [amendment 7], decode-bound; raw 8K has 1.8× the pixels; huginn has never run an export | `bench_export_4k30_from_insv` ≥ 30 fps over the whole export from 5.7K30 (600 frames) and from 8K30 (all of clip 8) on odin, and on huginn when its answer comes, after K1's and K4's ladders; a miss goes to Pat as a decision card with the stage times |
+| The UI at display refresh | `gui_smoke` | `gui_smoke` stitched (M3.10, M3.17) [amendment 25: met on odin, 100 %, p99 17.1 ms] |
+| 5.7K30 raw in real time on odin and huginn | odin: 143 fps per lens at 5.7K60 in the raw view (path B); huginn: VA-API pair decode 1.61 to 1.95× at 5.7K60, no engine run | `bench_playback_x5_stitched` on the synthetic 2×2880² and take 16; huginn's K2, when its answer comes [amendment 25: met on odin, 0 dropped, 108 pairs a second unthrottled; take 16 and huginn open] |
+| 8K30 in real time, at least on proxies | the LRV decodes at 24 to 35×; odin raw 8K30 path B 81 fps per lens | the stitched LRV at 0 dropped (gated); raw 8K30 recorded [amendment 25: met on odin, the LRVs and raw 8K30 (clip 1) both 0 dropped, 73 pairs a second unthrottled] |
+| A seek under ~150 ms on proxies | LRV exact seek p95 21 to 22 ms; raw 8K p95 370 to 380 ms | the stitched LRV pair seek, p95 < 150 ms [amendment 25: met on odin, p95 50.6 ms at worst] |
+| A reframed 4K30 export at real time | 33.9 to 34.0 fps from 5.7K equirect (H.264 at High: 33.96 at 0663e05, 33.92 at 5316176; 32.5 at 6993987) [amendment 7], decode-bound; raw 8K has 1.8× the pixels; huginn has never run an export | `bench_export_4k30_from_insv` ≥ 30 fps over the whole export from 5.7K30 (600 frames) and from 8K30 (all of clip 8) on odin, and on huginn when its answer comes, after K1's and K4's ladders; a miss goes to Pat as a decision card with the stage times [amendment 25: not measured from raw files: AMD's VA-API encoders are off (D81), and both benches skip there] |
 
 The stitch shader's cost is P-SHADE's (≤ 0.8 ms at 1080p, ≤ 2.0 ms at 4K on odin).
 

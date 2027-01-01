@@ -1808,6 +1808,63 @@ pictures, worst 51.55 dB and 5.87 LSB. `bench_stitch_pass`, medians of 3:
 
 Before the cap step it read 0.49 and 1.90 ms.
 
+M3.17 on odin, the whole of Tier 2, 2027-01-01 at ae6b5b2e
+([`hw-reports/m317-ae6b5b2e/`](../hw-reports/m317-ae6b5b2e/odin-ae6b5b2e.md);
+Linux 7.3.4, Mesa 26.2.7 with RPM Fusion's freeworld drivers, FFmpeg
+8.1.3): 88 passed, 3 failed and 12 skipped of 103 in 11,904 s, with no
+GPU error in the kernel's log. PROGRESS, "M3.17's rows", says what the
+failures and skips are.
+
+`bench_playback_x5_stitched`, frame-locked on the default path (Vulkan
+Video, zero copy): every row presented 100 % after the first second,
+with nothing dropped, decode-dropped or unpaired.
+
+| Pair, stitched | Real time | Pairs a second, unthrottled, at 1080p / 4K |
+|---|---:|---:|
+| The perf clip, 2×2880² at 29.97 (asks ≥ 1.2×, 36) | 30 | 108 / 109 |
+| Clip 1, 8K30 (2×3840²) | 30 | 73 / 73 |
+| Clip 3, 5.7K60 (2×2880²) | 60 | 130 / 130 |
+| The LRV of `tripod_seam` | 30 | 635 / 404 |
+| The LRV of `handheld_flips` | 30 | 715 / 408 |
+| The LRV of `slow_turns` | 30 | 652 / 402 |
+
+A seek on a stitched LRV pair, to the first pair shown
+(`bench_seek_lrv_stitched`, 100 seeks each, asks p95 < 150 ms): 33.1 /
+50.3 ms at p50 / p95 on `tripod_seam`, 29.3 / 50.6 ms on
+`handheld_flips`. `bench_seek_latency` on one stream, p50 / p95 in ms,
+Vulkan Video:
+
+| Seek | Clip 9, 3840² | The noisy 5.7K | The LRV |
+|---|---:|---:|---:|
+| Exact | 199.9 / 415.9 | 130.0 / 264.9 | 17.8 / 24.4 |
+| Keyframe | 17.7 / 28.0 | 49.0 / 56.1 | 3.7 / 6.3 |
+
+VA-API's exact seek on clip 9 took 197.9 / 403.0 ms, software's 3,696 /
+6,757 ms.
+
+The window on clip 8, stitched (`gui_smoke`, 5110×2080 at 125 %, the
+viewer 3814×1819): 100 % of the passes expected, the interval 16.7 / 17.1
+ms at p50 / p99, each pass's own work 1.2 / 1.6 ms at p50 / p95, 570
+pairs with none dropped, `render_gpu` 2.4 ms at p50, one late pass (31.0
+ms). With the exposure analysis asked for and pending from the start to
+the end, no frame of it decoded: the same but 569 pairs and its one late
+pass 29.5 ms. Clip 9 under Follow and Lock: 99.69 % presented both, p99
+17.27 and 17.77 ms, nothing dropped or unpaired.
+
+`bench_stitch_pass`, medians of 3, slower than the 0.50 and 1.80 ms of
+three hours before, as every pass it times was (the plain projection 0.29
+ms for 0.20), so it was the machine and not the code; it passes still:
+
+| Stitch pass | 1920x1080 | 3840x2160 |
+|---|---|---|
+| No cap (P-SHADE: at most 0.8 and 2.0 ms) | 0.69 ms | 1.93 ms |
+| A 35° nadir patch, looking down (recorded, no gate) | 0.79 ms | 1.95 ms |
+| A 35° nadir fill, looking down (recorded, no gate) | 1.01 ms | 2.53 ms |
+
+Not measured: every row that encodes on VA-API, `bench_export_4k30_from_insv`
+among them, since AMD's hardware encoders stay off (D81). The 4K30
+export at real time has no row from raw files for as long as they do.
+
 ### Framework 13 Pro (Intel Xe3, Arch)
 
 Not available yet.

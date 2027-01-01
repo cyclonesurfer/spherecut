@@ -45,8 +45,9 @@ fn node_of(gpu: &Gpu) -> PathBuf {
 }
 
 /// The process's open files that are a GPU's: `/proc/self/fd`'s links
-/// into `/dev/dri`. A VA-API device holds one, and a Vulkan device of
-/// FFmpeg's has an instance of its own, which opens the GPU's again.
+/// into `/dev/dri`. A VA-API device holds some; a Vulkan device of
+/// FFmpeg's on RADV holds none past its opening (odin, ae6b5b2), so they
+/// are noted and not judged.
 fn gpu_files() -> usize {
     std::fs::read_dir("/proc/self/fd")
         .unwrap()
@@ -112,10 +113,11 @@ impl Exports<'_> {
 ///
 /// Controls: each again with its job held past its end
 /// (`ExportFault::leak`) leaves more wgpu devices and open files behind,
-/// and more of the GPU's files open than the same clip decoded in
-/// software and held so, whose only device is wgpu's: the decoder's own
-/// is among what the rounds read. How many threads a held decoder keeps
-/// is the driver's affair, and is noted, not judged.
+/// and more files open than the same clip decoded in software and held so,
+/// whose only device is wgpu's: the decoder's own are among what the
+/// rounds read. How many threads a held decoder keeps, and how many of its
+/// files are `/dev/dri`'s, is the driver's affair, and is noted, not
+/// judged.
 #[test]
 #[ignore = "tier2: needs a GPU that decodes with VA-API or Vulkan Video"]
 fn repeated_hardware_exports_leave_nothing_behind() {
@@ -255,9 +257,9 @@ fn repeated_hardware_exports_leave_nothing_behind() {
                 case.name
             );
         }
-        gpu_more
+        process_holds(&gpu).files.saturating_sub(was.files)
     };
-    let wgpus = held(&Case {
+    let softwares = held(&Case {
         name: "a clip in software",
         project: &clip,
         decoder: Decoder::Software,
@@ -266,9 +268,9 @@ fn repeated_hardware_exports_leave_nothing_behind() {
     for case in &cases {
         let n = held(case);
         assert!(
-            n > wgpus,
-            "{}: a held {} decoder keeps no file of the GPU's open ({n}, and {wgpus} decoding in \
-             software): the rounds wouldn't see one left behind",
+            n > softwares,
+            "{}: a held {} decoder keeps no file open of its own ({n} more, and {softwares} \
+             decoding in software): the rounds wouldn't see one left behind",
             case.name,
             case.path
         );
