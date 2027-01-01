@@ -14,6 +14,7 @@ pub mod probe;
 pub mod project;
 pub mod render;
 pub mod sequence;
+pub mod timeline;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;

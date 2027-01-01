@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use spherecut_core::project::file::FileError;
 use spherecut_core::project::{
     By, Clip, DualFisheye, FolderError, Gains, History, INITIAL_VIEW, Kept, Key, Loaded, Media,
-    Origin, Project, ProjectFolder, ProjectLock, Source, Step, file,
+    Origin, Project, ProjectFolder, ProjectLock, Source, Step, Track, file,
 };
 use spherecut_core::{FrameRate, Time, TimeSpec};
 use spherecut_export::analysis;
@@ -20,7 +20,9 @@ use super::Ctx;
 use super::look::{self, TimeArg};
 use crate::contract::Warning;
 use crate::error::{ToolError, codes};
-use crate::limits::{HISTORY_STEPS, LOCK_WAIT, SUMMARY_MARKERS, VIEW_CHARS, VIEW_KEYS};
+use crate::limits::{
+    HISTORY_STEPS, LOCK_WAIT, SEQUENCE_CLIPS, SUMMARY_CLIPS, SUMMARY_MARKERS, VIEW_CHARS, VIEW_KEYS,
+};
 use crate::still::{self, Decoder, Still};
 use crate::{reference, text};
 
@@ -61,11 +63,14 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
         )
         .at("create"));
     }
-    let ranged = matches!(req.part, Some(Part::View | Part::Markers | Part::Targets));
+    let ranged = matches!(
+        req.part,
+        Some(Part::Sequence | Part::View | Part::Markers | Part::Targets)
+    );
     if !ranged && (req.from.is_some() || req.to.is_some()) {
         return Err(ToolError::new(
             codes::BAD_ARGUMENT,
-            "from and to go with part view, markers or targets",
+            "from and to go with part sequence, view, markers or targets",
         )
         .at(if req.from.is_some() { "from" } else { "to" }));
     }
@@ -86,7 +91,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<Value, ToolError> {
     let p = &loaded.project;
     match req.part {
         None => Ok(summary(&folder, &name, &loaded, cx)),
-        Some(Part::Sequence) => Ok(sequence(p)),
+        Some(Part::Sequence) => sequence(p, req.from.as_ref(), req.to.as_ref()),
         Some(Part::View) => {
             let clip = the_clip(p, req.clip)?;
             let (from, to) = range(p, clip, req.from.as_ref(), req.to.as_ref())?;
@@ -675,14 +680,24 @@ fn summary(folder: &ProjectFolder, name: &OsString, loaded: &Loaded, cx: &Ctx) -
             v
         })
         .collect();
+    // The first clips, track by track; part sequence lists them all, in
+    // time order and a page at a time (M5.3).
     let mut markers_left = SUMMARY_MARKERS;
-    out["clips"] = p
-        .clips()
-        .map(|c| {
+    let clips: Vec<(&Track, &Clip)> = seq
+        .tracks
+        .iter()
+        .flat_map(|t| t.clips.iter().map(move |c| (t, c)))
+        .collect();
+    out["clips_left_out"] = json!(clips.len().saturating_sub(SUMMARY_CLIPS));
+    out["clips"] = clips
+        .into_iter()
+        .take(SUMMARY_CLIPS)
+        .map(|(t, c)| {
             let listed: Vec<Value> = c.markers.iter().take(markers_left).map(marker).collect();
             markers_left -= listed.len();
             json!({
                 "id": c.id.0,
+                "track": t.id.0,
                 "media": c.media.0,
                 "trim": {"start": time(c.source.start), "end": time(c.source.end)},
                 "at": time(c.at),
@@ -875,27 +890,93 @@ fn within(at: Time, from: Time, to: Option<Time>) -> bool {
     at >= from && to.is_none_or(|to| at <= to)
 }
 
-/// The sequence, its tracks and clips, without their keys and markers.
-fn sequence(p: &Project) -> Value {
+/// The sequence and its tracks (id, kind, the label the timeline shows,
+/// name, muted, locked), each with its clips (without their keys and
+/// markers) that start from `from` to `to`, the sequence's time, frames
+/// at its rate: in time order across the tracks, until
+/// [`SEQUENCE_CLIPS`] or [`VIEW_CHARS`] of clips, then `next_from` is
+/// where to go on, and no clip starting from it on is listed, so the
+/// next call from there misses nothing and repeats nothing (as
+/// [`view`] pages keys).
+fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result<Value, ToolError> {
     let s = p.the_sequence();
-    json!({
+    let rate = Some(s.rate);
+    let from = from
+        .map(|t| at("from", t, rate))
+        .transpose()?
+        .unwrap_or(Time::ZERO);
+    let to = to.map(|t| at("to", t, rate)).transpose()?;
+    let clip = |c: &Clip| {
+        json!({
+            "id": c.id.0,
+            "media": c.media.0,
+            "at": time(c.at),
+            "end": time(c.end()),
+            "source": {"start": time(c.source.start), "end": time(c.source.end)},
+            "link": c.link.map(|l| l.0),
+            "mode": value(&c.view.mode),
+        })
+    };
+    let mut all: Vec<(Time, usize, Value)> = s
+        .tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| t.clips.iter().map(move |c| (i, c)))
+        .filter(|(_, c)| within(c.at, from, to))
+        .map(|(i, c)| (c.at, i, clip(c)))
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let (mut count, mut chars) = (0, 0);
+    let mut next_from = None;
+    for (at, _, c) in &all {
+        let n = c.to_string().len();
+        if count >= SEQUENCE_CLIPS || chars + n > VIEW_CHARS {
+            next_from = Some(*at);
+            break;
+        }
+        chars += n;
+        count += 1;
+    }
+    let mut listed: Vec<Vec<Value>> = vec![Vec::new(); s.tracks.len()];
+    for (at, track, c) in all {
+        if next_from.is_some_and(|cut| at >= cut) {
+            break;
+        }
+        if let Some(l) = listed.get_mut(track) {
+            l.push(c);
+        }
+    }
+    let tracks: Vec<Value> = s
+        .tracks
+        .iter()
+        .zip(listed)
+        .map(|(t, clips)| {
+            json!({
+                "id": t.id.0,
+                "kind": value(&t.kind),
+                "label": text::field(&s.track_label(t)),
+                "name": text::field(&t.name),
+                "muted": t.muted,
+                "locked": t.locked,
+                "clips": clips,
+            })
+        })
+        .collect();
+    let mut out = json!({
         "id": s.id.0,
         "name": text::field(&s.name),
         "rate": value(&s.rate),
         "output": value(&s.output),
         "export": value(&s.export),
-        "tracks": s.tracks.iter().map(|t| json!({
-            "id": t.id.0,
-            "kind": value(&t.kind),
-            "clips": t.clips.iter().map(|c| json!({
-                "id": c.id.0,
-                "media": c.media.0,
-                "source": {"start": time(c.source.start), "end": time(c.source.end)},
-                "at": time(c.at),
-                "mode": value(&c.view.mode),
-            })).collect::<Vec<_>>(),
-        })).collect::<Vec<_>>(),
-    })
+        "end": time(s.end()),
+        "clip_count": s.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
+        "tracks": tracks,
+        "more": next_from.is_some(),
+    });
+    if let Some(t) = next_from {
+        out["next_from"] = self::next_from(t);
+    }
+    Ok(out)
 }
 
 /// A clip's keys from `from` to `to`, in time order across its three

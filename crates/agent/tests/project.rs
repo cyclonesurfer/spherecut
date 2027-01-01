@@ -429,10 +429,22 @@ fn every_op_of_the_reference_applies_and_undoes_to_what_was_there() {
     // as set_stitch's example turns it (M3 plan 14's "the new ops'
     // reference examples").
     let indoor = write_profile(&dir, "profiles/indoor.json", &tune_profile(&p, "indoor"));
+    let razor = reference::OPS.iter().find(|o| o.op == "razor").unwrap();
     for op in reference::OPS {
         let before = load(&p);
         let bytes = std::fs::read(&p).unwrap();
-        let args = edit(&p, json!([reference::example(op)]));
+        // The operations that need a cut in clip 4 (a neighbour, or a
+        // source shorter than its file) apply after razor's example, in
+        // the same call, as the reference's ids line says.
+        let after_razor = ["roll", "slip", "slide", "lift", "ripple_delete"].contains(&op.op);
+        let args = if after_razor {
+            edit(
+                &p,
+                json!([reference::example(razor), reference::example(op)]),
+            )
+        } else {
+            edit(&p, json!([reference::example(op)]))
+        };
         // add_clip applies from M5.1 on; removing the one clip would
         // leave a sequence without any, and track 3 holds it.
         let refusal = match op.op {

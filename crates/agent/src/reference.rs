@@ -1,7 +1,8 @@
 //! The edit reference (a2-plan 4.2): every `Edit` op, then the ops the
-//! server expands with no `Edit` of their own ([`SERVER_OPS`]), each with
-//! what it does and one example, as `project`'s `edits` part gives them
-//! and the tests apply them.
+//! server expands with no `Edit` of their own ([`SERVER_OPS`]: a stitch
+//! profile, and the timeline's operations, M5.3), each with what it does
+//! and one example, as `project`'s `edits` part gives them and the tests
+//! apply them.
 //!
 //! The examples are written as an agent writes them (4.1: A1's times, ids
 //! left out of new things) and name the ids of [`project`], the untitled
@@ -23,20 +24,37 @@ pub struct Op {
 }
 
 /// What the ids in the examples are.
-pub const IDS: &str = "The examples name media 1, sequence 2, track 3, clip 4, its fov key 6, \
-                       an orientation key 8 at 5 s, a marker 9, a target 10 and a camera's \
-                       two-lens file, media 12.";
+pub const IDS: &str = "The examples name media 1, sequence 2, track 3, clip 4 (the whole 10 s \
+                       file at 0), its fov key 6, an orientation key 8 at 5 s, a marker 9, a \
+                       target 10 and a camera's two-lens file, media 12. roll's, slip's, \
+                       slide's, lift's and ripple_delete's apply once razor's has cut clip 4.";
 
 /// How times are written, word for word everywhere a time is described.
 pub const TIMES: &str = "A time (at, start, end) is the file's time, not the render's: \"12.5\", \
                          \"1:02.5\", \"30000/1001\", \"120f\" (frames at the media's rate; a \
-                         sequence's rate for add_clip's at), [num, den], or {\"exact\": \"25/2\"} \
-                         as project gives them. A bare number is refused.";
+                         sequence's rate for add_clip's, set_clip's and the operations' at), \
+                         [num, den], or {\"exact\": \"25/2\"} as project gives them. A bare \
+                         number is refused. by, the operations' change, is a signed time in the \
+                         sequence, frames at its rate: \"-10f\" is ten frames earlier.";
 
 /// The ops the server expands with no `Edit` variant of their own, which
 /// [`OPS`] lists after `Edit`'s: `apply_profile` reads a stitch profile
-/// and records the `Edit` it stands for (M3 plan 14 and 17).
-pub const SERVER_OPS: &[&str] = &["apply_profile"];
+/// and records the `Edit` it stands for (M3 plan 14 and 17), and the
+/// timeline's operations are planned by `core::project::timeline` into
+/// the edits the window makes for them (M5.3, D121).
+pub const SERVER_OPS: &[&str] = &[
+    "apply_profile",
+    "insert",
+    "overwrite",
+    "razor",
+    "lift",
+    "ripple_delete",
+    "trim",
+    "roll",
+    "slip",
+    "slide",
+    "move_clips",
+];
 
 /// Every op: `Edit`'s, in its order, then the server's own
 /// ([`SERVER_OPS`]).
@@ -230,6 +248,76 @@ pub const OPS: &[Op] = &[
                model, serial); another calibration's applies with a warning.",
         example: r#"{"op": "apply_profile", "media": 12, "path": "profiles/indoor.json"}"#,
     },
+    Op {
+        op: "insert",
+        does: "A new clip of media from source.start to source.end (its file's time) at at \
+               on video track track; every unlocked track is cut at at and what follows \
+               moves right by its length. audio, an audio track, adds its linked sound. view \
+               as add_clip's clip.view, else a new project's view. ids: the clip, its sound, \
+               then any clip it cut.",
+        example: r#"{"op": "insert", "track": 3, "at": "2.5", "media": 1, "source": {"start": "0", "end": "4"}}"#,
+    },
+    Op {
+        op: "overwrite",
+        does: "As insert, but laid over what is there: clips under it are trimmed, cut or \
+               removed, and nothing moves.",
+        example: r#"{"op": "overwrite", "track": 3, "at": "2", "media": 1, "source": {"start": "6", "end": "7"}}"#,
+    },
+    Op {
+        op: "razor",
+        does: "Cut every clip that runs across at in two, on tracks (every track if left \
+               out; a locked one is left alone); a linked clip is cut too, and the two second \
+               halves linked. ids: the second halves, each with the whole clip's keys and \
+               markers.",
+        example: r#"{"op": "razor", "at": "5"}"#,
+    },
+    Op {
+        op: "lift",
+        does: "Remove clips, with their linked clips unless linked is false, leaving gaps.",
+        example: r#"{"op": "lift", "clips": [4]}"#,
+    },
+    Op {
+        op: "ripple_delete",
+        does: "As lift, then close each gap: what follows on every unlocked track moves \
+               left. Refused where a clip on another track sits in the gap: lock its track, \
+               or lift.",
+        example: r#"{"op": "ripple_delete", "clips": [4]}"#,
+    },
+    Op {
+        op: "trim",
+        does: "Move clip's edge, head or tail, by by. With ripple (false if left out) what \
+               follows on every unlocked track moves with the clip's end; without, the edge \
+               stops at a neighbour. A linked clip's edge at the same time moves too unless \
+               linked is false (J and L cuts).",
+        example: r#"{"op": "trim", "clip": 4, "edge": "tail", "by": "-10f"}"#,
+    },
+    Op {
+        op: "roll",
+        does: "Move the cut between clip and the clip that starts where it ends by by: one's \
+               out and the other's in together, the linked clips' cut too unless linked is \
+               false.",
+        example: r#"{"op": "roll", "clip": 4, "by": "-10f"}"#,
+    },
+    Op {
+        op: "slip",
+        does: "Move the file's time under clip by by, the clip held in place (and its linked \
+               clip's unless linked is false).",
+        example: r#"{"op": "slip", "clip": 4, "by": "1"}"#,
+    },
+    Op {
+        op: "slide",
+        does: "Move clip by by between its neighbours, each trimmed to keep touching it; into \
+               a gap, but never past the sequence's end. Its linked clip slides too unless \
+               linked is false.",
+        example: r#"{"op": "slide", "clip": 4, "by": "10f"}"#,
+    },
+    Op {
+        op: "move_clips",
+        does: "Move clips (with their linked clips unless linked is false) by by, never \
+               before the sequence's start, and with to the clips named, all on one track, to \
+               track to of the same kind; what is where they land is overwritten.",
+        example: r#"{"op": "move_clips", "clips": [4], "by": "1"}"#,
+    },
 ];
 
 /// `project`'s `edits` part.
@@ -238,7 +326,13 @@ pub fn part() -> Value {
         "note": "Edits are applied in order, all or none, as one undo step. Ids are \
                  project's; give none (or 0) for something new, and the result gives the \
                  ids made. Orientations are {\"ypr_deg\": [yaw, pitch, roll]} (look's angles) \
-                 or {\"quat\": [x, y, z, w]}.",
+                 or {\"quat\": [x, y, z, w]}. The operations, insert to move_clips, are \
+                 planned against what the call's earlier edits leave: each becomes the \
+                 set_clip, add_clip, remove_clip and set_link edits the window makes, a \
+                 locked track is never changed, and a move or trim cut short by a file's \
+                 end, a neighbour, the sequence's start or a clip's one frame is clamped, \
+                 the result's clamped giving what was left out; one that would change \
+                 nothing is refused.",
         "times": TIMES,
         "ids": IDS,
         "ops": OPS

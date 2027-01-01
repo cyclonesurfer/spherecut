@@ -28,6 +28,7 @@ use super::project::{
     self as proj, Writing, folder_error, history_of, next_step, probe_media, refusal,
 };
 use super::sequence::media_file;
+use super::timeline;
 use crate::contract::Warning;
 use crate::error::{ToolError, codes};
 use crate::jobs::Analysis;
@@ -57,6 +58,13 @@ pub struct UndoRequest {
 
 /// The most ids a result lists for one edit; past it, the count.
 const IDS_LISTED: usize = 50;
+
+/// The most characters a result's `ids`, and apart from it its
+/// `clamped`, take: past it, the wire edits left are counted
+/// (`ids_left_out`, `clamped_left_out`), so that a call of many
+/// operations, each of which may add a clip on every track, keeps its
+/// result within `RESULT_CHARS`.
+const LISTED_CHARS: usize = 15_000;
 
 /// `edit`: `jobs` is the server's, where an exposure match runs as a job
 /// (D72), and `None` for a call that ends with its call (`spherecut
@@ -91,8 +99,10 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     // the default label and a refusal's op, and the media each names, for
     // a geometry profile's rule of no other edit of its media (`alone`),
     // which set_caps doesn't name: its caps sit on the media, not in the
-    // source the profile's set_source replaces. One wire edit is one core
-    // edit, so wire edit i is core edit i.
+    // source the profile's set_source replaces, nor does an insert or an
+    // overwrite, which lays a clip of its media and leaves the media as
+    // it is. Each is by the wire edit's index; a wire edit becomes a list
+    // of core edits (one, or an operation's plan), kept apart below.
     let profiled: Vec<bool> = req
         .edits
         .iter()
@@ -103,6 +113,7 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
         .iter()
         .map(|v| match v.get("op").and_then(Value::as_str) {
             Some("set_caps") => None,
+            op if timeline::operation(op).is_some() => None,
             _ => v.get("media").and_then(Value::as_u64),
         })
         .collect();
@@ -120,11 +131,21 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
         .map(|(i, _)| i)
         .collect();
     autos_refused(&req.edits, &autos, &named, jobs.is_some())?;
-    // A core edit's refusal, read as the op the agent sent: an applied
-    // stitch profile's as apply_profile.
-    let refused = |mut e: EditError| {
+    // The op each wire edit was, as the agent sent it: an operation's
+    // name, apply_profile, or the one core edit's op; filled in as the
+    // edits are expanded.
+    let mut wire_ops: Vec<&'static str> = Vec::with_capacity(req.edits.len());
+    // A core edit's refusal of wire edit `e.index`, read as the op the
+    // agent sent: an applied stitch profile's as apply_profile, an
+    // operation's as the operation.
+    let refused = |wire_ops: &[&'static str], mut e: EditError| {
         if profiled.get(e.index).copied().unwrap_or(false) {
             e.op = APPLY_PROFILE;
+        } else if let Some(op) = wire_ops
+            .get(e.index)
+            .and_then(|o| timeline::operation(Some(o)))
+        {
+            e.op = op;
         }
         bad_edit(e)
     };
@@ -138,20 +159,65 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     // it was, while the rest are expanded; it is given after the checks
     // below, in the order the record's own refusal came before the
     // scratch (an expansion's error, `alone`, the Auto edit's media).
+    // An operation (M5.3) is planned on the scratch copy too, as the
+    // window plans one on its document (D121), so it sees what the call's
+    // earlier edits did; core's refusal of its plan, or a plan that
+    // changes nothing, is its refusal at edits[i]. Once an earlier edit
+    // is refused the scratch isn't what a later operation would be
+    // planned on, so a later one is read (its form's and times' errors
+    // come first, as any expansion's do) but not planned.
     let mut scratch = project.clone();
-    let mut edits = Vec::with_capacity(req.edits.len());
+    let mut expanded: Vec<Vec<Edit>> = Vec::with_capacity(req.edits.len());
+    let mut leads: Vec<usize> = Vec::with_capacity(req.edits.len());
+    let mut clamps: Vec<(usize, Time)> = Vec::new();
     let mut applied = None;
     for (i, v) in req.edits.into_iter().enumerate() {
-        let e = edit(i, v, &scratch, folder.path(), cx, &mut doubts)?;
+        let op = timeline::operation(v.get("op").and_then(Value::as_str));
+        let (list, lead) = match op {
+            Some(op) => {
+                wire_ops.push(op);
+                let asked = timeline::read(i, op, v, &scratch)?;
+                let planned = if applied.is_some() {
+                    None
+                } else {
+                    match asked.plan(i, &scratch) {
+                        Ok(p) => Some(p),
+                        Err(e) => {
+                            applied = Some(refused(&wire_ops, e));
+                            None
+                        }
+                    }
+                };
+                match planned {
+                    Some(p) => {
+                        if p.clamped != Time::ZERO {
+                            clamps.push((i, p.clamped));
+                        }
+                        (p.edits, asked.lead())
+                    }
+                    None => (Vec::new(), 0),
+                }
+            }
+            None => {
+                let e = edit(i, v, &scratch, folder.path(), cx, &mut doubts)?;
+                wire_ops.push(if profiled.get(i).copied().unwrap_or(false) {
+                    APPLY_PROFILE
+                } else {
+                    e.op()
+                });
+                (vec![e], 0)
+            }
+        };
         if applied.is_none()
-            && let Err(err) = scratch.apply(std::slice::from_ref(&e))
+            && let Err(err) = scratch.apply(&list)
         {
-            applied = Some(refused(EditError { index: i, ..err }));
+            applied = Some(refused(&wire_ops, EditError { index: i, ..err }));
         }
-        edits.push(e);
+        expanded.push(list);
+        leads.push(lead);
     }
     drop(scratch);
-    alone(&edits, &profiled, &named)?;
+    alone(&expanded, &profiled, &named)?;
     // The Auto edit's media file, opened and checked now, in a dry run
     // too, and held for the job; and, unless a dry run, its place in the
     // queue, given back if anything below refuses. Its media is one the
@@ -190,25 +256,44 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     cx.call.check()?;
     let (mut history, reset) = history_of(loaded.history);
     let before = project.clone();
-    let ops: Vec<&str> = edits
-        .iter()
-        .zip(&profiled)
-        .map(|(e, p)| if *p { APPLY_PROFILE } else { e.op() })
-        .collect();
-    let label = label.unwrap_or_else(|| default_label(&ops));
+    let label = label.unwrap_or_else(|| default_label(&wire_ops));
     let origin = Origin::Agent {
         name: cx.call.client().to_owned(),
     };
+    // The call's core edits in order, and each wire edit's place among
+    // them: core's record names the core edit it refuses, which is read
+    // back as its wire edit.
+    let spans: Vec<usize> = expanded.iter().map(Vec::len).collect();
+    let edits: Vec<Edit> = expanded.into_iter().flatten().collect();
     let step = history
         .record(&mut project, label, origin, &edits)
-        .map_err(refused)?;
+        .map_err(|e| {
+            let index = wire_index(&spans, e.index);
+            refused(&wire_ops, EditError { index, ..e })
+        })?;
+    let (ids, ids_left_out) = made(&step.edits, &spans, &leads);
     let mut out = json!({
         "revision": project.revision(),
         "label": text::field(&step.label),
-        "ids": made(&step.edits),
+        "ids": ids,
     });
+    if ids_left_out > 0 {
+        out["ids_left_out"] = json!(ids_left_out);
+    }
+    let (clamped, clamped_left_out) = clamps_listed(&clamps);
+    if !clamped.is_empty() {
+        out["clamped"] = json!(clamped);
+    }
+    if clamped_left_out > 0 {
+        out["clamped_left_out"] = json!(clamped_left_out);
+    }
+    // A clip an operation added or moved, trimmed or cut is left out of
+    // the warning: keys and markers stay in the file's time through a
+    // cut, a trim or a slip, and a split copies the whole clip's to both
+    // halves (D120, D121), so that a later trim shows them again.
+    let touched = touched_by(&step.edits, &spans, &wire_ops);
     let mut warnings = doubts.said;
-    warnings.extend(outside_trim(&before, &project));
+    warnings.extend(outside_trim(&before, &project, &touched));
     if reset {
         out["history_reset"] = json!(true);
     }
@@ -890,12 +975,12 @@ fn apply_profile_error(i: usize, code: Code, message: String) -> EditError {
 /// another edit of the call names its media (M3 plan 17): its one
 /// `set_source` is made from the project as loaded, so it would undo that
 /// edit, or that edit it. `set_caps` names none here (its caps sit on the
-/// media, not in the source), so it comes beside one. `profiled` and
-/// `named` are the wire edits' (`apply_profile` or not, and the media each
-/// names), one for each edit.
-fn alone(edits: &[Edit], profiled: &[bool], named: &[Option<u64>]) -> Result<(), ToolError> {
+/// media, not in the source), so it comes beside one. `edits`, `profiled`
+/// and `named` are the wire edits' (the core edits each became,
+/// `apply_profile` or not, and the media each names), one for each edit.
+fn alone(edits: &[Vec<Edit>], profiled: &[bool], named: &[Option<u64>]) -> Result<(), ToolError> {
     for (i, e) in edits.iter().enumerate() {
-        let Edit::SetSource { media, .. } = e else {
+        let [Edit::SetSource { media, .. }] = e.as_slice() else {
             continue;
         };
         if !profiled.get(i).copied().unwrap_or(false) {
@@ -1248,7 +1333,7 @@ fn rates(
 }
 
 /// Every time field in `v`, at `at`, as the file writes it.
-fn times(
+pub(crate) fn times(
     v: &mut Value,
     at: &str,
     rate: &dyn Fn(&str) -> Option<FrameRate>,
@@ -1276,7 +1361,11 @@ fn times(
 
 /// One time, the argument `arg`: A1's forms turned into the file's, which
 /// is left as it is, as is a null (an optional time left out).
-fn wire_time(v: &mut Value, arg: &str, rate: Option<FrameRate>) -> Result<(), ToolError> {
+pub(crate) fn wire_time(
+    v: &mut Value,
+    arg: &str,
+    rate: Option<FrameRate>,
+) -> Result<(), ToolError> {
     let t = match v {
         Value::Null | Value::Object(_) => return Ok(()),
         Value::String(s) => TimeArg::Text(s.clone()),
@@ -1294,45 +1383,127 @@ fn wire_time(v: &mut Value, arg: &str, rate: Option<FrameRate>) -> Result<(), To
     Ok(())
 }
 
-/// The ids `apply` gave the things the edits added, by the edit's index:
-/// a list of at most [`IDS_LISTED`], else their count.
-fn made(edits: &[Edit]) -> Vec<Value> {
+/// The wire edit whose core edits hold core edit `core`: `spans` are
+/// how many core edits each wire edit became, in order.
+fn wire_index(spans: &[usize], core: usize) -> usize {
+    let mut end = 0;
+    for (i, n) in spans.iter().enumerate() {
+        end += n;
+        if core < end {
+            return i;
+        }
+    }
+    spans.len().saturating_sub(1)
+}
+
+/// The ids `apply` gave the things the edits added, by the wire edit's
+/// index: `edits` are the step's core edits as applied, `spans` how many
+/// each wire edit became and `leads` how many of a wire edit's ids go
+/// first (an insert's new clip and its sound, added after the clips it
+/// cut). Each wire edit's list holds at most [`IDS_LISTED`], else their
+/// count; the lists stop at [`LISTED_CHARS`], and the wire edits left
+/// with ids are counted, the second value.
+fn made(edits: &[Edit], spans: &[usize], leads: &[usize]) -> (Vec<Value>, usize) {
     fn ids<V>(keys: &[Key<V>]) -> Vec<u64> {
         keys.iter().map(|k| k.id.0).collect()
     }
-    edits
-        .iter()
-        .enumerate()
-        .filter_map(|(i, e)| {
-            let ids: Vec<u64> = match e {
-                Edit::AddMedia { media } => vec![media.id.0],
-                Edit::AddClip { clip, .. } => vec![clip.id.0],
-                Edit::AddKey { key, .. } => vec![match key {
-                    AnyKey::Orientation(k) => k.id.0,
-                    AnyKey::Fov(k) => k.id.0,
-                    AnyKey::Projection(k) => k.id.0,
-                }],
-                Edit::AddMarker { marker, .. } => vec![marker.id.0],
-                Edit::AddTarget { target } => vec![target.id.0],
-                Edit::SetKeys { keys, .. } => match keys {
-                    AnyKeys::Orientation(k) => ids(k),
-                    AnyKeys::Fov(k) => ids(k),
-                    AnyKeys::Projection(k) => ids(k),
-                },
-                Edit::SetViewPath { points, .. } => points
-                    .iter()
-                    .flat_map(|p| [p.orientation_key.0, p.fov_key.0])
-                    .filter(|id| *id != 0)
-                    .collect(),
-                _ => return None,
-            };
-            Some(if ids.len() <= IDS_LISTED {
-                json!({ "edit": i, "ids": ids })
-            } else {
-                json!({ "edit": i, "count": ids.len() })
-            })
-        })
-        .collect()
+    let added = |e: &Edit| -> Vec<u64> {
+        match e {
+            Edit::AddMedia { media } => vec![media.id.0],
+            Edit::AddClip { clip, .. } => vec![clip.id.0],
+            Edit::AddKey { key, .. } => vec![match key {
+                AnyKey::Orientation(k) => k.id.0,
+                AnyKey::Fov(k) => k.id.0,
+                AnyKey::Projection(k) => k.id.0,
+            }],
+            Edit::AddMarker { marker, .. } => vec![marker.id.0],
+            Edit::AddTarget { target } => vec![target.id.0],
+            Edit::SetKeys { keys, .. } => match keys {
+                AnyKeys::Orientation(k) => ids(k),
+                AnyKeys::Fov(k) => ids(k),
+                AnyKeys::Projection(k) => ids(k),
+            },
+            Edit::SetViewPath { points, .. } => points
+                .iter()
+                .flat_map(|p| [p.orientation_key.0, p.fov_key.0])
+                .filter(|id| *id != 0)
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let mut listed = Vec::new();
+    let (mut chars, mut left_out) = (0, 0);
+    let mut start = 0;
+    for (i, n) in spans.iter().enumerate() {
+        let mut ids: Vec<u64> = edits
+            .get(start..start + n)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(added)
+            .collect();
+        start += n;
+        let lead = leads.get(i).copied().unwrap_or(0).min(ids.len());
+        ids.rotate_right(lead);
+        if ids.is_empty() {
+            continue;
+        }
+        let entry = if ids.len() <= IDS_LISTED {
+            json!({ "edit": i, "ids": ids })
+        } else {
+            json!({ "edit": i, "count": ids.len() })
+        };
+        let n = entry.to_string().len();
+        if left_out > 0 || chars + n > LISTED_CHARS {
+            left_out += 1;
+            continue;
+        }
+        chars += n;
+        listed.push(entry);
+    }
+    (listed, left_out)
+}
+
+/// Each operation's clamp, `(wire index, what was left out)`, as the
+/// result's `clamped` lists it, up to [`LISTED_CHARS`]; the clamps left
+/// are counted, the second value.
+fn clamps_listed(clamps: &[(usize, Time)]) -> (Vec<Value>, usize) {
+    let mut listed = Vec::new();
+    let mut chars = 0;
+    for (k, (i, t)) in clamps.iter().enumerate() {
+        let entry = json!({ "edit": i, "by": proj::time(*t) });
+        let n = entry.to_string().len();
+        if chars + n > LISTED_CHARS {
+            return (listed, clamps.len() - k);
+        }
+        chars += n;
+        listed.push(entry);
+    }
+    (listed, 0)
+}
+
+/// The clips the operations among the wire edits added or set, by id:
+/// `edits` are the step's core edits as applied, `spans` how many each
+/// wire edit became, `wire_ops` each wire edit's op.
+fn touched_by(edits: &[Edit], spans: &[usize], wire_ops: &[&str]) -> BTreeSet<u64> {
+    let mut out = BTreeSet::new();
+    let mut start = 0;
+    for (n, op) in spans.iter().zip(wire_ops) {
+        if timeline::operation(Some(op)).is_some() {
+            for e in edits.get(start..start + n).unwrap_or_default() {
+                match e {
+                    Edit::AddClip { clip, .. } => {
+                        out.insert(clip.id.0);
+                    }
+                    Edit::SetClip { clip, .. } => {
+                        out.insert(clip.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        start += n;
+    }
+    out
 }
 
 /// Which of one track's keys, at `times` in order, a render of the
@@ -1365,8 +1536,9 @@ fn read_in_trim<T: PartialOrd + Copy>(times: &[T], start: T, end: T) -> BTreeSet
 
 /// Warnings for keys the edits left outside their clip's trim that no
 /// render reads (see [`read_in_trim`]), and for markers they left
-/// outside it: only those that weren't so before.
-fn outside_trim(before: &Project, after: &Project) -> Vec<Warning> {
+/// outside it: only those that weren't so before, and none of the clips
+/// in `skip` (those the operations touched).
+fn outside_trim(before: &Project, after: &Project, skip: &BTreeSet<u64>) -> Vec<Warning> {
     fn unread<V>(keys: &[Key<V>], start: Time, end: Time, ids: &mut BTreeSet<u64>) {
         let mut order: Vec<&Key<V>> = keys.iter().collect();
         order.sort_by_key(|k| k.at);
@@ -1380,10 +1552,10 @@ fn outside_trim(before: &Project, after: &Project) -> Vec<Warning> {
                 .map(|(_, k)| k.id.0),
         );
     }
-    fn outside(p: &Project) -> (BTreeSet<u64>, BTreeSet<u64>) {
+    fn outside(p: &Project, skip: &BTreeSet<u64>) -> (BTreeSet<u64>, BTreeSet<u64>) {
         let mut keys = BTreeSet::new();
         let mut markers = BTreeSet::new();
-        for c in p.clips() {
+        for c in p.clips().filter(|c| !skip.contains(&c.id.0)) {
             let (start, end) = (c.source.start, c.source.end);
             let v = &c.view;
             unread(&v.orientation.keys, start, end, &mut keys);
@@ -1394,8 +1566,8 @@ fn outside_trim(before: &Project, after: &Project) -> Vec<Warning> {
         }
         (keys, markers)
     }
-    let (k0, m0) = outside(before);
-    let (k1, m1) = outside(after);
+    let (k0, m0) = outside(before, skip);
+    let (k1, m1) = outside(after, skip);
     let listed = |ids: Vec<&u64>| {
         let shown: Vec<String> = ids.iter().take(10).map(|id| id.to_string()).collect();
         let more = ids.len().saturating_sub(10);
@@ -1471,6 +1643,9 @@ mod tests {
         want.extend(reference::SERVER_OPS);
         assert_eq!(ops, want);
         must_fail("the reference as Edit's ops alone", ops == Edit::OPS);
+        // The operations are the server's ops after apply_profile, in the
+        // order timeline reads them.
+        assert_eq!(reference::SERVER_OPS[1..], timeline::OPERATIONS);
         for o in reference::OPS {
             assert_eq!(reference::example(o)["op"], o.op, "{}", o.op);
         }
@@ -1484,7 +1659,8 @@ mod tests {
     /// target 10 and its one key 11, and every per-media op's example
     /// (the stitch ops', `apply_profile`'s among them, and
     /// set_stabilize's: each op whose example names a media, other than
-    /// remove_media's) names it; without one, the project's one media
+    /// remove_media's and the operations' insert and overwrite, which lay
+    /// a clip of media 1) names it; without one, the project's one media
     /// is 1. Control: the three ops the test named before
     /// `set_stabilize` and `apply_profile` aren't all of them.
     #[test]
@@ -1498,6 +1674,9 @@ mod tests {
         let mut named = Vec::new();
         for o in reference::OPS {
             let v = reference::example(o);
+            if timeline::operation(Some(o.op)).is_some() {
+                continue;
+            }
             if o.op != "remove_media" && v.get("media").is_some() {
                 assert_eq!(v["media"], 12, "{}", o.op);
                 named.push(o.op);
@@ -1815,19 +1994,19 @@ mod tests {
         // at 0 s are their tracks' only keys and hold through the trim,
         // so they aren't. The marker at 3 s is outside too.
         let after = trimmed(&before, json!({"start": "6"}));
-        let w = outside_trim(&before, &after);
+        let w = outside_trim(&before, &after, &BTreeSet::new());
         assert_eq!(w.len(), 2, "{w:?}");
         assert_eq!(
             w[0].message,
             format!("keys outside the clip's trim that no render reads: {at_zero}")
         );
         assert_eq!(w[1].message, "markers outside the clip's trim: 9");
-        assert!(outside_trim(&after, &after).is_empty());
+        assert!(outside_trim(&after, &after, &BTreeSet::new()).is_empty());
         // Trimmed to end at 4 s: the key at 5 s is outside it but shapes
         // the turn from 0 s towards it, which the trim shows, and the
         // marker at 3 s is inside: nothing to say.
         let after = trimmed(&before, json!({"end": "4"}));
-        assert_eq!(outside_trim(&before, &after), vec![]);
+        assert_eq!(outside_trim(&before, &after, &BTreeSet::new()), vec![]);
         // Control: a rule that names every key outside the trim, as this
         // warning did before, names the held fov and projection keys at
         // 0 s and the key at 5 s.

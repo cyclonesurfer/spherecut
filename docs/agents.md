@@ -1014,6 +1014,8 @@ test; a test checks that each is listed here.
 | `VIEW_CHARS` | 30,000 | characters of keys in a `view` part |
 | `HISTORY_STEPS` | 50 | the newest steps the `history` part gives |
 | `SUMMARY_MARKERS` | 20 | markers the summary lists |
+| `SUMMARY_CLIPS` | 20 | clips the summary lists, track by track; part `sequence` has them all |
+| `SEQUENCE_CLIPS` | 100 | clips in a `sequence` part, from `from`, within `VIEW_CHARS` |
 | `LOCK_WAIT` | 2 s | how long a call waits for another call's hold of a project; the window's is never waited for |
 | `QUEUED_RENDERS` | 4 | jobs, renders or exposure matches, waiting behind the one running; one more is `busy` |
 | `FINISHED_JOBS` | 16 | finished jobs `job` reports on |

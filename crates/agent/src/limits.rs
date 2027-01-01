@@ -204,6 +204,16 @@ pub const HISTORY_STEPS: usize = 50;
 /// The first markers `project`'s summary lists; the markers part has all.
 pub const SUMMARY_MARKERS: usize = 20;
 
+/// The first clips `project`'s summary lists; the sequence part has all
+/// (M5.3).
+pub const SUMMARY_CLIPS: usize = 20;
+
+/// The most clips `project`'s sequence part lists at once, from `from`,
+/// within [`VIEW_CHARS`] of clips; `more` and `next_from` say where to go
+/// on. A time starts at most one clip a track, far fewer than a page, so
+/// a page always lists some (M5.3).
+pub const SEQUENCE_CLIPS: usize = 100;
+
 /// How long a call waits for another call's hold of a project's lock
 /// (a2-plan 3.2). The GUI's is never waited for.
 pub const LOCK_WAIT: Duration = Duration::from_secs(2);

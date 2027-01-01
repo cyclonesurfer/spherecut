@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "project",
-  "description": "Read a project (.spherecut): its summary or one part; create makes one of a video. Times are the clip's file time, not the render's.",
+  "description": "Read a project (.spherecut): its summary or one part; create makes one of a video. Times are a clip's file time, the sequence's for part sequence.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -27,7 +27,7 @@
     },
     "part": {
       "type": "string",
-      "description": "One part; edits lists every op.",
+      "description": "edits lists every op.",
       "enum": [
         "sequence",
         "view",
