@@ -581,6 +581,12 @@ fn audio_encoders_with_small_fixed_frames_get_exact_frames() {
     // used to send at least 1024 and fail. FFmpeg's own Opus encoder is in
     // every ordinary build, and if neither encoder is there the test fails
     // rather than pass without checking anything.
+    //
+    // The track stops 384 samples short of the picture's second: at 48,000
+    // libvorbis's last packet is 320 samples of sound and 704 of padding,
+    // which FFmpeg 9.0.2's MP4 muxer refuses ("Invalid data found"), as
+    // 6.1's and 8.1.3's don't; at 47,616 it is 960 and 64.
+    const SAMPLES: usize = 47_616;
     let dir = tmp("small-frames");
     let mut checked = Vec::new();
     for (encoder, options) in [
@@ -598,12 +604,12 @@ fn audio_encoders_with_small_fixed_frames_get_exact_frames() {
             Err(EncodeError::NoEncoder(_)) => continue,
             Err(e) => panic!("{encoder}: {e}"),
         };
-        let samples = audio::stereo(48_000, 48_000);
+        let samples = audio::stereo(48_000, SAMPLES);
         for i in 0..30 {
             w.push_video(&black_frame()).unwrap();
             let chunk: Vec<Vec<f32>> = samples
                 .iter()
-                .map(|c| c[i * 1600..(i + 1) * 1600].to_vec())
+                .map(|c| c[i * 1600..((i + 1) * 1600).min(SAMPLES)].to_vec())
                 .collect();
             w.push_audio(&chunk).unwrap();
         }
@@ -611,9 +617,9 @@ fn audio_encoders_with_small_fixed_frames_get_exact_frames() {
         let (ch, _) = decode_audio(&path);
         assert_eq!(ch.len(), 2);
         // Encoder delay and padding are not all trimmed on decode, so a
-        // little more comes back (48704 for libvorbis, 48840 for opus).
+        // little more comes back.
         assert!(
-            (48_000..=48_000 + 2048).contains(&ch[0].len()),
+            (SAMPLES..=SAMPLES + 2048).contains(&ch[0].len()),
             "{encoder}: {} samples",
             ch[0].len()
         );
