@@ -401,6 +401,11 @@ Built on `m5/export` from M5.1 (plan amendment 2; D122).
      the references, 18.1 dB for the control that doesn't skip); agents'
      range render now checks its frames against the whole's 8 to 14
      (51.2 dB; 7.6 dB a frame later).
+- **Tier 1's total.** The sweep at the fix round's tip summed 712 s of
+  libtest time against the 700 s total (with this box's JPEG tests
+  failing early), so agents' sequence render (12 s alone) and export's
+  decode-through test (7 s) are `Why::Cost` lines in the heavy set,
+  which takes about 19 s off.
 - **Not refused.** The review upheld the `range` and `from` rule as
   consistent across render, look and compare, a trimmed one-clip
   project included.

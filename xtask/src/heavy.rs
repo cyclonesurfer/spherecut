@@ -179,7 +179,10 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "recipe_fine_tunes_a_cameras_stitch",
         "recipe_finds_a_moving_subject",
     ]),
-    named(Why::Cost, "spherecut-agent", "render", &["one_call_waits_at_a_time_with_progress"]),
+    named(Why::Cost, "spherecut-agent", "render", &[
+        "one_call_waits_at_a_time_with_progress",
+        "an_agents_render_of_a_sequence_is_the_librarys_export",
+    ]),
     whole(Why::Cost, "spherecut-app", "behind"),
     whole(Why::Cost, "spherecut-app", "estimate_pace"),
     named(Why::Cost, "spherecut-app", "exposure", &[
@@ -246,6 +249,9 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "a_cancelled_export_ends_soon_and_leaves_nothing",
     ]),
     whole(Why::Cost, "spherecut-export", "files"),
+    named(Why::Cost, "spherecut-export", "sequence", &[
+        "a_cut_to_later_in_the_same_file_decodes_on_to_the_right_frame",
+    ]),
     whole(Why::Cost, "spherecut-export", "mp4"),
     whole(Why::Cost, "spherecut-export", "parity"),
     named(Why::Cost, "spherecut-export", "tier2_export", &[

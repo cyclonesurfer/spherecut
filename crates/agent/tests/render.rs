@@ -1047,7 +1047,8 @@ const RANGE_FLOORS: (f64, f64) = (40.0, 0.98);
 ///
 /// Control: the file given to the same check against the library's
 /// export of the project with `b.mp4`'s clip a frame late in its file
-/// misses. Some 7.5 s here, in Tier 1.
+/// misses. Some 12 s here, so in xtask's heavy set by its name
+/// (`xtask/src/heavy.rs`, `Why::Cost`).
 #[test]
 fn an_agents_render_of_a_sequence_is_the_librarys_export() {
     let began = Instant::now();

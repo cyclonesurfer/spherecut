@@ -284,6 +284,9 @@ fn three_clips_of_two_files_and_a_gap_export_each_from_its_own_clip() {
 ///
 /// Control: the second clip's frames against the references of frames 5
 /// to 9, what a decoder that read on without skipping would give, miss.
+///
+/// In xtask's heavy set by its name (`xtask/src/heavy.rs`, `Why::Cost`):
+/// some 7 s here, with Tier 1's total at its limit.
 #[test]
 fn a_cut_to_later_in_the_same_file_decodes_on_to_the_right_frame() {
     let grid = source(
