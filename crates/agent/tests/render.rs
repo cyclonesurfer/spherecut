@@ -22,12 +22,13 @@ use spherecut_agent::limits::{CANCEL_WAIT, EXIT_GRACE, QUEUED_RENDERS};
 use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
+use spherecut_core::project::timeline::{self, Cut, Planned};
 use spherecut_core::project::{
-    AnyValue, Aspect, AudioChoice, Clip, ClipId, Codec, Edit, EncoderChoice, ExportSettings, KeyId,
-    Orient, Orientation, Output, Project, Quality, Range, file,
+    AnyValue, Aspect, AudioChoice, Clip, ClipId, Codec, Edit, EncoderChoice, ExportSettings,
+    INITIAL_VIEW, KeyId, Orient, Orientation, Output, Problem, Project, Quality, Range, file,
 };
 use spherecut_core::video::VideoPlanes;
-use spherecut_core::{FrameRate, StopToken, Time};
+use spherecut_core::{FrameRate, Rounding, StopToken, Time};
 use spherecut_export::{Decoder, Export, ExportJob};
 use spherecut_media::backend::{
     FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoRequest,
@@ -1128,6 +1129,225 @@ fn an_agents_render_of_a_sequence_is_the_librarys_export() {
     eprintln!("the late control: {why}");
     eprintln!(
         "an_agents_render_of_a_sequence_is_the_librarys_export: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
+}
+
+/// `p` with the edits `plan` makes of it applied, and the ids `apply`
+/// gave the clips they added, in order.
+fn apply_plan(
+    p: &mut Project,
+    plan: impl FnOnce(&Project) -> Result<Planned, Problem>,
+) -> Vec<ClipId> {
+    let planned = plan(p).unwrap();
+    let applied = p.apply(&planned.edits).unwrap();
+    applied
+        .edits
+        .iter()
+        .filter_map(|e| match e {
+            Edit::AddClip { clip, .. } => Some(clip.id),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `trip.spherecut` as `base` holds it, cut with core's timeline
+/// functions as the agent cuts it in [`an_agents_cut_renders_as_the_library_exports_it`],
+/// `b.mp4` (media `b`) laid from its frame `b_from`: flat 1080 × 1080 at
+/// the high preset in software without audio; razors at frames 5, 8, 20
+/// and 24; a ripple delete of frames 8 to 20, lifts of frames 5 to 8 and
+/// of 24 on; then `b.mp4`'s 5 frames inserted at frame 5. Saved at
+/// `dir/name` and loaded again.
+fn cut_by_core(
+    dir: &TempDir,
+    base: &Project,
+    b: spherecut_core::project::MediaId,
+    b_from: i64,
+    name: &str,
+) -> (PathBuf, Project) {
+    let r = FrameRate::FPS_30;
+    let at = |n: i64| r.frame_to_time(n).unwrap();
+    let mut p = base.clone();
+    let (sequence, track) = (p.the_sequence().id, p.the_sequence().tracks[0].id);
+    p.apply(&[
+        Edit::SetOutput {
+            sequence,
+            output: Output::Flat {
+                aspect: Aspect::Square,
+                short_side: 1080,
+            },
+        },
+        Edit::SetExport {
+            sequence,
+            export: ExportSettings {
+                codec: Codec::H264,
+                quality: Quality::High,
+                encoder: EncoderChoice::Software,
+                audio: AudioChoice::None,
+                motion_blur: false,
+            },
+        },
+    ])
+    .unwrap();
+    let mut halves = Vec::new();
+    for n in [5, 8, 20, 24] {
+        let made = apply_plan(&mut p, |p| timeline::razor(p, at(n), &[track]));
+        halves.push(made[0]);
+    }
+    let [from_5, from_8, _, from_24] = halves[..] else {
+        panic!("{halves:?}");
+    };
+    apply_plan(&mut p, |p| timeline::ripple_delete(p, &[from_8], true));
+    apply_plan(&mut p, |p| timeline::lift(p, &[from_5], true));
+    apply_plan(&mut p, |p| timeline::lift(p, &[from_24], true));
+    let cut = Cut {
+        clip: Clip {
+            id: ClipId::NEW,
+            media: b,
+            source: Range {
+                start: at(b_from),
+                end: at(b_from + 5),
+            },
+            at: Time::ZERO,
+            markers: Vec::new(),
+            view: INITIAL_VIEW.anim(at(b_from)),
+            link: None,
+        },
+        audio: None,
+    };
+    apply_plan(&mut p, |p| timeline::insert(p, track, at(5), &cut));
+    let path = dir.path(name);
+    file::save(&p, &path).unwrap();
+    let loaded = file::load(&path).unwrap();
+    (path, loaded)
+}
+
+/// An agent cuts a film through `edit` (M5.3): `trip.spherecut`'s clip
+/// razored at frames 5, 8, 20 and 24 in one call, then in another a
+/// ripple delete, two lifts and an insert of `b.mp4`'s frames 10 to 14
+/// at frame 5, each naming the clips the razors' ids gave: three clips
+/// of two files and a gap of 3 frames, 17 frames. The saved project is
+/// core's timeline functions' of the same operations, and the agent's
+/// `render` of it is the library's export of that project luma for luma,
+/// byte for byte ([`matches_library`]).
+///
+/// Control: the file given to the same check against the library's
+/// export of the project with `b.mp4` laid a frame later in its file
+/// misses. Some 10 s here, so in xtask's heavy set by its name
+/// (`xtask/src/heavy.rs`, `Why::Cost`).
+#[test]
+fn an_agents_cut_renders_as_the_library_exports_it() {
+    let began = Instant::now();
+    let dir = TempDir::new("cut");
+    let tools = dir.tools();
+    let spec = Spec {
+        name: "b".into(),
+        width: 384,
+        height: 192,
+        frames: 30,
+        spherical: true,
+        ..Spec::default()
+    };
+    media::write(&spec, &dir.0).unwrap();
+    let p = dir.project();
+    let r = ok(
+        &tools,
+        "edit",
+        json!({"file": p, "edits": [{"op": "add_media", "path": dir.path("b.mp4")}]}),
+    );
+    let b = r["ids"][0]["ids"][0].as_u64().unwrap();
+    let base = file::load(&p).unwrap();
+    let r = ok(
+        &tools,
+        "edit",
+        json!({"file": p, "label": "Cut", "edits": [
+            {"op": "set_output", "sequence": 2,
+             "output": {"kind": "flat", "aspect": "1:1", "short_side": 1080}},
+            {"op": "set_export", "sequence": 2, "export": {"codec": "h264", "quality": "high",
+             "encoder": "software", "audio": "none", "motion_blur": false}},
+            {"op": "razor", "at": "5f"},
+            {"op": "razor", "at": "8f"},
+            {"op": "razor", "at": "20f"},
+            {"op": "razor", "at": "24f"},
+        ]}),
+    );
+    let half = |edit: usize| -> u64 {
+        let entry = r["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["edit"] == edit)
+            .unwrap_or_else(|| panic!("edit {edit}: {r}"));
+        entry["ids"][0].as_u64().unwrap()
+    };
+    let (from_5, from_8, from_24) = (half(2), half(3), half(5));
+    let r = ok(
+        &tools,
+        "edit",
+        json!({"file": p, "edits": [
+            {"op": "ripple_delete", "clips": [from_8]},
+            {"op": "lift", "clips": [from_5]},
+            {"op": "lift", "clips": [from_24]},
+            {"op": "insert", "track": 3, "at": "5f", "media": b,
+             "source": {"start": "10f", "end": "15f"}},
+        ]}),
+    );
+    assert_eq!(r["ids"][0]["edit"], 3, "{r}");
+    let (_, library_project) = cut_by_core(
+        &dir,
+        &base,
+        spherecut_core::project::MediaId(b),
+        10,
+        "core.spherecut",
+    );
+    let agents = file::load(&p).unwrap();
+    assert!(
+        agents.same_content(&library_project),
+        "the agent's cut isn't core's: {:?}",
+        agents.the_sequence().tracks
+    );
+    let clips: Vec<(i64, i64)> = agents
+        .clips()
+        .map(|c| {
+            let frame = |t: Time| {
+                FrameRate::FPS_30
+                    .time_to_frame(t, Rounding::Nearest)
+                    .unwrap()
+            };
+            (frame(c.at), frame(c.end()))
+        })
+        .collect();
+    assert_eq!(clips, [(0, 5), (5, 10), (13, 17)], "three clips and a gap");
+
+    let out = dir.path("cut.mp4");
+    let done = agents_render(&tools, &p, &out);
+    assert_eq!(done["report"]["frames"], 17, "{done}");
+    let library = dir.path("cut-library.mp4");
+    library_export(&library_project, &library);
+    matches_library("the agent's cut", &out, &library, (f64::INFINITY, 1.0)).unwrap();
+
+    // Control: b.mp4 a frame later in its file.
+    let (_, late) = cut_by_core(
+        &dir,
+        &base,
+        spherecut_core::project::MediaId(b),
+        11,
+        "late.spherecut",
+    );
+    let late_library = dir.path("late-library.mp4");
+    library_export(&late, &late_library);
+    let why = must_fail(
+        "the agent's cut matches the library's export of the late project",
+        matches_library(
+            "the agent's cut against the late project's",
+            &out,
+            &late_library,
+            (f64::INFINITY, 1.0),
+        ),
+    );
+    eprintln!("the late control: {why}");
+    eprintln!(
+        "an_agents_cut_renders_as_the_library_exports_it: {:.3} s",
         began.elapsed().as_secs_f64()
     );
 }

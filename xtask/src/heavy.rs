@@ -182,6 +182,7 @@ pub(crate) const HEAVY: &[Heavy] = &[
     named(Why::Cost, "spherecut-agent", "render", &[
         "one_call_waits_at_a_time_with_progress",
         "an_agents_render_of_a_sequence_is_the_librarys_export",
+        "an_agents_cut_renders_as_the_library_exports_it",
     ]),
     whole(Why::Cost, "spherecut-app", "behind"),
     whole(Why::Cost, "spherecut-app", "estimate_pace"),
