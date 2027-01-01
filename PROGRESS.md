@@ -11796,6 +11796,13 @@ each slice's merge sweeps the list.
   reads memory, and gets no resident-memory reading now: a leak that
   holds memory without a thread, device or file passes. (as of
   2027-01-01)
+- The window's Info pane gives a camera file's serial number, so
+  hw-test's pictures of Pat's X5 files show it, and this repository is
+  public: it has to be covered before a report is committed. By Pat's
+  choice of 2027-01-01 it is gone from the current files: covered in the
+  pictures under `hw-reports/` that showed it, and "(left out)" in
+  M4.10's `probe-masters.json`. Older commits still hold it. hw-test
+  ought to leave it out of its runs itself. (as of 2027-01-01)
 - CI's check job (`.github/workflows/check.yml`) runs `cargo xtask
   check`, which now leaves the heavy set out, and the workflow's header
   still says that is what the building agent runs before a push; the
