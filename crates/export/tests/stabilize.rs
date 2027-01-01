@@ -306,11 +306,13 @@ fn sha256(bytes: &[u8]) -> String {
 }
 
 /// `project` written as schema 3 wrote it: `"schema": 3` and no media's
-/// `stabilize`, then loaded, which migrates it.
+/// `stabilize`, then loaded, which migrates it. Today's writer labels it
+/// [`file::SCHEMA`] (5 since M5.1), whose keys a one-clip project
+/// doesn't write.
 fn through_schema_3(project: &Project, dir: &Path) -> Project {
     let text = file::to_json(project, dir).unwrap();
     let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["schema"], 4, "the file is schema 4's");
+    assert_eq!(v["schema"], file::SCHEMA, "the file is today's schema's");
     v["schema"] = 3.into();
     for m in v["project"]["media"].as_array_mut().unwrap() {
         assert!(
