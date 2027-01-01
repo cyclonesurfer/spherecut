@@ -2581,6 +2581,10 @@ what `iso` does, on views that squeeze the source (rectilinear 160°,
 fisheye 360°, rectilinear 90° at pitch 80°), so `"filter": "aniso"`
 there changes nothing, and no test in any tier yet tells aniso from
 iso (PROGRESS, Next: render's Tier 2 at H1, or the GUI's slice).
+*2027-01-01:* `the_anisotropic_filter_on_radv` (render's Tier 2, M3.21)
+does on hardware: on odin's RADV the two are up to 0.25 apart, the
+anisotropic one 32.83 dB from the ideal and the isotropic one 32.23. Mesa
+26.2.7's lavapipe tells them apart too.
 
 Why the worker thread rather than a flag the work polls itself: the
 seek can sit inside one FFmpeg read for a long time, and the main

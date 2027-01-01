@@ -818,8 +818,10 @@ fn dfish_hifreq_tinyplanet(run: &mut Run<'_>) {
 /// lens's axis its pixels are 1.57 times as wide across as along, so the
 /// filter has something to do there, and the two pictures must differ
 /// (D27's open question): a driver where they are one draws no anisotropy,
-/// and the test measured nothing. On lavapipe they are one, byte for byte
-/// (D27), which is the control.
+/// and the test measured nothing. The control of that is the isotropic
+/// picture drawn again, which is the same byte for byte. (Lavapipe's two
+/// were that control until odin's run at 81fa541b: they are one in Mesa
+/// 25.2.8 and differ in 26.2.7.)
 #[test]
 #[ignore = "tier2: needs a GPU (RADV or ANV)"]
 fn the_anisotropic_filter_on_radv() {
@@ -872,6 +874,7 @@ fn the_anisotropic_filter_on_radv() {
         let mut renderer = StillRenderer::new(g);
         let [iso, aniso] = [Filter::Isotropic, Filter::Anisotropic]
             .map(|f| draw(&mut renderer, g, f, DebugMode::Off));
+        let again = draw(&mut renderer, g, Filter::Isotropic, DebugMode::Off);
         let level0 = draw(&mut renderer, g, Filter::Isotropic, DebugMode::Level0);
         let [i, a, l] = [&iso, &aniso, &level0].map(|p| psnr_in(&mask, &unit(p), &ideal));
         let apart = max_diff(&unit(&iso), &unit(&aniso));
@@ -891,19 +894,15 @@ fn the_anisotropic_filter_on_radv() {
             a >= i - ANISO_UNDER_ISO_DB,
             "{name}: {a:.2} dB, isotropic {i:.2} dB"
         );
-        // Control: level 0 alone is held to neither.
+        // Controls: the isotropic picture drawn twice is not told apart,
+        // and level 0 alone is held to neither.
+        must_fail("the isotropic picture drawn twice", iso != again);
         must_fail("level 0 alone", at_least(l, i - ANISO_UNDER_ISO_DB));
     }
     assert!(
         skipped.len() < gpus.len(),
         "no anisotropic filtering on {skipped:?}"
     );
-
-    let lavapipe = gpu();
-    let mut renderer = StillRenderer::new(lavapipe);
-    let [iso, aniso] = [Filter::Isotropic, Filter::Anisotropic]
-        .map(|f| draw(&mut renderer, lavapipe, f, DebugMode::Off));
-    must_fail("lavapipe's two filters told apart", iso != aniso);
 }
 
 /// How far under the isotropic picture's PSNR against the ideal the

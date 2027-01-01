@@ -3394,7 +3394,10 @@ or find the symbol); an amendment's are at its own date.*
     - **The teardown row's control (amendment 23).** It took a held hardware decoder's `/dev/dri`
       files for the sign that it is held. Vulkan Video holds none that the process didn't have
       (six files of other kinds), so the control compares all of the process's open files with a
-      held software job's, and the `/dev/dri` ones are printed. Nothing had leaked.
+      held software job's, and the `/dev/dri` ones are printed. Nothing had leaked. It passed
+      there at 81fa541b.
+    - **The anisotropic filter's control (M3.21's row)** is the isotropic picture drawn twice, and
+      not lavapipe's two filters, which newer builds of it tell apart.
     - **Left for samples:** take 16's 5.7K30 rows, and M1's row on its Studio export (clip 12).
       huginn's rows gate nothing (D82).
 

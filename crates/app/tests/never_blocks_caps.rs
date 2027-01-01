@@ -359,7 +359,9 @@ fn the_app_never_waits_on_a_slow_cap_patch() {
 
     // Control: the job's work on the UI thread. The window opens with its
     // first job held at a hold of its own (the harness steps as it is
-    // built); the caps then changed, a new job's read runs in the step.
+    // built); the caps then changed, the zenith given the PNG too (a
+    // change of numbers would leave the first job to it), a new job's
+    // read runs in the step.
     let first = Arc::new(CapsHold::new());
     let mut h = window(&gpu, &control_rs, &project, |app| {
         app.state.controls.caps_hold = Some(first.clone());
@@ -374,7 +376,7 @@ fn the_app_never_waits_on_a_slow_cap_patch() {
         let s = &h.state().state;
         let media = s.reframe.doc.as_ref().unwrap().media().unwrap();
         let mut caps = media.caps.clone();
-        caps.nadir.as_mut().unwrap().rotation_deg = 45.0;
+        caps.zenith = caps.nadir.clone();
         Edit::SetCaps {
             media: media.id,
             caps,

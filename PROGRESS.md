@@ -8928,8 +8928,17 @@ had 84, 5 and 12 of 101. No GPU error in the kernel's log.
   exports on VA-API, Vulkan Video and a pair's), but it looked for a held
   decoder among the process's `/dev/dri` files, and a Vulkan Video one
   adds none of those, only six of other kinds. The control now holds all
-  the open files against a held software job's (amendment 25); odin's
-  rerun of it is owed.
+  the open files against a held software job's (amendment 25), and
+  passed on odin the same day at 81fa541b (`hw-reports/m317b-81fa541b/`):
+  4 more files held on VA-API, 6 on Vulkan Video and 7 for a pair, where
+  software holds 1.
+- **The anisotropic filter against the ideal** (M3.21's row), at
+  81fa541b: on RADV 32.83 dB, the isotropic one 32.23 and level 0 alone
+  14.10, the two filters up to 0.25 apart, so the window's default filter
+  is real there and no worse (D27's open question). The test failed all
+  the same, on a control that took lavapipe's two filters to be one: they
+  are in Mesa 25.2.8 and aren't in odin's 26.2.7. Its control is now the
+  isotropic picture drawn twice.
 - **Skipped:** the eight rows that encode on VA-API (D81); `fit_matrix`,
   which has its own command; the stitched samples' playback (clip 12);
   009 and 010's Sync and the SIFT comparison, which want M4's folder of
@@ -8971,7 +8980,7 @@ Plan amendment 24 lists what it settled.
 - **Doctor** says of wrong pictures what each surface does with them
   (F125; D18).
 - **Tests the review asked for.** The anisotropic filter against synth's
-  ideal on hardware (Tier 2h, pending odin); a cap under unlike gains and
+  ideal on hardware (Tier 2h; odin's numbers are in M3.17's note); a cap under unlike gains and
   a pair's dim against the CPU reference (Tier 1); the seam checks hold
   the share of informed bins; `cargo xtask compat --test` runs every
   suite, whichever fails.
@@ -10957,7 +10966,8 @@ each slice's merge sweeps the list.
   lavapipe's `--filter aniso` renders byte for byte what `iso` does
   (Mesa 25.2.8, on views that squeeze the source), so there the
   result's `"aniso"` changes nothing and nothing tells the two apart
-  (D27, Next). The first Ctrl+C stops a seek or a read at once, but
+  (D27); on odin RADV's two, and Mesa 26.2.7's lavapipe's, differ
+  (`the_anisotropic_filter_on_radv`). The first Ctrl+C stops a seek or a read at once, but
   probe, the GPU's set-up, the render and the PNG's encode take no stop
   token, so during them it takes effect when the step ends, seconds
   later at a large `--size`. A frame started with SIGINT ignored keeps
@@ -11052,8 +11062,8 @@ each slice's merge sweeps the list.
   truncates an f32 stored into an f16 target, so the shaders round every
   f16 store to the nearest half themselves (D31). The anisotropic filter
   is compared with synth's ideal on hardware alone
-  (`the_anisotropic_filter_on_radv`, M3.21's review, pending odin), since
-  lavapipe draws it as the isotropic one; the implicit-derivative debug mode is the goldens' seam and pole control.
+  (`the_anisotropic_filter_on_radv`, M3.21's review), since this lavapipe
+  draws it as the isotropic one (Mesa 26.2.7's doesn't); the implicit-derivative debug mode is the goldens' seam and pole control.
   The render Tier 2 tests have run on one GPU, odin's RX 7600: at
   918d031 (PR #6) its CPU checks are the emulation's numbers, 8.57 dB or
   more above the floors, and huginn's 8060S hasn't run them (D32).
@@ -11780,8 +11790,8 @@ each slice's merge sweeps the list.
   picks under `Decoder::Auto`, is untested in Tier 1 and on odin alike.
   `tier2_teardown.rs`'s `repeated_hardware_exports_leave_nothing_behind`
   (M3.17, 2027-01-01) is the Tier 2h row for the decoders; odin's rounds
-  at ae6b5b2e left nothing behind, and its control, wrong there, waits
-  for a rerun; a VA-API encoder's stays unread, those of AMD being off (D81). Neither
+  left nothing behind, and its control, corrected, saw each held decoder
+  (81fa541b); a VA-API encoder's stays unread, those of AMD being off (D81). Neither
   reads memory, and gets no resident-memory reading now: a leak that
   holds memory without a thread, device or file passes. (as of
   2027-01-01)
