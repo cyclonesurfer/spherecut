@@ -438,6 +438,31 @@ pub const INITIAL_VIEW: InitialView = InitialView {
     projection: Projection::Rectilinear,
 };
 
+impl InitialView {
+    /// A new clip's view: this as the one key of each of its three
+    /// tracks, at `at` (the clip's source start), with ids left for
+    /// `apply` to give. Opening a file, an agent's `insert` and
+    /// `overwrite`, and [`Project::untitled`] make a clip's view so.
+    pub fn anim(self, at: Time) -> ViewAnim {
+        let mut anim = ViewAnim {
+            mode: OrientMode::Level,
+            orientation: KeyTrack::one(KeyId::NEW, Orient::View(self.orientation), Ease::SMOOTH),
+            fov: KeyTrack::one(KeyId::NEW, self.fov_deg, Ease::SMOOTH),
+            projection: KeyTrack::one(KeyId::NEW, LensShape::Pure(self.projection), Ease::STOP),
+        };
+        for k in &mut anim.orientation.keys {
+            k.at = at;
+        }
+        for k in &mut anim.fov.keys {
+            k.at = at;
+        }
+        for k in &mut anim.projection.keys {
+            k.at = at;
+        }
+        anim
+    }
+}
+
 impl Project {
     /// The untitled project opening `media` makes (M2 plan section 3.2):
     /// one sequence at the clip's rate, flat 16:9 1080p, one track, one
@@ -474,13 +499,17 @@ impl Project {
         let sequence = SequenceId(p.take_id());
         let track = TrackId(p.take_id());
         let clip = ClipId(p.take_id());
-        let key = |p: &mut Project| KeyId(p.take_id());
-        let anim = ViewAnim {
-            mode: OrientMode::Level,
-            orientation: KeyTrack::one(key(&mut p), Orient::View(view.orientation), Ease::SMOOTH),
-            fov: KeyTrack::one(key(&mut p), view.fov_deg, Ease::SMOOTH),
-            projection: KeyTrack::one(key(&mut p), LensShape::Pure(view.projection), Ease::STOP),
-        };
+        // The keys' ids in the tracks' order: orientation, fov, projection.
+        let mut anim = view.anim(Time::ZERO);
+        for k in &mut anim.orientation.keys {
+            k.id = KeyId(p.take_id());
+        }
+        for k in &mut anim.fov.keys {
+            k.id = KeyId(p.take_id());
+        }
+        for k in &mut anim.projection.keys {
+            k.id = KeyId(p.take_id());
+        }
         let rate = media.video.rate;
         let end = media.video.duration;
         p.media.push(Media {
@@ -769,6 +798,30 @@ pub(crate) mod testutil;
 mod tests {
     use super::*;
     use testutil::{media, view};
+
+    /// An untitled project's clip has the view `InitialView::anim` makes,
+    /// its keys at the source's start with the ids `untitled` gave in the
+    /// tracks' order; another clip's keys sit at its own source start.
+    /// Control: the keys at 0 aren't a clip's from 2 s.
+    #[test]
+    fn a_new_clips_view_is_the_initial_views_at_its_source_start() {
+        let p = Project::untitled(media("/m/a.mp4", 10), INITIAL_VIEW).unwrap();
+        let mut got = p.the_clip().view.clone();
+        let ids: Vec<u64> = [&got.orientation.keys[0].id, &got.fov.keys[0].id]
+            .into_iter()
+            .chain([&got.projection.keys[0].id])
+            .map(|k| k.0)
+            .collect();
+        assert_eq!(ids, [5, 6, 7]);
+        got.orientation.keys[0].id = KeyId::NEW;
+        got.fov.keys[0].id = KeyId::NEW;
+        got.projection.keys[0].id = KeyId::NEW;
+        assert_eq!(got, INITIAL_VIEW.anim(Time::ZERO));
+        let later = INITIAL_VIEW.anim(Time::from_secs(2));
+        assert_eq!(later.fov.keys[0].at, Time::from_secs(2));
+        assert_eq!(later.projection.keys[0].at, Time::from_secs(2));
+        assert_ne!(later, INITIAL_VIEW.anim(Time::ZERO), "control");
+    }
 
     #[test]
     fn output_sizes() {
