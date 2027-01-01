@@ -8938,7 +8938,8 @@ had 84, 5 and 12 of 101. No GPU error in the kernel's log.
   is real there and no worse (D27's open question). The test failed all
   the same, on a control that took lavapipe's two filters to be one: they
   are in Mesa 25.2.8 and aren't in odin's 26.2.7. Its control is now the
-  isotropic picture drawn twice.
+  isotropic picture drawn twice, and it passed there at 0ae06eb7 with the
+  same numbers (`hw-reports/m317c-0ae06eb7/`).
 - **Skipped:** the eight rows that encode on VA-API (D81); `fit_matrix`,
   which has its own command; the stitched samples' playback (clip 12);
   009 and 010's Sync and the SIFT comparison, which want M4's folder of
