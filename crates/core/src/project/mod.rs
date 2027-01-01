@@ -20,6 +20,7 @@ pub mod edit;
 pub mod file;
 pub mod folder;
 pub mod history;
+pub mod plan;
 pub mod source;
 pub mod timeline;
 mod validate;

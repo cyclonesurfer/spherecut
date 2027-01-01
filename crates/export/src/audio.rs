@@ -22,9 +22,7 @@ use std::sync::atomic::AtomicBool;
 
 use spherecut_audio::ambix::rotate_block;
 use spherecut_core::cancel::StopToken;
-use spherecut_core::project::{
-    AudioChoice, ClipId, MediaId, Orientation, Output, Project, Range, TrackKind,
-};
+use spherecut_core::project::{AudioChoice, ClipId, MediaId, Orientation, Output, Project, Range};
 use spherecut_core::time::{Rational, Rounding, Time};
 use spherecut_media::audio::FfmpegAudio;
 use spherecut_media::backend::{AudioChunk, AudioDecode, AudioOutFormat, AudioRequest, NextAudio};
@@ -35,7 +33,7 @@ use spherecut_media::probe::{self, StreamKind};
 use spherecut_sphere::DQuat;
 
 use crate::error::{ExportError, Stage};
-use crate::plan::SequencePlan;
+use crate::plan::{self, SequencePlan};
 use crate::warning::{Warning, codes};
 
 /// The sample rate the export encodes at, and then its movie timescale,
@@ -390,53 +388,47 @@ pub(crate) fn choose_mix(
                 .map_err(|e| ExportError::Invalid(format!("the sequence's audio: {e}")))?,
         )
     };
-    for track in &sequence.tracks {
-        if track.muted {
+    // The clips heard: on unmuted tracks, but a video clip linked to an
+    // audio clip (core's rule, which playback's mix reads too).
+    for c in plan::heard(sequence) {
+        let (from, to) = (c.at.max(span.start), c.end().min(span.end));
+        if from >= to {
             continue;
         }
-        for c in &track.clips {
-            if track.kind == TrackKind::Video && c.link.is_some() {
-                continue;
+        let Some(media) = project.media_by_id(c.media) else {
+            return Err(ExportError::Invalid(format!(
+                "clip {}'s media {} isn't in the project",
+                c.id, c.media
+            )));
+        };
+        let stream = match streams.iter().find(|(m, _)| *m == c.media) {
+            Some((_, s)) => *s,
+            None => {
+                let s = stream_of(&media.path)?;
+                streams.push((c.media, s));
+                s
             }
-            let (from, to) = (c.at.max(span.start), c.end().min(span.end));
-            if from >= to {
-                continue;
-            }
-            let Some(media) = project.media_by_id(c.media) else {
-                return Err(ExportError::Invalid(format!(
-                    "clip {}'s media {} isn't in the project",
-                    c.id, c.media
-                )));
-            };
-            let stream = match streams.iter().find(|(m, _)| *m == c.media) {
-                Some((_, s)) => *s,
-                None => {
-                    let s = stream_of(&media.path)?;
-                    streams.push((c.media, s));
-                    s
-                }
-            };
-            let Some((stream, ambix)) = stream else {
-                continue;
-            };
-            let (first, last) = (in_export(from)?, in_export(to)?);
-            if last <= first {
-                continue;
-            }
-            heard.push(Heard {
-                clip: c.id,
-                media: c.media,
-                path: media.path.clone(),
-                stream,
-                ambix,
-                source: Range {
-                    start: c.source_time(from),
-                    end: c.source_time(to),
-                },
-                first,
-                count: last - first,
-            });
+        };
+        let Some((stream, ambix)) = stream else {
+            continue;
+        };
+        let (first, last) = (in_export(from)?, in_export(to)?);
+        if last <= first {
+            continue;
         }
+        heard.push(Heard {
+            clip: c.id,
+            media: c.media,
+            path: media.path.clone(),
+            stream,
+            ambix,
+            source: Range {
+                start: c.source_time(from),
+                end: c.source_time(to),
+            },
+            first,
+            count: last - first,
+        });
     }
     heard.sort_by_key(|h| (h.first, h.clip));
     let Some(lead) = heard.first() else {

@@ -884,7 +884,11 @@ fn pair_ended(
         return Ok(plan);
     }
     let range = ranged.then(|| plan.span());
-    SequencePlan::new(sequence, range, &|c: &Clip| end(c.media))
+    Ok(SequencePlan::new(
+        sequence,
+        range,
+        &|c: &Clip| end(c.media),
+    )?)
 }
 
 /// Each segment's look: its clip's view and its media's picture, one
@@ -4567,7 +4571,9 @@ mod tests {
             ]
         );
 
-        let before = |end: Time| SequencePlan::of_trim(Range { end, ..trim }, rate);
+        let before = |end: Time| {
+            SequencePlan::of_trim(Range { end, ..trim }, rate).map_err(ExportError::from)
+        };
         let old = must_fail("the words before R27", names_it(before(secs(2, 5))));
         eprintln!("control, the words before R27: {old}");
     }

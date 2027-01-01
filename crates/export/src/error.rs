@@ -109,6 +109,15 @@ pub enum ExportError {
     },
 }
 
+/// A sequence with no plan can't be exported as asked: its words as
+/// the plan gives them (the export's own before M5.4 moved the plan to
+/// core).
+impl From<spherecut_core::project::plan::PlanError> for ExportError {
+    fn from(e: spherecut_core::project::plan::PlanError) -> Self {
+        ExportError::Invalid(e.to_string())
+    }
+}
+
 /// Bytes as a disk's size is given: decimal gigabytes, or megabytes
 /// under one.
 fn size_text(bytes: u64) -> String {
