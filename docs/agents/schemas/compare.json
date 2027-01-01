@@ -30,7 +30,7 @@
           "type": "array"
         }
       ],
-      "description": "The render's start in the media: the trim's by default."
+      "description": "As render's range.from; the render's start by default."
     },
     "times": {
       "type": "array",

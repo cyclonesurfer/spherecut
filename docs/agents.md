@@ -360,7 +360,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   project of one equirect is refused). Each tile gives `time`, the
   render's, and `source`, the media's, as does each of seam's `seams`.
   `view`, `views`, `seek` and `assume_equirect` are refused there: a
-  view of the source is a look at the project's media file.
+  view of the source is a look at the project's media file. A project
+  of a sequence of clips (M5.2) is looked at as its render shows it:
+  each time's tile from the clip shown then, through its view, and a
+  gap's tile black with `source` null; `seam` takes a project of one
+  clip at the sequence's start only (`not_yet` for any other).
 - **`analyze`**: a measure over time in `buckets` (50 by default, up to
   200), between `from` and `to`. `kind`: `timing` (packets only: frame
   durations, `vfr`, duplicate timestamps, gaps and frames missing,
@@ -393,8 +397,9 @@ when a call gives `output` and `project` when it gives `create`, as are
   rule. With `project` in place of `file`, it checks the file a render
   of the project would make (`checked` says so): the output's kind and
   size, codec, bit depth, colour, audio and its metadata, by the same
-  rules and target, before any render. The `check` a finished `job`
-  gives is the proof. A project of a camera's two fisheye lenses is
+  rules and target, before any render; for a sequence (M5.2), from
+  every clip's media, 10-bit only where every one is. The `check` a
+  finished `job` gives is the proof. A project of a camera's two fisheye lenses is
   checked as its render would be (since M3.11), and its `advice` holds
   `provisional_geometry` while the pair's geometry is provisional, with
   the evidence of Spherecut's table of cameras when the table has it
@@ -461,11 +466,14 @@ when a call gives `output` and `project` when it gives `create`, as are
   the write root, as `spherecut render` does, and answers within a
   second, before a frame is rendered, with `{job, output, frames,
   duration, size, draft, encoder, estimate_bytes, ahead}`. First it
-  checks the project's media (`not_yet` for a GoPro EAC pair until
-  M3.18, `media_missing`, `media_changed`, and `not_equirect` where the
-  export won't render the file as the project holds it), the output
+  checks the media of every clip on an unmuted track (`not_yet` for a
+  GoPro EAC pair until M3.18, `media_missing`, `media_changed`, and
+  `not_equirect` where the export won't render the file as the project
+  holds it), the output
   (`output_exists`, also for a file a render not yet finished writes),
-  `range` (`{from, to}`, within the trim, in the clip's file time:
+  `range` (`{from, to}`: for a project of one clip at the sequence's
+  start, within the trim, in the clip's file time; for any other
+  sequence (M5.2), within the sequence, in its time; else
   `out_of_range`), the preset, frames and encoder (D51's
   `cannot_export`, `no_encoder`), and room on the disk (`no_space`, with
   both numbers). `draft` renders at half the size, fast. One renders at
@@ -526,8 +534,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   PSNR is the mean error's). Each time is decoded exactly and drawn whole at 16 bits a
   channel; a project's frame is the one its render shows at the file's
   frame's time, so a render compares frame for frame with its project,
-  and `from` (the clip's media time, the trim's start by default) is
-  where the render started: for a `render` of a `range`, its `from`.
+  and `from` (as `render`'s `range.from`: the clip's media time, the
+  trim's start by default, for one clip at the sequence's start; the
+  sequence's time, its start by default, for any other) is where the
+  render started: for a `render` of a `range`, its `from`. A sequence's
+  frame comes from the clip shown then, and a gap's is black (M5.2).
   `sheet` adds an image of the four worst times, a row each of the
   file, the other and their difference times four, within the inline
   budget. Out of time, it answers with the times it measured,
@@ -853,10 +864,10 @@ the agent as fields do, as a backstop. The codes:
 | `io_error` | Reading or writing a project, a stitch profile or a render's file failed partway (the disk; for a project or a render's file, a permission too: a stitch profile the agent may not read is `not_found`, as the roots refuse it); nothing was saved (a save that put the file in place but couldn't flush its folder succeeds, with `not_flushed`) |
 | `media_missing` | A project's media file, or a media's cap patch PNG (named by the media's id and the pole), isn't there, or isn't beneath the roots |
 | `media_changed` | A project's media file, or a media's cap patch PNG, isn't the one it was made (or the cap set) with: its size or first MiB differ; `set_caps` refuses so a patch whose given `fingerprint` isn't the file's |
-| `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
+| `not_yet` | `look`, `compare`, `check` or `render` of a project whose clip's media is a GoPro EAC pair (`eac_pair`; or an `equirect` source on a file probe takes for one, `layout` `gopro_eac`, in the same words): stitched rendering of a GoPro EAC pair arrives in M3.18; `next` says to `look` at the file with `mode` `raw`. Or `look`'s `seam` mode on a project that isn't one clip at the sequence's start (M5.2): it measures one pair. A camera's two fisheye lenses (`dual_fisheye`) render stitched since M3.11 |
 | `no_space` | The output's disk hasn't room for the render, with both numbers |
 | `job_lost` | A job of another server (one that has ended, or another running), a render or an exposure match, which went with it; render again, or send the Auto `set_stitch` again |
-| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them. A cap patch PNG the export's own thread can't draw (M3.20) is this code too, naming the project's media and the pole; `render` refuses one first, before any job, as `media_missing`, `media_changed` or `bad_patch` |
+| `cannot_export` | A render the project can't make: its output isn't a preset, or its trim has no frames, or a camera's pair ends at or before the trim's start (naming the lens that ends it), or, in a sequence (M5.2), at or before the first frame its clip shows (naming the clip). The export's own refusal of a source it won't render is this code too (an equirect source on a file of two or more video streams of one size, a camera the table of cameras won't stitch, a camera's pair whose lenses the frame lock refuses, naming the field in which they differ, or a GoPro EAC pair); `render` refuses each of these first, before any job, as `not_equirect` (`not_yet` for the EAC pair, and for an equirect source on a file probe takes for one) in the same words, so a job's `cannot_export` carries them only where the export itself reaches them. A cap patch PNG the export's own thread can't draw (M3.20) is this code too, naming the project's media and the pole; `render` refuses one first, before any job, as `media_missing`, `media_changed` or `bad_patch` |
 | `no_encoder` | No encoder here for the project's codec |
 | `hw_unavailable`, `hw_unsupported`, `hw_failed` | A render's hardware encoder isn't there, turned the job down, or failed, with nothing to fall back to |
 | `encode_failed`, `mux_failed`, `metadata_failed`, `check_failed` | A render's stage failed: the encoder, the muxer, the metadata boxes, the finished file's checks |

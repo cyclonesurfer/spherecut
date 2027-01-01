@@ -21,7 +21,7 @@
     },
     "range": {
       "type": "object",
-      "description": "Part of the trim.",
+      "description": "Part of the trim, in file time, or of the sequence, in its time.",
       "additionalProperties": false,
       "properties": {
         "from": {
@@ -32,8 +32,7 @@
             {
               "type": "array"
             }
-          ],
-          "description": "A file time."
+          ]
         },
         "to": {
           "anyOf": [
@@ -43,8 +42,7 @@
             {
               "type": "array"
             }
-          ],
-          "description": "A file time."
+          ]
         }
       }
     },
