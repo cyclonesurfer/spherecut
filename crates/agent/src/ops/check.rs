@@ -1028,7 +1028,18 @@ fn youtube_spatial(f: &File, s: &StreamInfo, sa: &SpatialAudio) -> Rule {
 fn youtube_advice(f: &File, v: &StreamInfo, spatial: bool, tips: &mut Vec<Advice>) {
     let codec = v.codec.as_deref().unwrap_or("");
     if codec != "h264" && YOUTUBE_VIDEO.contains(&codec) {
-        tips.push(advice("h264", "YouTube recommends H.264"));
+        // Past 4096 wide the two pieces of advice pull apart: the export
+        // warns of H.264's level there (`h264_level_6`).
+        let wide = v.video.as_ref().is_some_and(|i| i.width > 4096);
+        tips.push(if wide {
+            advice(
+                "h264",
+                "YouTube recommends H.264, which at this width needs level 6, which many \
+                 players can't play; it takes this codec too",
+            )
+        } else {
+            advice("h264", "YouTube recommends H.264")
+        });
     }
     let info = v.video.as_ref();
     if info
@@ -1759,6 +1770,16 @@ mod tests {
                 "sample_rate"
             ]
         );
+        // Past 4096 wide the codec's tip says what H.264 costs there, as
+        // the export's own warning does; at 4096 it doesn't.
+        for (width, says) in [(4096, false), (7680, true)] {
+            let mut v = stream(0, StreamKind::Video, "hevc");
+            v.spherical.v2 = Some(equirect());
+            v.video.as_mut().unwrap().width = width;
+            let (_, tips) = rules_of(&report("isom", vec![v]), Some(Target::Youtube360));
+            let tip = tips.iter().find(|t| t.id == "h264").unwrap();
+            assert_eq!(tip.message.contains("level 6"), says, "{width}: {tip:?}");
+        }
         // An NTSC rate is common.
         let mut v = tagged_video();
         v.avg_frame_rate = Rational::new(30_000, 1001).ok();

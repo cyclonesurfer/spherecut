@@ -302,12 +302,14 @@ impl std::fmt::Debug for ViewerResources {
 impl ViewerResources {
     /// Pipelines for egui's `target_format`, built now so the first frame
     /// doesn't wait for them: for each filter, the equirect projection's,
-    /// the flat pass's, and a lens pair's in the seam views' three modes
-    /// (M3 plan 13.3: off, weights and difference).
+    /// with and without caps, the flat pass's, and a lens pair's in the
+    /// seam views' three modes (M3 plan 13.3: off, weights and
+    /// difference).
     pub fn new(gpu: &Gpu, target_format: wgpu::TextureFormat) -> ViewerResources {
         let projector = Projector::new(gpu);
         for filter in [Filter::Anisotropic, Filter::Isotropic] {
             projector.prepare(filter, DebugMode::Off);
+            projector.prepare_caps(filter, DebugMode::Off);
             projector.prepare_flat(filter);
             for debug in [DebugMode::Off, DebugMode::Weights, DebugMode::SeamDiff] {
                 projector.prepare_rig(filter, debug);
@@ -764,8 +766,7 @@ impl CallbackTrait for OverviewCallback {
                     .record_flat_unchecked(enc, frame, &t.target, key.filter, None);
             }
             // A capped equirect is re-projected at the overview's view,
-            // as a pair is, so that the thumbnail hides the tripod too;
-            // its `fs_project_caps` pipeline is built at its first draw.
+            // as a pair is, so that the thumbnail hides the tripod too.
             ViewerSource::Pair { .. } | ViewerSource::OneCaps { .. } => {
                 r.projector.record_unchecked(
                     enc,

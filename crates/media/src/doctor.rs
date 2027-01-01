@@ -1580,11 +1580,15 @@ fn vaapi_issues(r: &DoctorReport, env: &Env, fx: &Fixes<'_>, out: &mut Vec<Issue
     }
 
     // What its driver runs and gets wrong: a bug, not a missing feature.
-    // The driver gives no error for it, so nothing falls back to the CPU,
-    // which happens only when a device refuses (D3).
+    // The driver gives no error for it, so what decodes on it without
+    // reading these checks keeps its pictures: one-stream exports, frame
+    // and agents' looks (D18, D39). The viewer on Automatic (D34) and a
+    // camera pair's export (D69) take only a decoder whose check works.
     let dec = failures(&r.decode_checks, &r.decoders, "vaapi", Fault::WrongOutput);
     let enc = failures(&r.encode_checks, &r.encoders, "vaapi", Fault::WrongOutput);
-    const SHOWN: &str = "the viewer and exports would show its wrong pictures";
+    const SHOWN: &str = "one-stream exports, `spherecut frame` and agents' looks would use its \
+                         wrong pictures (the viewer on Automatic and a camera pair's export pass \
+                         it over)";
     const ENCODED: &str = "exports it encodes would be wrong";
     let (what, used) = match (dec.is_empty(), enc.is_empty()) {
         (true, true) => return,
@@ -1699,8 +1703,9 @@ fn vulkan_issues(r: &DoctorReport, env: &Env, fx: &Fixes<'_>, out: &mut Vec<Issu
 /// player prefers Vulkan Video and VA-API's frames are copied out of video
 /// memory (D34), so a format VA-API decodes in Vulkan Video's place is a
 /// warning. Wrong output where VA-API can't decode is a warning on either:
-/// Vulkan Video's wrong pictures are used there, as VA-API's own wrong
-/// output is.
+/// the CPU decodes there, since nothing takes Vulkan Video by itself where
+/// its check doesn't work (D34, D39, D69), and whoever asks for it by name
+/// gets its wrong pictures.
 fn vulkan_decode_issues(r: &DoctorReport, fx: &Fixes<'_>, out: &mut Vec<Issue>) {
     let dev = r.vulkan_devices.iter().find(|d| d.used_by_ffmpeg);
     let discrete = dev.is_some_and(|d| d.device_type == VulkanDeviceType::DiscreteGpu);
@@ -1722,9 +1727,8 @@ fn vulkan_decode_issues(r: &DoctorReport, fx: &Fixes<'_>, out: &mut Vec<Issue>) 
         [works, wrong, unable]
     }
     // What decodes `formats`, which Vulkan Video refuses or, with
-    // `vulkan_wrong`, decodes wrongly. Only a refusal falls back, to Vulkan
-    // Video and then the CPU (D3): a driver that decodes wrongly gives no
-    // error, so its pictures are used.
+    // `vulkan_wrong`, decodes wrongly: nothing of it is used unless it is
+    // asked for by name.
     let impact = |formats: &[&str], vulkan_wrong: bool| -> String {
         let [works, wrong, unable] = on_vaapi(r, formats);
         if works.len() == formats.len() {
@@ -1753,8 +1757,11 @@ fn vulkan_decode_issues(r: &DoctorReport, fx: &Fixes<'_>, out: &mut Vec<Issue>) 
         }
         if !unable.is_empty() && vulkan_wrong {
             parts.push(format!(
-                "VA-API can't decode {}, and Vulkan Video gives no error, so nothing falls back \
-                 to the CPU: the viewer and exports would show its wrong pictures",
+                "VA-API can't decode {}, so the CPU does, which is far slower at 5.7K and up: \
+                 the viewer on Automatic and exports pass Vulkan Video over there, and its wrong \
+                 pictures, which come with no error, show only where it is asked for by name \
+                 (the viewer's Decoder on Vulkan Video only, or `spherecut frame --decoder \
+                 vulkan`)",
                 and_list(&unable)
             ));
         } else if !unable.is_empty() {
@@ -2833,8 +2840,9 @@ mod tests {
         // Wrong output comes without an error, so nothing falls back.
         assert_eq!(
             i.impact,
-            "the driver gives no error, so nothing falls back to the CPU: the viewer and \
-             exports would show its wrong pictures"
+            "the driver gives no error, so nothing falls back to the CPU: one-stream exports, \
+             `spherecut frame` and agents' looks would use its wrong pictures (the viewer on \
+             Automatic and a camera pair's export pass it over)"
         );
         assert_eq!(
             i.fix,
@@ -2854,8 +2862,10 @@ mod tests {
         );
         assert_eq!(
             i.impact,
-            "the driver gives no error, so nothing falls back to the CPU: the viewer and \
-             exports would show its wrong pictures, and exports it encodes would be wrong"
+            "the driver gives no error, so nothing falls back to the CPU: one-stream exports, \
+             `spherecut frame` and agents' looks would use its wrong pictures (the viewer on \
+             Automatic and a camera pair's export pass it over), and exports it encodes would be \
+             wrong"
         );
         let mut r = healthy(Distro::Arch);
         wrong(&mut r.encode_checks, "vaapi", "H.264", unreadable);
@@ -2876,10 +2886,20 @@ mod tests {
                 .unwrap()
         };
         let hevc = ["HEVC Main", "HEVC Main 10"];
+        // Vulkan Video wrong where VA-API is unable: the CPU decodes, and
+        // who asks for Vulkan Video gets its pictures (F125).
+        let on_cpu = |formats: &str| {
+            format!(
+                "VA-API can't decode {formats}, so the CPU does, which is far slower at 5.7K and \
+                 up: the viewer on Automatic and exports pass Vulkan Video over there, and its \
+                 wrong pictures, which come with no error, show only where it is asked for by \
+                 name (the viewer's Decoder on Vulkan Video only, or `spherecut frame --decoder \
+                 vulkan`)"
+            )
+        };
 
         // On an integrated GPU, where VA-API is the decoder. Vulkan Video
-        // decodes wrongly where VA-API refuses: its pictures are used,
-        // since only a refusal falls back. That is a warning, as VA-API's
+        // decodes wrongly where VA-API refuses: a warning, as VA-API's
         // wrong output is.
         let mut r = integrated(&healthy(Distro::Arch));
         for f in hevc {
@@ -2889,9 +2909,7 @@ mod tests {
         assert_eq!(vulkan_note(&r).severity, Severity::Warning);
         assert_eq!(
             vulkan_note(&r).impact,
-            "VA-API still decodes HEVC Main 10; VA-API can't decode HEVC Main, and Vulkan \
-             Video gives no error, so nothing falls back to the CPU: the viewer and exports \
-             would show its wrong pictures"
+            format!("VA-API still decodes HEVC Main 10; {}", on_cpu("HEVC Main"))
         );
         fail(
             &mut r.decode_checks,
@@ -2899,20 +2917,16 @@ mod tests {
             &["HEVC Main 10"],
             Fault::Driver,
         );
-        assert_eq!(
-            vulkan_note(&r).impact,
-            "VA-API can't decode HEVC Main and HEVC Main 10, and Vulkan Video gives no \
-             error, so nothing falls back to the CPU: the viewer and exports would show its \
-             wrong pictures"
-        );
-        // Wrong on both: VA-API comes first, and its pictures are used.
+        assert_eq!(vulkan_note(&r).impact, on_cpu("HEVC Main and HEVC Main 10"));
+        // Wrong on both.
         wrong(&mut r.decode_checks, "vaapi", "HEVC Main 10", differ);
         assert_eq!(vulkan_note(&r).severity, Severity::Warning);
         assert_eq!(
             vulkan_note(&r).impact,
-            "VA-API decodes HEVC Main 10, but wrongly; VA-API can't decode HEVC Main, and \
-             Vulkan Video gives no error, so nothing falls back to the CPU: the viewer and \
-             exports would show its wrong pictures"
+            format!(
+                "VA-API decodes HEVC Main 10, but wrongly; {}",
+                on_cpu("HEVC Main")
+            )
         );
         // VA-API's warning covers what it decodes wrongly, so with none of
         // Vulkan Video's pictures used, that is a note again.
@@ -2924,8 +2938,7 @@ mod tests {
         );
 
         // The reverse: Vulkan Video refuses what VA-API decodes wrongly.
-        // Nothing falls back from VA-API, so the CPU doesn't decode it. A
-        // refusal is only a note.
+        // VA-API's own warning says who uses it. A refusal is only a note.
         let mut r = integrated(&healthy(Distro::Arch));
         fail(&mut r.decode_checks, "vulkan", &hevc, Fault::Driver);
         wrong(&mut r.decode_checks, "vaapi", "HEVC Main", differ);

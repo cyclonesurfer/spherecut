@@ -28,7 +28,7 @@ pub const IDS: &str = "The examples name media 1, sequence 2, track 3, clip 4, i
                        two-lens file, media 12.";
 
 /// How times are written, word for word everywhere a time is described.
-pub const TIMES: &str = "A time (at, start, end) is the clip's file time, as look's: \"12.5\", \
+pub const TIMES: &str = "A time (at, start, end) is the file's time, not the render's: \"12.5\", \
                          \"1:02.5\", \"30000/1001\", \"120f\" (frames at the media's rate; a \
                          sequence's rate for add_clip's at), [num, den], or {\"exact\": \"25/2\"} \
                          as project gives them. A bare number is refused.";
@@ -54,12 +54,12 @@ pub const OPS: &[Op] = &[
     },
     Op {
         op: "add_clip",
-        does: "Add a clip to a track. Refused (limit) until M3: a sequence has one clip.",
+        does: "Add a clip to a track. Refused (limit) in this version: a sequence has one clip.",
         example: r#"{"op": "add_clip", "track": 3, "clip": {"media": 1, "source": {"start": "0", "end": "5"}, "at": "10", "markers": [], "view": {"mode": "level", "orientation": [{"at": "0", "value": {"view": {"ypr_deg": [0, 0, 0]}}}], "fov": [{"at": "0", "value": 100}], "projection": [{"at": "0", "value": "rectilinear"}]}}}"#,
     },
     Op {
         op: "remove_clip",
-        does: "Remove a clip with its keys and markers. Refused (limit) until M3.",
+        does: "Remove a clip with its keys and markers. Refused (limit) in this version.",
         example: r#"{"op": "remove_clip", "clip": 4}"#,
     },
     Op {

@@ -22,8 +22,9 @@ use spherecut_render::project::SourceRef;
 use spherecut_render::readback::{f16_to_f32, read_texture};
 use spherecut_render::reference::{self, CapsRef, ImageF64, RigOptions};
 use spherecut_render::{
-    DebugMode, Filter, Gpu, GpuFrame, Image, LinearTarget, Placement, PlaneSource, Projector,
-    RenderError, SlotShape, SourceFrames, StillOptions, StillRenderer, Uploader, ViewParams,
+    DebugMode, Filter, Framing, Gpu, GpuFrame, Image, LinearTarget, Placement, PlaneSource,
+    Projector, RenderError, SlotShape, SourceFrames, StillOptions, StillRenderer, Uploader,
+    ViewParams,
 };
 use spherecut_synth::rung::{self, LensFrame, far};
 use spherecut_synth::{
@@ -638,6 +639,110 @@ fn the_fills_edge_lies_inside_the_cap() {
                 held(&cpu(entry, &hard, k)),
             );
         }
+    }
+}
+
+/// A pair's capped pixels carry its exposure match, and its picture the
+/// output frame's dim (M3.21's review; neither was compared with the
+/// reference on a pair before): the nadir fill under unlike gains, in a
+/// frame half the view's width with 40 % past it, is the CPU reference's
+/// within D32's CPU rule at its fixed numbers (no channel past 0.1, at
+/// least 36 dB), and so are the cap's own pixels alone.
+///
+/// Controls, each the reference with one thing lost: the gains inside the
+/// cap, which a fill stitched at unit gains would draw; the gains
+/// everywhere; the frame, so that nothing is dimmed.
+#[test]
+fn a_fill_carries_the_pairs_gains_and_its_frames_dim() {
+    const GAINS: [[f64; 3]; 2] = [[1.5, 1.4, 1.3], [0.6, 0.7, 0.8]];
+    let gpu = gpu();
+    let caps = fill_at(0, RING_DEG, EDGE_DEG);
+    let spec = spec_of(&caps);
+    let k = POLE_VIEW[0];
+    let (whole, size) = whole_view(k);
+    let (w, h) = (f64::from(size.0), f64::from(size.1));
+    let framed = whole.framed(Framing {
+        rect: [w / 4.0, 0.0, w / 2.0, h],
+        dim: 0.4,
+    });
+    // The view's lens spans the frame's width, half the target's, so the
+    // whole view's pixels aren't the framed one's: the cap's are found in
+    // the framed view itself.
+    let inside: Vec<bool> = {
+        let dir = super::ideal_dir(&framed, size);
+        (0..size.1)
+            .flat_map(|j| (0..size.0).map(move |i| (i, j)))
+            .map(|(i, j)| {
+                dir(f64::from(i) + 0.5, f64::from(j) + 0.5)
+                    .is_some_and(|d| polar(0, d).0 < CAP_DEG - EDGE_DEG)
+            })
+            .collect()
+    };
+    assert!(
+        inside.iter().filter(|m| **m).count() > 500,
+        "the cap is in view"
+    );
+    let reference = |view: &ViewParams, gains: [[f64; 3]; 2]| {
+        let caps = CapsRef::new(&caps, &spec);
+        let opts = RigOptions::default();
+        let pair = ready(tripod_pair());
+        reference::render_rig_caps_of(&pair, &x5().rig, gains, view, size, &opts, Some(&caps))
+            .unwrap()
+    };
+    let ((want, unit_gains), (undimmed, got)) = std::thread::scope(|s| {
+        let want = s.spawn(|| reference(&framed, GAINS));
+        let unit_gains = s.spawn(|| reference(&framed, UNIT));
+        let undimmed = s.spawn(|| {
+            let whole = Framing {
+                rect: [w / 4.0, 0.0, w / 2.0, h],
+                dim: 1.0,
+            };
+            reference(&whole_view(k).0.framed(whole), GAINS)
+        });
+        let lenses = tripod_pair().map(|frame| spherecut_render::LensFrame {
+            frame,
+            from: PlaneSource::Bytes,
+        });
+        let source = SourceFrames::Pair {
+            lenses,
+            rig: &x5().rig,
+            gains: GAINS,
+        };
+        let mut renderer = StillRenderer::new(gpu);
+        renderer.set_caps(gpu, Some(&spec)).unwrap();
+        let views = std::slice::from_ref(&framed);
+        let got = renderer
+            .render_blurred(gpu, source, views, size, &StillOptions::default())
+            .unwrap();
+        (
+            (want.join().unwrap(), unit_gains.join().unwrap()),
+            (undimmed.join().unwrap(), unit(&got)),
+        )
+    });
+    let held = |want: &ImageF64| {
+        let (p, m) = (psnr_of(size, &got, &want.data), max_diff(&got, &want.data));
+        let cap = masked_psnr(&got, want, &inside);
+        if p.min(cap) >= CPU_FLOOR_DB && m <= CPU_MAX_CHANNEL {
+            Ok((p, cap, m))
+        } else {
+            Err(format!("{p:.2} dB, {cap:.2} dB in the cap, {m:.4} at most"))
+        }
+    };
+    match held(&want) {
+        Ok(read) => eprintln!("(dB, dB in the cap, largest channel): {read:.4?}"),
+        Err(e) => panic!("against the reference: {e}"),
+    }
+    let mut lost_in_the_cap = want.clone();
+    for (at, _) in inside.iter().enumerate().filter(|(_, m)| **m) {
+        let px = 3 * at..3 * at + 3;
+        lost_in_the_cap.data[px.clone()].copy_from_slice(&unit_gains.data[px]);
+    }
+    for (what, control) in [
+        ("the cap at unit gains", &lost_in_the_cap),
+        ("the whole pair at unit gains", &unit_gains),
+        ("nothing dimmed past the frame", &undimmed),
+    ] {
+        eprintln!("control, {what}: {}", must_fail(what, held(control)));
     }
 }
 

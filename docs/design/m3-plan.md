@@ -10,7 +10,7 @@ This plan starts from the verification draft and takes in what the judges named 
 two, with every error they found fixed. Where the judges disagreed, the choice and its evidence
 are given where the choice is made; Appendix B lists them. Tags: **[F]** checked on the code or
 the bytes, **[G]** a guess or proposal, **[C]** computed for this plan from Pat's V3 and V6
-numbers (section 3.4). Section 0 holds the amendments, items 1 to 23. Items 1 and 2, the fresh
+numbers (section 3.4). Section 0 holds the amendments, items 1 to 24. Items 1 and 2, the fresh
 review and the check of its fixes, are folded into the sections below; items 3 on override the
 sections they name, which keep their old text, marked [amendment N] where a reader would trip,
 except the places each item says it changed in place; an amendment wins where the two differ.
@@ -3369,6 +3369,24 @@ or find the symbol); an amendment's are at its own date.*
       so its teardown stays a known issue until a machine may run one.
     - **F056, F065.** A Tier 1 test that returns early says so through `testkit::not_run_here`,
       and hw-test lists it; it is not made to fail.
+24. **What M3.21 settled (2027-01-01).** These answer what the slices handed to the closing review,
+    and override the places they name, which are not rewritten.
+    - **M3.12 gets a step.** Before it changes the X5's row, it lists the stitch profiles saved
+      over the provisional one (a tune whose profile predates it), and its note tells Pat to save
+      them again: the file doesn't say which geometry a tune was made over (D73).
+    - **Kept as built.** Amendment 5's relaxed thresholds (D60); D32's and D86's bounds; the 360
+      codec by surface, until Pat's first upload says more (D51, amendment 13); the rig's pipelines
+      at the window's start, the capped equirect's beside them (D70); Free's uncapped correction
+      (D50, amendment 13).
+    - **Overridden.** Amendment 7's "VA-API's own wrong-output line stays": doctor says of each
+      decoder's wrong pictures where they would show (D18). 5.4's serial number in `probe`'s
+      summary: PLAN's A1 leaves it out unless it is asked for.
+    - **The Caps control** comes after M3, in the Inspector (D76); 13.3's Stitch pane gets none.
+    - **FFmpeg 9.** Both differences amendment 7 names are settled in the code with a test each
+      (M3.5). `compat --test` no longer stops at the first failing suite, and Tier 1 runs on the
+      9.0.2 prefix before M3 closes (PROGRESS's Known issues has what it showed).
+    - **M3 closes as "done pending samples":** the X5's geometry waits for takes 14 and 15
+      (M3.12), GoPro's pair and raw DJI for files of theirs (M3.18, M3.19).
 
 ## 1. Summary
 

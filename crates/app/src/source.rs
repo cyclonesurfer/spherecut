@@ -157,16 +157,14 @@ fn set_source(media: MediaId, source: Source) -> Vec<Edit> {
 /// [`GEOMETRY_MEASURED`] for a settled entry and [`GEOMETRY_OTHER`] for a
 /// provisional one (`table_geometry_label`), and one `set_source` of
 /// media `media`'s `source` with `media::project::table_geometry`'s
-/// geometry in place of its own and every other field kept.
+/// geometry in place of its own and every other field kept, the gains by
+/// the lenses' pictures (`DualFisheye::with_geometry`).
 pub fn table_geometry_edit(
     media: MediaId,
     source: &DualFisheye,
 ) -> Option<(&'static str, Vec<Edit>)> {
     let superseded = superseded_by_table(source)?;
-    let taken = DualFisheye {
-        geometry: table_geometry(source),
-        ..source.clone()
-    };
+    let taken = source.with_geometry(table_geometry(source));
     Some((
         table_geometry_label(&superseded),
         set_source(media, Source::DualFisheye(Box::new(taken))),
@@ -198,7 +196,8 @@ const OVER: &str = " in the Stitch pane, over the geometry stored before (";
 /// evidence, or, when that is one this wrote (a user's geometry whose
 /// evidence has that form), the base it was over: a second edit names
 /// its own `what` over the same base and never wraps the first, so that
-/// an evidence never grows past one edit's.
+/// an evidence never grows past one edit's. The gains stay with the
+/// lenses' pictures (`DualFisheye::with_geometry`).
 pub fn user_geometry(
     media: MediaId,
     source: &DualFisheye,
@@ -214,19 +213,17 @@ pub fn user_geometry(
             .unwrap_or(&stored.evidence),
         Status::Provisional | Status::Settled | Status::Fitted => &stored.evidence,
     };
-    let edited = DualFisheye {
-        geometry: Geometry {
-            status: Status::User,
-            evidence: format!("{what}{OVER}{base})"),
-            ..geometry
-        },
-        ..source.clone()
-    };
+    let edited = source.with_geometry(Geometry {
+        status: Status::User,
+        evidence: format!("{what}{OVER}{base})"),
+        ..geometry
+    });
     set_source(media, Source::DualFisheye(Box::new(edited)))
 }
 
-/// Swap lenses (13.3): [`user_geometry`] with the binding flipped and
-/// nothing else changed, its evidence naming [`SWAP_LENSES`].
+/// Swap lenses (13.3): [`user_geometry`] with the binding flipped, its
+/// evidence naming [`SWAP_LENSES`], and the gains, stored by block, with
+/// it, so that each lens's picture keeps its own.
 pub fn swap_lenses(media: MediaId, source: &DualFisheye) -> Vec<Edit> {
     let binding = match source.geometry.binding {
         Binding::Direct => Binding::Reversed,

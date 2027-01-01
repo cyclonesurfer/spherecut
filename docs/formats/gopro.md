@@ -24,6 +24,11 @@ Confidence tags:
 - **[S]** Single source: one project says it and nothing contradicts it.
 - **[U]** Unverified, inferred, hearsay or **conflicting**. Treat it as a hypothesis (see §7).
 
+**What Spherecut does today (M3.21, 2027-01-01).** None of this is built: M3.18 waits for a
+sample. A `.360` is recognised by its container and its metadata, and refused in words that say
+Spherecut can't stitch it yet. No `PRJT` or `PMOD` is read, and a GoPro `.LRV` is taken as no
+file's proxy. Where the sections below advise Spherecut, they advise M3.18.
+
 ## 0. Summary
 
 | Question | Answer |

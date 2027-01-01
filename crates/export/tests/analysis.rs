@@ -55,6 +55,7 @@ use spherecut_media::camera::{ExposureRecordError, exposure_record, verify_compa
 use spherecut_media::encode::{
     ColorTags, Mp4Writer, PixelLayout, VideoSettings, YuvPlanes, mux_video_streams,
 };
+use spherecut_media::mp4;
 use spherecut_media::probe::probe;
 use spherecut_media::project::{camera_source, project_media};
 use spherecut_render::seam::gain;
@@ -1020,6 +1021,110 @@ fn a_walk_to_the_streams_end_counts_no_frame_twice() {
     });
     eprintln!("control, Rule A's first read a seek to the start: {again} decoded");
     must_fail("frame 0 read again by a seek", at_most(again, 2 * 57));
+    std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
+/// Where sample `n` (from 0) of the MP4 `bytes`' video track `track`
+/// lies: its first byte and its size, by the track's own tables.
+fn sample_at(bytes: &[u8], track: usize, n: usize) -> (usize, usize) {
+    let tree = mp4::read(&mut std::io::Cursor::new(bytes)).unwrap();
+    let video = |t: &&mp4::Mp4Box| mp4::handler_type(t).is_some_and(|h| h.0 == *b"vide");
+    let trak = tree.tracks().filter(video).nth(track).unwrap();
+    // A table's 32-bit words after its version and flags.
+    let words = |name: &[u8; 4]| -> Option<Vec<usize>> {
+        let table = trak.path(&[b"mdia", b"minf", b"stbl", name])?;
+        let words = table.payload[4..].as_chunks::<4>().0;
+        Some(
+            words
+                .iter()
+                .map(|&w| u32::from_be_bytes(w) as usize)
+                .collect(),
+        )
+    };
+    let sizes = words(b"stsz").unwrap();
+    assert_eq!(sizes[0], 0, "the twin's samples have a size each");
+    let size = |s: usize| sizes[2 + s];
+    let runs = words(b"stsc").unwrap();
+    let runs: Vec<[usize; 3]> = runs[1..].as_chunks::<3>().0.to_vec();
+    let chunks = words(b"stco").expect("the twin is under 4 GiB");
+    let mut first = 0;
+    for (c, &at) in chunks[1..].iter().enumerate() {
+        let run = runs.iter().rev().find(|r| r[0] <= c + 1).unwrap();
+        if n < first + run[1] {
+            return (at + (first..n).map(size).sum::<usize>(), size(n));
+        }
+        first += run[1];
+    }
+    panic!("track {track} has no sample {n}");
+}
+
+/// A damaged file's samples are held, not measured, from the damage to
+/// the next keyframe (M3.21's review): the 2 × 384² twin of 60 frames at
+/// 29.97 with an IDR every 30, whose track 1 has frame 12's slice header
+/// zeroed. FFmpeg 6.1 decodes the rest of that GOP from a grey stand-in,
+/// and later ones drop it. The samples of frames 14, 21 and 28 are held,
+/// and so may be the two before them, which a decoder of 16 threads hands
+/// out after it has met the damage; the second GOP's are measured, and the
+/// track reads the planted gain. Control: where the decoder hands such
+/// frames out, measuring them as any other (`damage_kept`) reads another
+/// gain.
+#[test]
+fn a_damaged_gop_is_held_and_the_next_is_measured() {
+    let _t = timed("a_damaged_gop_is_held_and_the_next_is_measured");
+    let mut spec = gained_spec(384, 60, FrameRate::FPS_29_97, G);
+    spec.keyint = Some(30);
+    let t = Twin::write(
+        &spec,
+        "damaged",
+        "gained_spec(384, 60, 29.97), an IDR every 30",
+    );
+    let whole = analysis::analyse(t.request(&t.source)).unwrap();
+    assert!(whole.lost.is_empty(), "the whole twin: {:?}", whole.lost);
+    reads(&whole.gains, 1.0).unwrap();
+
+    // The first slice of the sample: NAL units with 4-byte lengths and
+    // 2-byte headers, types under 32 slices.
+    let mut bytes = std::fs::read(&t.master).unwrap();
+    let (mut at, size) = sample_at(&bytes, 1, 12);
+    let end = at + size;
+    loop {
+        assert!(at + 4 < end, "frame 12 has no slice");
+        let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        if (bytes[at + 4] >> 1) & 0x3f < 32 {
+            bytes[at + 6..at + 12].fill(0);
+            break;
+        }
+        at += 4 + len;
+    }
+    std::fs::write(&t.master, &bytes).unwrap();
+
+    let out = analysis::analyse(t.request(&t.source)).unwrap();
+    eprintln!("held: {:?}, of {} samples", out.lost, out.raw.len());
+    for s in [2, 3, 4] {
+        assert!(out.lost.contains(&s), "{:?}", out.lost);
+    }
+    assert!(out.lost.iter().all(|&s| s < 5), "{:?}", out.lost);
+    assert!(out.lost.iter().all(|&s| out.raw[s] == [None; 3]));
+    assert_eq!(out.raw[5..], whole.raw[5..]);
+    reads(&out.gains, 1.0).unwrap();
+
+    // Control: the same frames measured.
+    let mut r = t.request(&t.source);
+    r.fault.damage_kept = true;
+    let kept = analysis::analyse(r).unwrap();
+    eprintln!(
+        "control, damage kept: held {:?}, raw {:?}",
+        kept.lost,
+        &kept.raw[..5]
+    );
+    if [2, 3, 4].iter().all(|s| kept.lost.contains(s)) {
+        eprintln!("this FFmpeg drops the damaged pictures: nothing to measure by mistake");
+    } else {
+        must_fail(
+            "damaged frames measured as any other",
+            reads(&kept.gains, 1.0),
+        );
+    }
     std::fs::remove_dir_all(&t.dir).unwrap();
 }
 

@@ -1482,17 +1482,18 @@ fn check(prefixes: &[PathBuf], test: Option<&Path>, clean: bool) -> Result<()> {
                 );
                 if link == Stage::Passed && row.tier1.is_some() {
                     let env = tier1_env(pc, &target, &found.libdirs, &vars);
+                    // Every suite runs, whichever fails: a prefix's first
+                    // failure would hide the rest of what its version
+                    // changes, an hour a time (M3.21's review).
+                    let tests = ["test", "--workspace", "--all-targets", "--no-fail-fast"];
                     row.tier1 = Some(Stage::of(
-                        run_step(
-                            &format!("tests (Tier 1) {what}"),
-                            &mut cargo(&["test", "--workspace", "--all-targets"], &env),
-                        )
-                        .and_then(|()| {
-                            run_step(
-                                &format!("doc tests {what}"),
-                                &mut cargo(&["test", "--workspace", "--doc"], &env),
-                            )
-                        }),
+                        run_step(&format!("tests (Tier 1) {what}"), &mut cargo(&tests, &env))
+                            .and_then(|()| {
+                                run_step(
+                                    &format!("doc tests {what}"),
+                                    &mut cargo(&["test", "--workspace", "--doc"], &env),
+                                )
+                            }),
                     ));
                 }
                 row.link = Some(link);

@@ -975,6 +975,33 @@ fn a_profile_with_a_geometry_applies_as_one_set_source() {
     history.undo(&mut project).unwrap();
     assert!(project.same_content(&before));
 
+    // A geometry of the other binding reads each block from the other
+    // track, and the media's gains, by block, go with their pictures
+    // (M3.21's review). Control: gains that differ between the blocks.
+    let mut other = own.clone();
+    other.geometry.binding = match source.geometry.binding {
+        Binding::Direct => Binding::Reversed,
+        Binding::Reversed => Binding::Direct,
+    };
+    let l_other = loaded(&profile::of_source("Other", &other, 1).unwrap());
+    let applying = profile::edits(id, &source, &l_other).unwrap();
+    let [
+        Edit::SetSource {
+            source: swapped, ..
+        },
+    ] = applying.edits.as_slice()
+    else {
+        panic!("{:?}", applying.edits)
+    };
+    let Source::DualFisheye(swapped) = swapped else {
+        panic!("{swapped:?}")
+    };
+    assert_eq!(swapped.gains, source.gains.swapped());
+    must_fail(
+        "the media's gains are the same of either block",
+        source.gains.swapped() == source.gains,
+    );
+
     // The control the check needs no fixture for: a source with the
     // media's gains swapped for none differs in more.
     let Source::DualFisheye(d) = new else {

@@ -9,9 +9,10 @@ with FFmpeg: in software, or on the GPU through Vulkan Video or VA-API.
 
 It runs offline: no accounts, no telemetry, no network access.
 
-**Status: early.** M3, stitching a camera's raw files, is under way:
-M3.0 to M3.11 and M3.13 to M3.16 are in: an Insta360 X5's file stitches, on the
-GPU, in the viewer and in its exports from the window,
+**Status: early.** M3, stitching a camera's raw files, is built and
+reviewed (M3.21) as far as the samples go: what is left waits for two
+more X5 takes (M3.12) and for a GoPro MAX's and a DJI Osmo 360's own
+files (M3.18, M3.19). An Insta360 X5's file stitches, on the GPU, in the viewer and in its exports from the window,
 `spherecut render` and agents, with a Stitch pane to tune it (a seam
 number with its biggest term and a hint, from Measure seam and from
 look's mode `seam` for agents; an Alt-drag that turns lens B on the
@@ -26,7 +27,11 @@ clips left it,
 which is provisional until two more takes settle it (M3.12). An X5's
 8K take scrubs and seeks on its LRV, the camera's low-resolution copy
 beside it: the same stitch at 832 a lens, every frame number the
-master's (M3.14, DECISIONS D71). M0
+master's (M3.14, DECISIONS D71). A fill or a picture can cover the
+tripod at the bottom of the sphere, or the top, set by an agent or in
+the project file (M3.20, DECISIONS D76). A 360 file whose tag names
+another projection is put right by "Treat as equirect", and DJI's own
+stitched export opens as one (M3.19, DECISIONS D75). M0
 (foundations) is done. M1 (the viewer) is done, its last hardware rows
 waiting on huginn's run. M2 (reframing and export) has all its code in
 (M2.1 to M2.10); the project format (Pat's call), and huginn's 4K30

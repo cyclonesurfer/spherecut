@@ -232,6 +232,8 @@ enum SaveAnswer {
 #[derive(Debug)]
 struct SaveJob {
     name: String,
+    /// What the media's source named as the save began.
+    over: Option<ProfileRef>,
     job: Job<Result<SaveAnswer, ProfileError>>,
 }
 
@@ -252,13 +254,33 @@ struct SaveWindow {
 /// The session's current stitch profile of a media file: the last saved
 /// or applied, and for an apply the reference it wrote, by which it is
 /// current only while the media's source still names it (the M3.16
-/// review's P5: an undone apply isn't current).
+/// review's P5: an undone apply isn't current). A save writes nothing to
+/// the project, so it is current while the source names what it named as
+/// the save began, or nothing; one another writer applied since, an
+/// agent's among them, is the line's own (M3.21's review).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Current {
     name: String,
-    /// The reference an apply (the default's among them) wrote; none for
-    /// a save, which records nothing in the project.
-    applied: Option<ProfileRef>,
+    by: By,
+}
+
+/// What made a stitch profile the session's current one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum By {
+    /// A save, over a source that named this.
+    Saved { over: Option<ProfileRef> },
+    /// An apply (the default's among them), which wrote this reference.
+    Applied(ProfileRef),
+}
+
+impl By {
+    /// Whether it still holds for a source that names `reference`.
+    fn holds(&self, reference: Option<&ProfileRef>) -> bool {
+        match self {
+            By::Saved { over } => reference.is_none() || over.as_ref() == reference,
+            By::Applied(wrote) => Some(wrote) == reference,
+        }
+    }
 }
 
 /// The Profile line's jobs and what they left (M3 plan 13.3, 13.5, 17):
@@ -325,7 +347,7 @@ impl Profiles {
             match asked.what.job.poll() {
                 Poll::Pending => self.saving = Some(asked),
                 Poll::Done(answer) if ours(&asked.at) => {
-                    if let Some(notice) = self.saved(asked.at, asked.what.name, answer) {
+                    if let Some(notice) = self.saved(asked.at, asked.what, answer) {
                         notices.push(notice);
                     }
                 }
@@ -373,7 +395,7 @@ impl Profiles {
     fn saved(
         &mut self,
         at: At,
-        name: String,
+        SaveJob { name, over, .. }: SaveJob,
         answer: Result<SaveAnswer, ProfileError>,
     ) -> Option<Notice> {
         match answer {
@@ -383,7 +405,7 @@ impl Profiles {
                     at.path,
                     Current {
                         name,
-                        applied: None,
+                        by: By::Saved { over },
                     },
                 );
                 None
@@ -408,13 +430,14 @@ impl Profiles {
     }
 
     /// The session's current profile for the media file `path`, whose
-    /// source names `reference`: the last saved; or the last applied, the
+    /// source names `reference`: the last saved, while `reference` is none
+    /// or what the source named at the save; or the last applied, the
     /// default's apply among them, while `reference` is the one that apply
     /// wrote, so not once it is undone or a hand edit has cleared it.
     pub fn current(&self, path: &Path, reference: Option<&ProfileRef>) -> Option<&str> {
         self.current
             .get(path)
-            .filter(|c| c.applied.is_none() || c.applied.as_ref() == reference)
+            .filter(|c| c.by.holds(reference))
             .map(|c| c.name.as_str())
     }
 
@@ -459,12 +482,14 @@ impl Profiles {
     /// `profile` saved under `root`, on a job, unless one runs: the hold's
     /// wait; then, unless `replace`, `camera::profile::list`, answering
     /// [`SaveAnswer::Taken`] and writing nothing when a stitch profile of
-    /// the name is listed; then `camera::profile::save`.
+    /// the name is listed; then `camera::profile::save`. `over` is what the
+    /// media's source names now.
     fn save(
         &mut self,
         at: At,
         root: PathBuf,
         profile: Profile,
+        over: Option<ProfileRef>,
         replace: bool,
         hold: Option<Arc<ProfileHold>>,
     ) {
@@ -485,7 +510,7 @@ impl Profiles {
         });
         self.saving = Some(Asked {
             at,
-            what: SaveJob { name, job },
+            what: SaveJob { name, over, job },
         });
     }
 
@@ -717,7 +742,7 @@ pub(crate) fn opened(s: &mut AppState, read: DefaultRead) {
             path,
             Current {
                 name,
-                applied: Some(applied),
+                by: By::Applied(applied),
             },
         );
     }
@@ -986,7 +1011,7 @@ fn apply(s: &mut AppState, at: At, source: &DualFisheye, name: &str) {
         at.path,
         Current {
             name: name.to_owned(),
-            applied: Some(loaded.reference),
+            by: By::Applied(loaded.reference),
         },
     );
     match applied_notice(name, &applying, AppliedBy::Apply) {
@@ -1090,7 +1115,10 @@ fn save_window(s: &mut AppState, ctx: &egui::Context) {
     match store::check_name(&name).and_then(|()| store::of_source(&name, &source, unix_now())) {
         Ok(profile) => {
             w.refusal = None;
-            s.reframe.profiles.save(at, root, profile, replace, hold);
+            let over = source.profile.clone();
+            s.reframe
+                .profiles
+                .save(at, root, profile, over, replace, hold);
         }
         Err(e) => w.refusal = Some(e.to_string()),
     }
@@ -1263,7 +1291,7 @@ mod tests {
                 clip.clone(),
                 Current {
                     name: "earlier".to_owned(),
-                    applied: None,
+                    by: By::Saved { over: None },
                 },
             );
             p.listing = Some(Asked {
@@ -1274,6 +1302,7 @@ mod tests {
                 at: at(3, 1),
                 what: SaveJob {
                     name: "mine".to_owned(),
+                    over: None,
                     job: Job::done(Ok(SaveAnswer::Saved(saved.clone()))),
                 },
             });
@@ -1398,6 +1427,7 @@ mod tests {
                 at: at.clone(),
                 what: SaveJob {
                     name: "saved".to_owned(),
+                    over: Some(mine.reference.clone()),
                     job: Job::done(Ok(SaveAnswer::Saved(Saved {
                         path: PathBuf::from("/profiles/saved.json"),
                         reference: mine.reference.clone(),
@@ -1412,6 +1442,15 @@ mod tests {
             Some("saved"),
             "a save's answer taken"
         );
+        // While the source names what it named as the save began, and not
+        // once it names another: an agent's apply since, with the project
+        // closed, say.
+        let theirs = ProfileRef {
+            name: "theirs".to_owned(),
+            hash: "0123456789abcdef".to_owned(),
+        };
+        assert_eq!(p.current(&clip, Some(&mine.reference)), Some("saved"));
+        assert_eq!(p.current(&clip, Some(&theirs)), None, "another's apply");
 
         // An apply from the menu, on the fixture's project.
         let mut app = app();
@@ -1597,7 +1636,7 @@ mod tests {
             path,
             Current {
                 name: "mine".to_owned(),
-                applied: None,
+                by: By::Saved { over: None },
             },
         );
         must_fail(
@@ -2313,6 +2352,7 @@ mod tests {
             at,
             what: SaveJob {
                 name: "first".to_owned(),
+                over: None,
                 job: Job::from_receiver(rx),
             },
         });

@@ -2251,8 +2251,8 @@ fn look_seam_refuses_what_it_cannot_measure() {
             &companion,
             codes::BAD_ARGUMENT,
             "mode",
-            "the file is Insta360 low-resolution companion (an LRV proxy), not a stitched \
-             equirect: M3 uses these as proxies; seam measures where an Insta360 camera's two \
+            "the file is Insta360 low-resolution companion (a proxy), not a stitched \
+             equirect: open its master; seam measures where an Insta360 camera's two \
              lenses meet"
                 .to_owned(),
             Some(AS_CODED),

@@ -33,7 +33,10 @@ use spherecut_render::readback::round_f16;
 use spherecut_render::reference::{self, ImageF64, LensPair, RigDebug, RigOptions, lens_footprint};
 use spherecut_render::seam::lens_coverage;
 use spherecut_render::upload::Columns;
-use spherecut_render::{DebugMode, Depth, Image, StillOptions, ViewParams};
+use spherecut_render::{
+    AdapterChoice, DebugMode, Depth, Filter, Gpu, Image, PlaneSource, SourceFrames, StillOptions,
+    StillRenderer, ViewParams,
+};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::Projection;
 use spherecut_sphere::pixel;
@@ -41,19 +44,22 @@ use spherecut_sphere::rig::{Rig, RigLens, Tune};
 use spherecut_synth::lens::{IMAGE_CIRCLE_DEG, KB_LIKE_K, KbBase, TruthModel, compose, kb_like};
 use spherecut_synth::rung::{FRONT_TRACK, LensFrame, far, pair_through};
 use spherecut_synth::{Pattern, render_view_ideal};
+use spherecut_testkit::control::{at_least, must_fail};
+use spherecut_testkit::{bench, tier2};
 
-use super::common::Frame;
 use super::common::attribution::{equidistant_for, equisolid_for};
 use super::common::rig::{rig_of_truth, sphere_rig};
 use super::common::rung1::{
     self, Pair, Scene, Shot, UNIT, both, equirect, grid, ideal_equirect, lines, ready, stitch,
     tuned, whole_view, x5,
 };
+use super::common::{Frame, hardware_gpu, hardware_gpus};
 use super::{
-    CONTROL_BAD_OVER, CPU_FLOOR_DB, CPU_MARGIN_DB, CPU_MAX_CHANNEL, IDEAL_MARGIN_DB, IDEAL_MIN_LOD,
-    IDEAL_N_CHECKER, LOWER, Mode, PairSource, Row, Run, SQUARE, Stitched, TWIN_THRESHOLD, UPDATE,
-    bad, bless, diff_dir_beside, gpu, ideal_check, ideal_dir, ideal_dir_in, lens, max_diff, num,
-    pair_geometry, psnr_of, rgb_unit, run_these, sides, unit, view_about, ypr,
+    CONTROL_BAD_OVER, CPU_FLOOR_DB, CPU_MARGIN_DB, CPU_MAX_CHANNEL, Driver, IDEAL_MARGIN_DB,
+    IDEAL_MIN_LOD, IDEAL_N_CHECKER, IDEAL_OVER_LEVEL0_DB, LOWER, Mode, PairSource, Row, Run,
+    SQUARE, Stitched, TWIN_THRESHOLD, UPDATE, bad, bless, diff_dir_beside, gpu, ideal_check,
+    ideal_dir, ideal_dir_in, lens, max_diff, num, pair_geometry, psnr_in, psnr_of, rgb_unit,
+    run_these, sides, unit, view_about, ypr,
 };
 
 /// Where these rows' images and manifest live.
@@ -802,6 +808,108 @@ fn dfish_hifreq_tinyplanet(run: &mut Run<'_>) {
         view_about(&shot.0, HIFREQ_PLANET),
     );
 }
+
+/// The anisotropic filter, which the window uses by default and every
+/// export on a GPU that has it, against synth's ideal (M3.21's review:
+/// until now it was compared only with itself): `dfish_hifreq_tinyplanet`'s
+/// view on every hardware GPU, over the same pixels, holds the same margin
+/// over the level-0 control, and comes within [`ANISO_UNDER_ISO_DB`] of the
+/// isotropic picture, whose row holds it to the ideal. Past 90° off a
+/// lens's axis its pixels are 1.57 times as wide across as along, so the
+/// filter has something to do there, and the two pictures must differ
+/// (D27's open question): a driver where they are one draws no anisotropy,
+/// and the test measured nothing. On lavapipe they are one, byte for byte
+/// (D27), which is the control.
+#[test]
+#[ignore = "tier2: needs a GPU (RADV or ANV)"]
+fn the_anisotropic_filter_on_radv() {
+    tier2::require_hw_run();
+    let gpus = if AdapterChoice::from_env().is_some() {
+        vec![hardware_gpu()]
+    } else {
+        let (gpus, seen) = hardware_gpus();
+        if gpus.is_empty() {
+            tier2::skip(format!("no GPU: Vulkan lists only {}", seen.join(", ")));
+        }
+        gpus
+    };
+    let h = hifreq(Content::ToTheCircle);
+    let view = tinyplanet_view();
+    let mask = minified_pair(both(&h.frames), &h.rig, &view, HIFREQ_PLANET);
+    let ideal = render_view_ideal(
+        Pattern::HighFrequency,
+        ideal_dir_in(&view, HIFREQ_PLANET, &mask),
+        HIFREQ_PLANET,
+        IDEAL_N_CHECKER,
+    );
+    let ideal = rgb_unit(&ideal);
+    let draw = |renderer: &mut StillRenderer, gpu: &Gpu, filter, debug| {
+        let source = SourceFrames::Pair {
+            lenses: both(&h.frames).map(|frame| spherecut_render::LensFrame {
+                frame,
+                from: PlaneSource::Bytes,
+            }),
+            rig: &h.rig,
+            gains: UNIT,
+        };
+        let opts = StillOptions {
+            filter,
+            debug,
+            ..StillOptions::default()
+        };
+        let views = std::slice::from_ref(&view);
+        renderer
+            .render_blurred(gpu, source, views, HIFREQ_PLANET, &opts)
+            .unwrap()
+    };
+    let mut skipped = Vec::new();
+    for g in &gpus {
+        let name = Driver::of(g).describe();
+        if !g.caps.anisotropy {
+            skipped.push(name);
+            continue;
+        }
+        let mut renderer = StillRenderer::new(g);
+        let [iso, aniso] = [Filter::Isotropic, Filter::Anisotropic]
+            .map(|f| draw(&mut renderer, g, f, DebugMode::Off));
+        let level0 = draw(&mut renderer, g, Filter::Isotropic, DebugMode::Level0);
+        let [i, a, l] = [&iso, &aniso, &level0].map(|p| psnr_in(&mask, &unit(p), &ideal));
+        let apart = max_diff(&unit(&iso), &unit(&aniso));
+        bench::note(format!(
+            "the anisotropic filter on {name}: {a:.2} dB from the ideal, isotropic {i:.2} dB, \
+             level 0 alone {l:.2} dB; the two filters {apart:.4} apart at most"
+        ));
+        assert!(
+            iso != aniso,
+            "{name}: the anisotropic picture is the isotropic one"
+        );
+        assert!(
+            a - l >= IDEAL_OVER_LEVEL0_DB,
+            "{name}: {a:.2} dB, level 0 alone {l:.2} dB"
+        );
+        assert!(
+            a >= i - ANISO_UNDER_ISO_DB,
+            "{name}: {a:.2} dB, isotropic {i:.2} dB"
+        );
+        // Control: level 0 alone is held to neither.
+        must_fail("level 0 alone", at_least(l, i - ANISO_UNDER_ISO_DB));
+    }
+    assert!(
+        skipped.len() < gpus.len(),
+        "no anisotropic filtering on {skipped:?}"
+    );
+
+    let lavapipe = gpu();
+    let mut renderer = StillRenderer::new(lavapipe);
+    let [iso, aniso] = [Filter::Isotropic, Filter::Anisotropic]
+        .map(|f| draw(&mut renderer, lavapipe, f, DebugMode::Off));
+    must_fail("lavapipe's two filters told apart", iso != aniso);
+}
+
+/// How far under the isotropic picture's PSNR against the ideal the
+/// anisotropic one may come, in dB: it averages less across a pixel's
+/// narrow side, so a 1° checker keeps a little more of its moiré.
+const ANISO_UNDER_ISO_DB: f64 = 6.0;
 
 /// How many of `got`'s channels are more than half a level from `want`'s,
 /// and the largest difference.

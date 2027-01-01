@@ -8911,6 +8911,61 @@ next, huginn's stays by prompt, and take 16's rows wait for the take.
   fail on one pass past the pace's 100 ms, which one here then took (102
   ms, under load).
 
+### M3.21, the closing review (2027-01-01)
+
+Four fresh reviews of M3 as it stood at ae6b5b2e, each of the code and
+the slices' notes: camera and maths; render and the instrument; playback
+and export; the window, agents and the CLI. One major and thirteen minor
+findings, all fixed on `m3/close` but one, which became a Known issue.
+Plan amendment 24 lists what it settled.
+
+- **The major one.** Swap lenses kept the stored exposure match by block
+  while exchanging the blocks, so it doubled the brightness step at the
+  seam. The gains swap with them now (`Gains::swapped`), as they do under
+  a table geometry or a geometry profile of the other binding.
+- **Damaged frames.** The exposure analysis measured frames that the
+  export refuses as damaged; it holds their samples now.
+- **The window.** A capped equirect's pipeline is built at the start, not
+  in the pass that first draws it; "Use for this camera" can no longer
+  mark a profile other than the one the line names.
+- **What agents are told.** `probe`'s summary no longer gives the
+  camera's serial number, which PLAN's A1 promises to leave out unless it
+  is asked for (`detail: "full"` has it); `add_clip` and `remove_clip`
+  are refused "in this version" and not "until M3"; GoPro's and other
+  makers' files are no longer said to be stitched by M3; `check`'s H.264
+  tip names level 6 past 4096 wide; agents.md says a render reads the
+  project as last saved, lists M3's window actions, and has M3's rows in
+  its schema table.
+- **Doctor** says of wrong pictures what each surface does with them
+  (F125; D18).
+- **Tests the review asked for.** The anisotropic filter against synth's
+  ideal on hardware (Tier 2h, pending odin); a cap under unlike gains and
+  a pair's dim against the CPU reference (Tier 1); the seam checks hold
+  the share of informed bins; `cargo xtask compat --test` runs every
+  suite, whichever fails.
+- **The format notes.** insta360.md says in one place what Spherecut does
+  today, where the sections propose; gopro.md says that none of it is
+  built.
+- **Track A's standing checks.** The protocol revisions, checked at
+  modelcontextprotocol.io on 2027-01-01: the current one is 2026-07-28,
+  and the server serves 2025-11-25, 2025-06-18, 2025-03-26 and
+  2024-11-05 through `initialize` and answers a request in the newer form
+  with -32022 and that list, as that revision's negotiation asks. It
+  stays so until a client needs more (PLAN). The window's actions that
+  aren't edits are in agents.md's table again, M3.14's among them.
+- **Judged again and kept:** the thresholds amendment 5 relaxed (D60),
+  the golden and cross-driver bounds (D32, D86), the 360 codec by surface
+  for 0.1 (D51), the rig's pipelines at the window's start (D70), and
+  Free's uncapped correction (D50). **Decided:** the window gets a Caps
+  control after M3 (D76).
+- **PLAN's boxes.** Three are ticked: the fine-tune panel with its
+  profiles (M3.10, M3.13, M3.16: the Stitch pane, D70 and D73), the
+  synthetic round trip (D60's ladder, its slow rungs in the set that
+  runs before a merge, D84) and the caps (M3.20, odin's rows passed on 2027-01-01). The other five hold
+  what waits for a sample, each with a line that says which: the X5's
+  geometry for takes 14 and 15 (M3.12), GoPro's pair (M3.18) and DJI's
+  files (M3.19).
+
 ## Agent integration (track A): how it got here
 
 Moved byte for byte from the Status table's track A row (F072).
@@ -10604,10 +10659,15 @@ each slice's merge sweeps the list.
   cell, which runs in the heavy set with `parity` (D84). No check was
   cut; the everyday total holds Tier 1 now. (as of 2026-12-21)
 - The window has no Caps control: a cap is set by an agent's
-  `set_caps` with the project closed, or in the project file. Whether it
-  gets one is a question for M3.21's review. On clip 8 the camera's
-  helmet reaches past the largest cap, 35°, so a cap hides only its
-  middle. (as of 2026-12-21)
+  `set_caps` with the project closed, or in the project file. It gets
+  one after M3, in the Inspector (D76's note of 2027-01-01). On clip 8
+  the camera's helmet reaches past the largest cap, 35°, so a cap hides
+  only its middle. (as of 2027-01-01)
+- A stitch profile doesn't say which geometry its tune was made over. One
+  saved over the X5's provisional row (M3.6's) would be laid on the row
+  M3.12 settles with no word, off by what that row took up. M3.12 lists
+  the profiles saved before it (D73's note; plan amendment 24). (as of
+  2027-01-01)
 - The undo history beside a project writes an `add_media` step's media
   path absolute, as history schema 1 always has, while the project
   file writes it relative: after the folder is moved, redo of that
@@ -10821,17 +10881,6 @@ each slice's merge sweeps the list.
   check runs there. `spherecut doctor` has no adapter, so it tests
   `/dev/dri/renderD128` unless `--render-node` names another; on a
   machine with two GPUs the two can differ. (as of 2026-10-30)
-- doctor's issue for a format that Vulkan Video decodes wrongly and
-  VA-API can't decode says "the viewer and exports would show its wrong
-  pictures" (`crates/media/src/doctor.rs:1714`). Since D34 the player's
-  `auto` takes only a decoder whose check of the format works, so the
-  viewer shows them only under the Vulkan decoder setting (and
-  `spherecut frame` only with `--decoder vulkan`); an export decodes on
-  Vulkan Video only for a camera's pair, under `auto` where doctor's
-  check of the format works or under `export::Decoder::Vulkan` (D69),
-  and a single stream's `auto` stays on VA-API (D39) while
-  `SINGLE_STREAM_FOLLOWS_K1` is false. The wording is left for M3.21's
-  review or the next change to doctor (F125). (as of 2026-12-01)
 - `spherecut frame` here: every run renders on lavapipe or the CPU
   reference and decodes in software (`auto` with no render node), so
   `hw_unsupported` and `hw_failed` as errors, `auto`'s fallback after a
@@ -10940,8 +10989,9 @@ each slice's merge sweeps the list.
   ideal), and another Mesa may need them recalibrated. lavapipe
   truncates an f32 stored into an f16 target, so the shaders round every
   f16 store to the nearest half themselves (D31). The anisotropic filter
-  is built and validated but not compared with anything; the
-  implicit-derivative debug mode is the goldens' seam and pole control.
+  is compared with synth's ideal on hardware alone
+  (`the_anisotropic_filter_on_radv`, M3.21's review, pending odin), since
+  lavapipe draws it as the isotropic one; the implicit-derivative debug mode is the goldens' seam and pole control.
   The render Tier 2 tests have run on one GPU, odin's RX 7600: at
   918d031 (PR #6) its CPU checks are the emulation's numbers, 8.57 dB or
   more above the floors, and huginn's 8060S hasn't run them (D32).
@@ -11366,9 +11416,8 @@ each slice's merge sweeps the list.
   (`still::INSTA360_PAIR` for a pair whose calibration reads,
   `INSTA360_NO_CALIBRATION` for one without), and M3.6 added the words
   for a camera the table refuses (`still::pair_refused`'s reason). A
-  GoPro EAC file still says "stitching arrives in M3" (M3.18); a DJI pair
-  says since 2027-01-01 that Spherecut can't stitch it yet and to stitch
-  it in DJI's app first. The window's own notices no longer say it (M3.10): a
+  GoPro EAC file and a DJI pair say since 2027-01-01 that Spherecut can't
+  stitch them yet, DJI's also to stitch it in DJI's app first. The window's own notices no longer say it (M3.10): a
   camera's pair is stitched in the viewer, or shown as its lenses with a
   notice that says why. (as of 2026-11-30)
 - `validate`'s coverage rule (D68) leaves LOD's margin out, and the
@@ -11568,8 +11617,10 @@ each slice's merge sweeps the list.
   under debug off, the weights and the seam difference) once, in
   `run::install` before the first frame: about 205 ms on lavapipe, where
   it took about 24 ms. It is never on a pass, but it is at every
-  window's start, the kittests' included; building them lazily, or at a
-  pair's first lock, is open. (as of 2026-11-30)
+  window's start, the kittests' included. M3.21's review kept it so:
+  built lazily they would be on a pass (D70). The capped equirect's two
+  are built there too since. The time on a GPU is unmeasured. (as of
+  2027-01-01)
 - A file of one video stream whose metadata names another projection
   (M3.19, D75) opens flat until Edit ▸ Treat as equirect, or the
   notice's button, makes a project of it. That making isn't an undo step:
@@ -11629,8 +11680,8 @@ each slice's merge sweeps the list.
   `--preset` keeps it by D51's rule. Clip 8's 360 files from the CLI and
   agents are H.264, the window's HEVC, 43.17 dB apart. It stays so by
   the orchestrator's settlement of 2026-12-01 (agents keep the project's
-  codec by D51's rule, the window follows the kind), and M3.21's review
-  looks at it again (plan amendment 13). (as of 2026-12-01) On
+  codec by D51's rule, the window follows the kind), which M3.21's review
+  kept for 0.1 (D51's note of 2027-01-01). (as of 2027-01-01) On
   2026-12-12 the window's HEVC was kept for 0.1: H.264 at 7680 wide
   needs level 6.1, which the export warns about, and Pat's steps set
   H.264 by hand (`docs/first-edit.md`); Pat's upload decides it.
@@ -11676,14 +11727,6 @@ each slice's merge sweeps the list.
   reads memory, and gets no resident-memory reading now: a leak that
   holds memory without a thread, device or file passes. (as of
   2027-01-01)
-- Free's correction rotation reaches a half turn where a key leaves near
-  its spin cap far off the chord (R2's seed: 6.36 of 6.83 rad/s, 72°
-  off), which M2.2's short-way log flipped: a 0.01° drag turned the view
-  by 179.997°. Since M3.11's R2 (2f78d73) R's log is taken on SU(2), the
-  drag moves 0.0120°, and `view_props` passes at 100,000 cases. Whether
-  Free should cap the ends' turn off the chord, so that the correction
-  stays small, is open, for M3.21's review (D50; plan amendment 13).
-  (as of 2026-12-01)
 - CI's check job (`.github/workflows/check.yml`) runs `cargo xtask
   check`, which now leaves the heavy set out, and the workflow's header
   still says that is what the building agent runs before a push; the
@@ -11777,11 +11820,9 @@ each slice's merge sweeps the list.
   egui's bundled fonts have no ▾ and a window test panics on a missing
   glyph (Pat's question); two tune-only `apply_profile` ops of one media
   in one call both apply, in order, the second winning, and nothing
-  refuses or tests that by name; whether the window's lock refuses an
-  agent's edit of a project it has open, and what the Profile line shows
-  after an agent's `apply_profile`, is unprobed, as are two app
-  instances on one store (a mark racing a default's read, two windows
-  saving one name; each write is atomic), all handed to M3.21's review;
+  refuses or tests that by name; two windows that save one new name
+  within the same few milliseconds both find it free, and the later save
+  wins unasked (M3.21's review; `TempFile::persist_new` would close it);
   P12's listing started by itself for a loaded project that names a
   profile, and what the default's notice says once its Undo goes (P6),
   are Pat's questions; a geometry profile through the window is held by
@@ -11858,9 +11899,12 @@ each slice's merge sweeps the list.
   the agreement test on a real GPU (it can't run on RADV as written),
   odin's decode of clip 9 (about 33 s on Vulkan Video, a computed
   figure) and the re-arm on a hardware decoder are unmeasured; the
-  window and an agent on one project, beyond step (3.8)'s agreement, is
-  handed to M3.21's review; `tools/list` is 12,287 of 12,288 bytes, one
-  byte left for M4's merge; clip 9's sample 47 is a segment of one
+  window and an agent on one project were read through by M3.21's review:
+  every path that writes is refused while the window holds it, and a
+  match whose project the window opens meanwhile fails with
+  `project_locked`, its measurement lost; `tools/list` is 12,283 of its
+  12,288 bytes (12,276 until that review's words for `project`'s times);
+  clip 9's sample 47 is a segment of one
   sample (restarts at 47 and 48), its ratio (0.187, 0.213, 0.246)
   against about −0.035 on either side, real or a shutter step caught
   mid-interval; the first runs' clip 9 analyses took 330.929 and 447.121

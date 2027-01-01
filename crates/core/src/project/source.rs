@@ -87,6 +87,25 @@ impl DualFisheye {
             sides,
         )
     }
+
+    /// This source with `geometry` in place of its own and everything
+    /// else kept. The gains stay with the lenses' pictures: they are
+    /// stored by calibration block, and a geometry whose binding is the
+    /// other one gives each block the other track, so they change places
+    /// with it ([`Gains::swapped`]; M3.21's review). An Auto track's
+    /// basis is the tune's, which doesn't change.
+    pub fn with_geometry(&self, geometry: Geometry) -> DualFisheye {
+        let gains = if geometry.binding == self.geometry.binding {
+            self.gains.clone()
+        } else {
+            self.gains.swapped()
+        };
+        DualFisheye {
+            geometry,
+            gains,
+            ..self.clone()
+        }
+    }
 }
 
 /// The camera a source came from, as its file names it. `model`,
@@ -249,6 +268,29 @@ pub enum Gains {
 }
 
 impl Gains {
+    /// These gains with the two blocks' exchanged: Fixed's pair the other
+    /// way round, and every ratio of Auto's track ln(L0 / L1). Twice over
+    /// gives them back exactly.
+    pub fn swapped(&self) -> Gains {
+        match self {
+            Gains::Off {} => Gains::Off {},
+            Gains::Fixed { rgb: [a, b] } => Gains::Fixed { rgb: [*b, *a] },
+            Gains::Auto {
+                rate_hz,
+                log_ratio,
+                basis,
+                input,
+                estimator,
+            } => Gains::Auto {
+                rate_hz: *rate_hz,
+                log_ratio: log_ratio.iter().map(|l| l.map(|v| -v)).collect(),
+                basis: basis.clone(),
+                input: input.clone(),
+                estimator: *estimator,
+            },
+        }
+    }
+
     /// Each block's red, green and blue gains at clip time `t`, by block:
     /// Off gives ones, Fixed its `rgb`, and Auto its track at `t`, linear
     /// between samples, the ratio L split as exp(+L/2) for block 0 and
@@ -596,6 +638,72 @@ mod tests {
 
     fn timed(name: &'static str) -> Timed {
         Timed(name, Instant::now())
+    }
+
+    /// A geometry of the other binding takes the gains with the pictures:
+    /// the gains each track's picture is drawn with, at each time, are
+    /// what they were, Off's, Fixed's and Auto's, and back again is the
+    /// source as it was; one of the same binding leaves them alone.
+    /// Control: the gains left by block, as they were until M3.21, give
+    /// Fixed's and Auto's pictures each other's.
+    #[test]
+    fn a_geometry_of_the_other_binding_keeps_each_pictures_gains() {
+        let _time = timed("a_geometry_of_the_other_binding_keeps_each_pictures_gains");
+        let by_track = |d: &DualFisheye| {
+            [0, 1, 7].map(|n| {
+                let g = d
+                    .gains
+                    .at(Time::seconds(crate::time::Rational::new(n, 4).unwrap()));
+                match d.geometry.binding {
+                    Binding::Direct => g,
+                    Binding::Reversed => [g[1], g[0]],
+                }
+            })
+        };
+        let mut d = x5_like();
+        let fixed = Gains::Fixed {
+            rgb: [[1.0, 1.1, 1.2], [0.9, 0.8, 0.7]],
+        };
+        let auto = Gains::Auto {
+            rate_hz: 4.0,
+            log_ratio: vec![[0.1, 0.2, -0.3], [0.0, -0.1, 0.25]],
+            basis: gains_basis(&d.tune),
+            input: AnalysisInput {
+                file: Analysed::Master,
+                fingerprint: Fingerprint {
+                    bytes: 1,
+                    head: "0123456789abcdef".into(),
+                },
+                frames: Sampling::Every { n: 6 },
+            },
+            estimator: 1,
+        };
+        for gains in [Gains::Off {}, fixed, auto] {
+            d.gains = gains;
+            for to in Binding::all() {
+                let g = Geometry {
+                    binding: to,
+                    evidence: "the other way".into(),
+                    ..d.geometry.clone()
+                };
+                let new = d.with_geometry(g.clone());
+                assert_eq!(by_track(&new), by_track(&d), "{to:?}");
+                assert_eq!(new.geometry, g);
+                assert_eq!(new.with_geometry(d.geometry.clone()), d);
+                let by_block = DualFisheye {
+                    gains: d.gains.clone(),
+                    ..new
+                };
+                if to == d.geometry.binding {
+                    assert_eq!(by_block.gains, d.gains);
+                } else if d.gains != (Gains::Off {}) {
+                    must_fail(
+                        "gains left by block under the other binding",
+                        by_track(&by_block) == by_track(&d),
+                    );
+                }
+            }
+        }
     }
 
     /// The strings' hash is FNV-1a 64 over V1, V2, V3 and V6, each ended

@@ -216,8 +216,13 @@ fn samples_probe_names_the_camera() {
                 "vendor": "Insta360",
                 "model": "Insta360 X5",
                 "firmware": firmware.as_deref().unwrap(),
-                "serial": serial.as_deref().unwrap(),
             }),
+            "{name}"
+        );
+        // The CLI's report names the camera's serial; an agent's summary
+        // leaves it out (PLAN's A1).
+        assert!(
+            !s.to_string().contains(serial.as_deref().unwrap()),
             "{name}"
         );
         // The CLI's companion, named as the agent names files: by the

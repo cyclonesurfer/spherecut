@@ -20,7 +20,8 @@ use spherecut_app::source::{
 };
 use spherecut_core::Time;
 use spherecut_core::project::{
-    DualFisheye, Edit, Gains, INITIAL_VIEW, Media, MediaId, Project, Source, file,
+    Analysed, AnalysisInput, DualFisheye, Edit, Gains, INITIAL_VIEW, Media, MediaId, Project,
+    Sampling, Source, file, gains_basis,
 };
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest, VideoStreamInfo};
 use spherecut_media::probe::{ProbeReport, probe};
@@ -265,14 +266,19 @@ fn changed_only(
 }
 
 /// Whether `after` is `before` with its lenses swapped: [`changed_only`]
-/// of the binding, flipped.
+/// of the binding, flipped, and of the gains' blocks with it.
 fn swapped(before: &DualFisheye, after: &DualFisheye) -> Result<(), String> {
     if after.geometry.binding == before.geometry.binding {
         return Err(format!("the binding is still {:?}", after.geometry.binding));
     }
+    // The gains by the lenses' pictures: each block's are the other's.
+    let gains_back = DualFisheye {
+        gains: after.gains.swapped(),
+        ..after.clone()
+    };
     changed_only(
         before,
-        after,
+        &gains_back,
         |g| g.binding = before.geometry.binding,
         SWAP_LENSES,
     )
@@ -621,6 +627,47 @@ fn each_source_builder_is_one_edit_that_undoes_to_the_very_source() {
     swapped(&before, &fisheye(&doc)).unwrap();
     round_trips(&doc, "builder-swap-lenses").unwrap();
     let swap_doc = doc;
+
+    // Swap lenses over a matched exposure, and the table's geometry over
+    // one of the other binding: each keeps each picture's gains, which are
+    // stored by block. Control: the gains kept by block.
+    let matched = DualFisheye {
+        gains: Gains::Auto {
+            rate_hz: 4.0,
+            log_ratio: vec![[0.1, 0.1, 0.1]; 3],
+            basis: gains_basis(&before.tune),
+            input: AnalysisInput {
+                file: Analysed::Master,
+                fingerprint: made.media.fingerprint.clone(),
+                frames: Sampling::Every { n: 6 },
+            },
+            estimator: 1,
+        },
+        ..before.clone()
+    };
+    let swap = source::swap_lenses(id, &matched);
+    let after = set_fisheye(&swap);
+    swapped(&matched, after).unwrap();
+    let by_block = DualFisheye {
+        gains: matched.gains.clone(),
+        ..after.clone()
+    };
+    must_fail(
+        "a swap that leaves the gains by block",
+        swapped(&matched, &by_block),
+    );
+    // The table's is offered over a provisional geometry, not the user's.
+    let provisional = DualFisheye {
+        geometry: Geometry {
+            binding: after.geometry.binding,
+            evidence: "a guess of the test's own".into(),
+            ..matched.geometry.clone()
+        },
+        ..after.clone()
+    };
+    let (_, back) = source::table_geometry_edit(id, &provisional).expect("the table's binding");
+    assert_eq!(set_fisheye(&back).geometry, matched.geometry);
+    assert_eq!(set_fisheye(&back).gains, matched.gains);
 
     // A geometry the user changed in one convention.
     let (mut doc, id) = doc_of(camera());

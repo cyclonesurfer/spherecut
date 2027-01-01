@@ -285,7 +285,7 @@ when a call gives `output` and `project` when it gives `create`, as are
   says so), `camera` (its name, or null), `audio`, `problems`, and for
   a folder `files` (a camera's lens files, proxy and chapters together)
   and `recorded`. A camera's file adds what it names (`camera_detail`:
-  `vendor`, `model`, `firmware`, `serial`) and, for an Insta360 file,
+  `vendor`, `model`, `firmware`; its serial only in a `full` report) and, for an Insta360 file,
   what its trailer holds, as `docs/cli-json.md`'s probe report has
   them: `lenses` (a master's two lens streams, and their `binding`,
   its `evidence` and `screen_side`), `calibration` (its generations,
@@ -589,7 +589,9 @@ beside it that Spherecut makes and nothing else should touch:
   saying who). It is never removed or replaced, only written over with
   its holder's name. Reading takes no lock:
   `project`, `look`, `check`, `compare` and `render` read a project the
-  window has open, and `render` reads it once, when it is called.
+  window has open as it was last saved, without the edits the window
+  hasn't saved yet (`project`'s `locked`, with `by` `gui`, says the
+  window has it), and `render` reads it once, when it is called.
 - `.trip.spherecut.history`, the undo steps, written with every save,
   the window's and the agents' alike, so the user's Ctrl+Z goes back
   through an agent's steps. A history that doesn't match its project
@@ -789,7 +791,12 @@ instead:
 | The Stitch pane's Exposure line: Off, Fixed, Match now, Auto (M3.15) | `edit` with `set_stitch` and `gains` (Off, a whole Fixed, or a whole Auto track) |
 | The Exposure line's Analyse, the rerun after a quiet second, and a new camera project's analysis | `edit` with `set_stitch`'s `gains` `{"mode": "auto"}` alone in a server, which starts a `job`; `job` waits for it or cancels it (Cancel); `spherecut call` refuses the form; `project` with `create` keeps the gains `off` |
 | None for the nadir and zenith caps: the window has no Caps control (M3.20, D76); it draws the caps and its CapPatch notice names a pole whose PNG can't be drawn | `edit` with `set_caps`, with the project closed in the window |
-| The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, View ▸ Raw lenses, the Stitch pane's seam view, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
+| View ▸ Proxies (LRV), Settings' "Play the LRV when present" and a notice's "Play the LRV" (M3.14) | None: they choose the file the viewer plays and change no project; agents' tools read the master |
+| "Open the master", on an LRV opened alone (M3.14, D80) | `probe` the LRV: its `companion` is the master, when it is beneath the roots, and `verified` or not; then `look` at the master, or `project` with `create` of it |
+| View ▸ Raw lenses (M3.10) | `look` at the media's file with `mode: "raw"` |
+| The Stitch pane's seam view: Weights, Seam difference (M3.10) | `look` with `mode: "seam"`, whose A-B tiles are the difference; no tool shows the weights |
+| Undo on the notice of a camera's default stitch profile (M3.16) | None: the step is the user's (`not_top`); `edit` with `set_stitch` changes the tune |
+| The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
 
 Each milestone's review checks this list against the window until M5's
 shortcut map lets a test do it (PLAN).
@@ -1039,6 +1046,14 @@ name and meaning (D27). A change that breaks that is a new version.
 |---|---|---|
 | 1 | 2026-10-30 | A1: `probe`, `look`, `analyze`, `check`, `doctor` |
 | 1 | 2026-10-31 | A2, fields and tools added: `project`, `edit`, `undo`, `render`, `job`, `compare`; `project` in `look` and `check` |
+| 1 | 2026-11-01 | M3.2, fields added to a camera file's summary in `probe`: `camera_detail`, `video_streams`, `lenses`, `calibration`, `geometry`, `companion`, `exposure_entries`, `records` |
+| 1 | 2026-11-13 | M3.9, ops and codes added: `set_source`, `set_stitch`, `set_caps`; `source` in `project`'s media; the errors `calibration_mismatch` and `not_yet`; the warning `no_calibration` |
+| 1 | 2026-11-14 | M3.7: `look` stitches an Insta360 camera's pair; the warning `not_stitchable` |
+| 1 | 2026-12-01 | M3.11: `render`, `compare`, `check` and `look` with `project` take a camera's pair; the error `lenses_apart` |
 | 1 | 2026-12-01 | M4.7, fields and ops added: `set_stabilize` (schema 4, D110), `stabilize` in `project`'s media, the warning `no_imu` |
 | 1 | 2026-12-01 | M4.8: a project's renders (`look`, `compare`, `check`, `render`) turned by its media's `stabilize` block (D109); the warning `not_stabilized` |
 | 1 | 2026-12-01 | M4.9, fields and values added: `analyze` `kind: "telemetry"` and the error `no_imu` (D112); `imu` in `probe`'s camera summary; a 360 render's ambiX turned with the picture, so its copy is encoded again (`audio_encoded`) and `ambix_not_turned` is no longer given (D111) |
+| 1 | 2026-12-02 | M3.13 and M3.16: `look` `mode: "seam"`; `edit`'s `apply_profile`, the error `bad_profile`, the warning `other_calibration` |
+| 1 | 2026-12-03 | M3.15: `set_stitch` with `gains` `{"mode": "auto"}` alone starts an exposure match, a `job` of `kind` `"exposure_match"`; the error `stale_basis` |
+| 1 | 2026-12-21 | M3.20: a media's caps drawn in every project render; `set_caps` reads the PNG beneath the roots; the error `bad_patch` |
+| 1 | 2027-01-01 | M3.21, the one field taken away: `serial` in `probe`'s `camera_detail`, since a summary leaves a camera's serial out (a `full` report names it, as it did) |

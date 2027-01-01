@@ -1723,7 +1723,8 @@ without waiting.
   against each, in a target directory of its own that is deleted when
   the FFmpeg behind its prefix changes (and only while it holds compat's
   stamp), checks before and after that every library the build bound
-  came from the prefix, and with `--test` runs Tier 1 against one;
+  came from the prefix, and with `--test` runs Tier 1 against one, every
+  suite of it whichever fails;
   `check` runs the clippy and the link for the prefixes
   `SPHERECUT_FFMPEG_COMPAT` lists, and says when it lists none (D2). CI
   (`.github/workflows/check.yml`, D78) runs the same

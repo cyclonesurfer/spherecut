@@ -648,6 +648,14 @@ pub fn named(s: &Signature) -> Option<usize> {
 /// no NCC collapse.
 pub fn hold_seam(name: &str, seam: &Seam) {
     assert_eq!(seam.own.valid_bins, seam.measured.len(), "{name}");
+    // The misregistration counts the informed bins alone (M3.13), so a
+    // seam mustn't pass on a few of them.
+    assert!(
+        2 * seam.own.informed_bins >= seam.measured.len(),
+        "{name}: {} of {} bins informed",
+        seam.own.informed_bins,
+        seam.measured.len()
+    );
     assert!(
         seam.misregistration_px <= MISREGISTRATION_PX,
         "{name}: {} px",

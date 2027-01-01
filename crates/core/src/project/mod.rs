@@ -340,7 +340,8 @@ pub struct ExportSettings {
 
 impl ExportSettings {
     /// The defaults for an output: H.264 for flat, which everything
-    /// plays; HEVC for 360, which hardware encodes above 4096 wide.
+    /// plays; HEVC for 360, which plays more widely above 4096 wide,
+    /// where H.264 needs level 6.
     pub fn default_for(output: &Output) -> ExportSettings {
         ExportSettings {
             codec: match output {

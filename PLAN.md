@@ -245,27 +245,34 @@ multi-agent workflow. A session that starts M3 turns ultracode on in its
 settings, or has "ultracode" in its prompt, before the first workflow.
 
 - [ ] Format notes in `docs/formats/<camera>.md` verified against Pat's
-      samples, per model and firmware.
+      samples, per model and firmware. (2027-01-01: the X5's are, on
+      firmware v1.1.22; GoPro's and DJI's wait for files of theirs.)
 - [ ] Container and metadata parsing (vendor trailer / GPMF / DJI metadata)
       via telemetry-parser where it fits; frame-locked decode of lens pairs.
       (Clarified 2026-11-01, not amended: in M3 it does not fit. M3 reads
       the X5's trailer and DJI's calibration block with its own parsers
       and does not use telemetry-parser, not even as a test oracle: git
       sources are forbidden, crates.io's 0.2.x predates the X5, and its
-      geometry is Studio-derived. Whether M4 uses it to parse the IMU
-      stays open. Section 20 of `docs/design/m3-plan.md` and the plan's
+      geometry is Studio-derived. M4 reads the IMU with its own reader
+      too (D107). Section 20 of `docs/design/m3-plan.md` and the plan's
       D62 (its section 23), which DECISIONS.md recorded at M3.2;
-      DECISIONS, Open.)
+      DECISIONS, Open. 2027-01-01: the X5's half is in; GPMF and DJI's
+      wait for samples, M3.18 and M3.19.)
 - [ ] Source models in the shader: dual fisheye with calibration, GoPro
       EAC pair; feathered seam blending; per-lens exposure/white-balance
-      match; stitch-distance control.
-- [ ] Manual fine-tune panel with saved per-camera profiles.
-- [ ] Synthetic round trip: render a known equirect scene through the
+      match; stitch-distance control. (2027-01-01: all but the EAC pair,
+      M3.18. The X5's own geometry is provisional, and waits for takes 14
+      and 15, M3.12.)
+- [x] Manual fine-tune panel with saved per-camera profiles.
+- [x] Synthetic round trip: render a known equirect scene through the
       camera model, stitch back, compare (Tier 1).
-- [ ] .lrv/.LRV companions used as instant proxies.
+- [ ] .lrv/.LRV companions used as instant proxies. (2027-01-01:
+      Insta360's are; GoPro's `.LRV` comes with M3.18.)
 - [ ] DJI: raw if feasible, otherwise stitched export plus a written
-      finding.
-- [ ] Nadir/zenith cleanup and optional nadir patch/logo.
+      finding. (2027-01-01: the finding is `docs/formats/dji.md`, and the
+      export is taken as one, tested on a file made here; a real one, or
+      an `.OSV`, settles it.)
+- [x] Nadir/zenith cleanup and optional nadir patch/logo.
 
 ## M4 Stabilization and horizon
 

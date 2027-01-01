@@ -412,7 +412,9 @@ fn camera(r: &ProbeReport) -> Value {
 
 /// The camera as the file names it, beside `camera`'s one string (M3
 /// plan 5.4); None, and the summary leaves it out, when `camera` is null:
-/// a file whose layout was guessed but that names no vendor or model.
+/// a file whose layout was guessed but that names no vendor or model. No
+/// serial: PLAN's A1 leaves it out unless the call asks, and a `full`
+/// report does (M3.21's review).
 fn camera_detail(r: &ProbeReport) -> Option<Value> {
     let c = r.camera.as_ref()?;
     if c.vendor.is_none() && c.model.is_none() {
@@ -423,7 +425,6 @@ fn camera_detail(r: &ProbeReport) -> Option<Value> {
         "vendor": s(&c.vendor),
         "model": s(&c.model),
         "firmware": s(&c.firmware),
-        "serial": s(&c.serial),
     }))
 }
 

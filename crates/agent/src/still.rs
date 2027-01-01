@@ -413,11 +413,11 @@ pub(crate) fn not_equirect_is(report: &ProbeReport, stream: &StreamInfo) -> Opti
                 .into(),
         ),
         Some(Layout::GoProEac) => {
-            Some("a GoPro equi-angular cubemap pair (EAC): stitching arrives in M3".into())
+            Some("a GoPro equi-angular cubemap pair (EAC), which Spherecut can't stitch yet".into())
         }
         Some(Layout::LowResCompanion) => Some(format!(
-            "{vendor} low-resolution companion (an LRV proxy), not a stitched equirect: M3 \
-             uses these as proxies"
+            "{vendor} low-resolution companion (a proxy), not a stitched equirect: open its \
+             master"
         )),
         Some(Layout::EquirectLikely) => Some(format!(
             "{size}, 2:1, but has no spherical metadata, so it may not be an equirect"

@@ -1933,6 +1933,7 @@ fn probe_pins_the_camera_shapes() {
         &files[1]["report"],
         &files[2]["report"],
     );
+    let cli_report = m;
     // Every field a report had is still there, and the camera's five are
     // added: null for a file that isn't a camera's.
     let old = [
@@ -2162,8 +2163,13 @@ fn probe_pins_the_camera_shapes() {
     assert_eq!(m["camera"], "Insta360 X5");
     assert_eq!(
         m["camera_detail"],
-        serde_json::json!({"vendor": "Insta360", "model": "Insta360 X5", "firmware": "v1.1.22_build1", "serial": "SYNTH00001"})
+        serde_json::json!({"vendor": "Insta360", "model": "Insta360 X5", "firmware": "v1.1.22_build1"})
     );
+    // No serial, which PLAN's A1 leaves out unless it is asked for.
+    // Control: the CLI's own report of the file names it.
+    let no_serial = |v: &Value| !v.to_string().contains("SYNTH00001");
+    assert!(no_serial(m), "{m}");
+    must_fail("the CLI's report names no serial", no_serial(cli_report));
     assert_eq!(m["lenses"], lenses);
     assert_eq!(m["calibration"], want);
     assert_eq!(m["geometry"], geometry);

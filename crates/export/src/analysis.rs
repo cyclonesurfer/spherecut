@@ -40,8 +40,8 @@ use spherecut_core::project::{
 use spherecut_core::time::{FrameRate, Rational, Rounding, Time};
 use spherecut_core::video::VideoPlanes;
 use spherecut_media::backend::{
-    DecodeMode, FfmpegBackend, MediaBackend, NextFrame, RearmSkip, SeekMode, SeekOutcome,
-    VideoDecode, VideoFrame, VideoRequest,
+    DecodeMode, DecoderEvent, FfmpegBackend, MediaBackend, NextFrame, RearmSkip, SeekMode,
+    SeekOutcome, VideoDecode, VideoFrame, VideoRequest,
 };
 use spherecut_media::camera::{companion_path, exposure_record, verify_companion};
 use spherecut_media::doctor::{self, Check};
@@ -142,6 +142,8 @@ pub struct AnalysisFault {
     /// Rule A's first read made by a seek to the start, which decodes
     /// the open's frame a second time and counts it twice.
     pub reread_first: bool,
+    /// Damaged frames measured as any other.
+    pub damage_kept: bool,
 }
 
 /// One analysis. Lens k is by its place in `DualFisheye.tracks`.
@@ -214,7 +216,7 @@ pub struct Outcome {
     /// Why record 4 gave no restarts, in the words of
     /// `spherecut_media::camera::ExposureRecordError`.
     pub one_segment: Option<String>,
-    /// The samples whose target frame never came, held.
+    /// The samples whose target frame never came or is damaged, held.
     pub lost: Vec<usize>,
     /// Why a [`Request::prefer_lrv`] run read the master.
     pub lrv_passed_over: Option<String>,
@@ -762,7 +764,21 @@ struct Lens {
     ahead: Option<Arc<VideoFrame>>,
     /// Its stream ended.
     ended: bool,
+    /// The last frame known good before damage whose end hasn't been
+    /// seen: no frame is measured until a keyframe more than
+    /// [`READ_AHEAD`] frames after it, since one before that may be
+    /// predicted from a damaged picture. The export refuses such frames,
+    /// so their samples are held (M3.21's review).
+    good: Option<u64>,
+    /// What it last handed out is such a frame, or one whose errors the
+    /// decoder concealed.
+    damaged: bool,
 }
+
+/// How far past the last good frame the damage a decoder says may lie, in
+/// frames: FFmpeg decodes up to 16 at once, and may meet it that much
+/// before the frame it hands out.
+const READ_AHEAD: u64 = 16;
 
 /// How the walk reaches each target.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -884,16 +900,44 @@ impl Walker<'_, '_> {
             started: false,
             ahead: None,
             ended: false,
+            good: None,
+            damaged: false,
         };
         self.counted(&mut lens);
         at(self.request, Point::Opened(k));
         Ok(lens)
     }
 
-    /// `frame`, which lens `k` handed out: its index, [`Point::Decoded`]
-    /// and the decode path seen.
-    fn received(&mut self, k: usize, frame: &VideoFrame) -> Result<u64, AnalysisError> {
+    /// `frame`, which `lens`, lens `k`, handed out: its index,
+    /// [`Point::Decoded`], the decode path seen and whether it is damaged
+    /// ([`Lens::damaged`]).
+    fn received(
+        &mut self,
+        lens: &mut Lens,
+        k: usize,
+        frame: &VideoFrame,
+    ) -> Result<u64, AnalysisError> {
         let i = self.index(k, frame)?;
+        let tick = lens.dec.info().time_base;
+        for e in lens.dec.take_events() {
+            if let DecoderEvent::Damaged { last_good_pts, .. } = e {
+                // Counted back from this frame: its index less the time
+                // between the two. With none good, from the start.
+                let good = last_good_pts.map_or(0, |pts| {
+                    let ticks = Rational::from_integer(frame.pts.saturating_sub(pts).max(0));
+                    let back = tick.checked_mul(ticks).ok().map(Time::seconds);
+                    let back = back
+                        .and_then(|t| self.rate.time_to_frame(t, Rounding::Nearest).ok())
+                        .and_then(|b| u64::try_from(b).ok());
+                    i.saturating_sub(back.unwrap_or(i))
+                });
+                lens.good = Some(lens.good.map_or(good, |g| g.max(good)));
+            }
+        }
+        if frame.key && lens.good.is_some_and(|g| i > g + READ_AHEAD) {
+            lens.good = None;
+        }
+        lens.damaged = frame.concealed || lens.good.is_some();
         at(self.request, Point::Decoded { lens: k, frame: i });
         self.seen.saw(frame, k, self.labels[k].as_deref());
         Ok(i)
@@ -945,7 +989,7 @@ impl Walker<'_, '_> {
             self.before_call()?;
             let t = self.time(m)?;
             let f = self.seek(lens, k, t)?;
-            self.received(k, &f)?;
+            self.received(lens, k, &f)?;
             return Ok(Some(f));
         }
         loop {
@@ -988,7 +1032,7 @@ impl Walker<'_, '_> {
                     lens.ended = true;
                     return Ok(None);
                 };
-                self.received(k, &f)?;
+                self.received(lens, k, &f)?;
                 Some(f)
             };
             let Some(f) = got else {
@@ -1017,7 +1061,7 @@ impl Walker<'_, '_> {
             lens.ended = true;
             return Ok(None);
         };
-        self.received(k, &f)?;
+        self.received(lens, k, &f)?;
         Ok(Some(f))
     }
 }
@@ -1089,6 +1133,10 @@ fn walk_from(
                 lost.push(s);
                 continue;
             };
+            if lens.damaged && !request.fault.damage_kept {
+                lost.push(s);
+                continue;
+            }
             let halves = halves(&f).map_err(|why| AnalysisError::Decode { lens: 0, why })?;
             let mut by_place: [Option<VideoFrame>; 2] = [None, None];
             for (h, half) in halves.into_iter().enumerate() {
@@ -1172,6 +1220,10 @@ fn walk_from(
             lost.push(s);
             continue;
         };
+        if (l0.damaged || l1.damaged) && !request.fault.damage_kept {
+            lost.push(s);
+            continue;
+        }
         if rule != Rule::Keyframes {
             let at = w.time(m)?;
             for (k, f) in [a, b].into_iter().enumerate() {

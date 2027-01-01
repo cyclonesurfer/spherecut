@@ -675,7 +675,7 @@ fn analysed_line(outcome: &Outcome) -> String {
     }
     if !outcome.lost.is_empty() {
         said.push_str(&format!(
-            ", {} held over a frame that never came",
+            ", {} held over a frame that never came or is damaged",
             outcome.lost.len()
         ));
     }

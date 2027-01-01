@@ -1488,6 +1488,16 @@ warning. On an integrated GPU nothing changed, word for word. Doctor
 judges the GPU by FFmpeg's Vulkan device and the player by wgpu's
 adapter, so on a machine with two GPUs the two can differ.
 
+*Updated 2027-01-01 (M3.21's review):* what doctor says of wrong pictures
+is now each surface's own rule. Vulkan Video's, where VA-API can't decode
+the format: the viewer shows them only under the Vulkan decoder setting,
+and an export takes the format in software, since both ask for a decoder
+whose check works (F125; D34, D69). VA-API's: playback and a camera's pair
+never take a decoder whose check failed, while a single stream's export
+and `frame --decoder auto` open VA-API unasked (D39), so those are where
+its wrong pictures go. Plan amendment 7's "VA-API's own wrong-output line
+stays" is superseded by this.
+
 ## D19. How `cargo xtask hw-test` reports Tier 2 tests
 
 *2026-10-23, M0. Makes D9's "never a pass and never a mystery failure"
@@ -5271,6 +5281,20 @@ to lavapipe's by this entry's other-driver rule (after
 `rung2_on_radv`), its control, the patch mirrored, checked failing on
 lavapipe first. The 24 rows and the dfish lists are unchanged.
 
+*2027-01-01, M3.21's review:* the bounds stand, D32's and D86's. Half a
+pixel fails at rung 4's still and rung 5's view (D86's 0.05° turns), at
+the seam (`dfish_seam_registration`, 0.1 strip px rms) and at rung 2
+(D32's CPU rule); at a 3840-wide 360 picture D86 passes 0.02° in pitch,
+between driver families alone. The comparisons with synth's ideal are
+coarser, and stand beside the others. The anisotropic filter, which the
+window uses by default and every export on a GPU that has it, had been
+compared only with itself: `the_anisotropic_filter_on_radv` (Tier 2h)
+holds the tiny planet drawn through it to synth's ideal by the row's own
+margin over level 0, and asks that it differ from the isotropic picture.
+Two things the CPU reference covers and no test compared with it are one
+Tier 1 test now, `a_fill_carries_the_pairs_gains_and_its_frames_dim`: a
+cap under unlike gains, and a pair's dim past its frame.
+
 ## D33. View conventions
 
 *2026-10-30, M1 slice 7. The M1 plan's D31 (section 7.4), as built:
@@ -8959,6 +8983,19 @@ is in `view_props.proptest-regressions`. Whether Free should cap the
 ends' turn off the chord, so that the correction stays small, is an
 open question.
 
+*2027-01-01, M3.21's review closes the question:* Free's correction stays
+uncapped. What was wrong was the log's choice, fixed above. Over 20,000
+simulated segments a key's small move is magnified about 5 times at most
+on turns to 120° without spins and 17 times to 179°; over 50 times takes
+extra spins and a correction near a whole turn (24 of 20,000). A cap at
+half the chord's rate would move 18 % of ordinary segments by over 1°, so
+saved projects would export differently with no edit made, would leave 4
+of 20,000 spun segments past 50 times, and can't be local, since capped
+segment by segment the velocity jumps at the keys. Revisit if a real path
+swings with spins in it, and then cap only the segments that spin. A
+random run of `a_small_move_of_a_key_moves_the_path_a_little` may draw
+such a case one day: a failure there with a correction near 360° is this.
+
 ## D51. `spherecut render`: the export from the command line, one envelope a line
 
 *2026-10-31, M2 slice M2.5. From `docs/design/m2-plan.md` section 9 and
@@ -9078,6 +9115,15 @@ will write without writing it.
 - `Still::render` (agent) and `StillRenderer::render_imported` and
   `render_copied` take a frame's views, as `render_blurred` and
   `render_yuv` do (D49), so zero copy and path B blur too.
+
+*2027-01-01, M3.21's review:* the 360 codec stays as each surface has it
+for 0.1: HEVC from the window's `set_output`, the project's own from
+agents' and the CLI's (the M3.11 settlement in D69). YouTube recommends
+H.264 and lists HEVC as supported, and Pat's first upload is the
+evidence. If it takes HEVC too, the window's rule (`doc.rs`,
+`set_output`) moves into core for 360 past 4096 wide, where H.264 needs
+level 6, and 3840 wide stays H.264. `check`'s H.264 tip says the level
+since this review, as `render` does.
 
 ## D52. The export pipeline: presets, encoders, the MP4 in one last pass, audio cut to the sample, parity floors and the job handle
 
@@ -10733,6 +10779,17 @@ pane, and Sync's two) and export's
 s for M4.9's kittests and export; the pane's undo, no-IMU and old-layout
 tests, the never-blocks case and agents' telemetry stay in Tier 1. The
 same precedent, for Pat to overrule.
+
+*2027-01-01, M3.21's review re-judged the thresholds amendment 5 relaxed
+after measuring, and they stand:* the band's −1 dB (a right rig reads
++0.06 to +0.74 dB, a 0.5° yaw −2.08 to −5.5 and a 0.5° roll −6.2 to
+−8.5), the misregistration's 0.1 px (a 0.13° turn reads 0.353) and the
+common mode's 3 dB on `Grid` (4.32 dB right, 1.11 at a 1° slip). Three
+controls carry no weight alone, and each is covered elsewhere: the 0.13°
+turn in the band, which the misregistration catches at 3.5 times its
+limit; NCC ≥ 0.5, which tells two scenes apart and not two rigs; and the
+common mode at 0.5° and on `SeamLines`, which rung 0 holds through each
+lens's absolute rotation.
 
 ## D61. Crates for M3: camera reads the vendors' bytes, media depends on it, no stitch crate
 
@@ -14367,6 +14424,18 @@ so a stale track there is used until Analyse is pressed
 Exposure line; and "Waiting while the viewer plays" reads the viewer's
 state, not the pace's (D56's note of this date).
 
+*2027-01-01, M3.21's review:* the rig's pipelines stay built at the
+window's start, and the capped equirect's pair joins them: an agent's
+`set_caps` on a stitched file, opened in a window that had drawn none,
+compiled it in a pass of the UI thread. Lazy building would only move the
+cost there (about 0.2 s on lavapipe, unmeasured on a GPU), to the pass in
+which a pair first locks. If the start's time ever matters, build the
+chosen filter's set alone, or the set on a worker. And Swap lenses, or a
+table geometry of the other binding, now swaps a stored exposure match
+with the blocks (`Gains::swapped`): gains are kept by calibration block,
+so until this review the swap applied them the wrong way round and
+doubled the step it should have taken away.
+
 ## D71. LRV proxies: a camera's LRV played as two halves of its one stream, on the master's frames, never for export or agents
 
 *2026-12-04, M3.14. From `docs/design/m3-plan.md` section 15, its D71
@@ -15007,6 +15076,14 @@ and the proxies setting doesn't change which file it analyses, which
 answers the Revisit's "M3.14's proxy changes which file the window
 analyses": it doesn't.
 
+*2027-01-01, M3.21's review:* the analysis holds the samples of frames an
+export refuses as damaged, where it had measured them: a frame whose
+errors the decoder concealed, and every frame from a `Damaged` event to
+the first keyframe surely past it. They count among the samples "held
+over a frame that never came or is damaged". The export of such a file
+still stops at the damage (D52), so this matters to the window's picture
+and to a trim around it. The raw numbers of a whole file are as before.
+
 ## D73. Stitch profiles: a camera's tune kept by its serial in the XDG config, applied by copy with provenance, a default for its new clips
 
 *2026-12-02, M3.16. From `docs/design/m3-plan.md` section 17, its D73
@@ -15198,6 +15275,19 @@ match" lands, which amendment 15's "counted clean" line no longer
 covers: a clip opened and closed after its match has landed is not
 untouched. Whether the match is to count clean too is Pat's (PROGRESS.md,
 Waiting on Pat).
+
+*2027-01-01, M3.21's review:* two things a store can do stay as they are,
+and are Known issues. A profile doesn't say which geometry its tune was
+made over, so when M3.12 settles the X5's row, a tune saved over the
+provisional one would be laid on the new one with no word; M3.12 lists
+the profiles saved before it, and says so in its note to Pat (plan
+amendment 24). And two windows that save one new name within the same few
+milliseconds both find it free, and the later save wins unasked; no file
+is torn. An agent's `apply_profile` on a project a window holds is
+refused with `project_locked` as every edit is, its dry run too. "Use for
+this camera" marks the profile the line names: a name saved here stays
+current only while the source names it, or named it at the save, where
+an agent's profile put on since had left the button on the older name.
 
 ## D75. DJI without samples: a stitched export by its tag or shape, and a wrong tag put right by the project
 
@@ -15411,6 +15501,13 @@ quarter it fails before the fix and passes after.
 *2027-01-01:* odin's rows passed at 94da554, twice: `caps_on_radv` at
 59.16 dB and 3 LSB at worst, the caps' goldens on both, and P-SHADE at
 0.50 and 1.80 ms with the step compiled in (docs/perf.md).
+
+*2027-01-01, M3.21's review:* the window gets a Caps control, as a small
+slice after M3 and no condition of closing it. In the Inspector, since a
+cap sits on any media: a row a pole, Off or Fill, its size (5° to 35°)
+and edge (0° to 5°), one `set_caps` of the whole block for each choice or
+number let go. A patch's PNG stays chosen by agents and by hand; the row
+names it and can take it away.
 
 ## D77. A slot's 8-bit planes can't be rendered to: RADV's DCC and odin's wrong luma blocks
 

@@ -710,7 +710,8 @@ pub fn default_of(root: &Path, camera: &Camera) -> Result<Option<Loaded>, Profil
 /// tune, `gains: None` and its reference. One with a geometry is one
 /// [`Edit::SetSource`] whose source is `source` with the stitch profile's
 /// geometry, tune and reference, and the media's own camera, calibration,
-/// tracks, front track and gains: one edit, since
+/// tracks, front track and gains, each lens's picture keeping its own
+/// (`DualFisheye::with_geometry`): one edit, since
 /// [`Project::apply`](spherecut_core::project::Project::apply) validates
 /// after each, and the two-edit form can be refused at its first.
 ///
@@ -742,10 +743,9 @@ pub fn edits(
         Some(geometry) => Edit::SetSource {
             media,
             source: Source::DualFisheye(Box::new(DualFisheye {
-                geometry: geometry.clone(),
                 tune: profile.tune,
                 profile: reference,
-                ..source.clone()
+                ..source.with_geometry(geometry.clone())
             })),
         },
     };

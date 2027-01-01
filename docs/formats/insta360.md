@@ -11,7 +11,26 @@ with throwaway scripts. Everything else comes from other projects' source code a
 from Insta360's public manuals. Each source is pinned to a commit in [Sources](#sources).
 
 Spherecut must not use Insta360's Media SDK, Camera SDK or Insta360 Studio, and must not copy
-code or data tables derived from them. Section 8 covers which references are clean.
+code or data tables derived from them. Section 8 covers which references are clean. What these
+notes cite from telemetry-parser's `rig.rs` is there to say how others read a field: the file is
+derived from Studio (§8), and nothing in Spherecut comes from it.
+
+**What Spherecut does today (M3.21, 2027-01-01).** Where the sections below propose a rule, this
+is the one that is built:
+
+- **Stitched:** one-file recordings whose two lenses are two video tracks (§2.5), and their
+  proxies, checked against their masters by record 1 and the names. **Not built:** §2.4's rule
+  for a recording in two files: nothing pairs a `_00_` with its `_10_`, or stitches them.
+- **Which track is which lens** comes from the model's row in Spherecut's own table (the X5's
+  alone so far), and a model with no row gets the X5's, track 0 = block 1, with "geometry assumed
+  from the X5" said. Fields 131 and 80 (§3.5) are read and compared with nothing, so a file from
+  another model whose 131 is 3 would be stitched with its lenses exchanged. "Swap lenses" in the
+  window and `set_source` put it right.
+- **Trailers without record footers are refused whole** (§3.2): an Antigravity A1's file opens as
+  its lenses, unstitched, with a `bad_trailer` warning. So does one whose index isn't at the end.
+- **The IMU is parsed** by Spherecut's own reader since M4.1 (D107), record 3 with fields 28, 29,
+  62 and 65.
+- **Record 2** (the preview) is read by nothing.
 
 ## Pat's X5 samples
 
@@ -108,7 +127,7 @@ What they show [bytes]:
   transfer function.
 - **Record 1's fields** [bytes] (M3.2): every master has **92** top-level fields, numbered up to
   163, none of them twice; every LRV has the same but **79 and 80**, so 90. Spherecut's reader
-  leaves 67 of them unread on every file. Field 133 is absent and 134 is 0 everywhere. Field 25
+  leaves 63 of them unread on every file (67 until M4.1 read the IMU's four). Field 133 is absent and 134 is 0 everywhere. Field 25
   is an **f32 widened to a double**: 21.244001388549805 at 8K, 9.181875228881836 at 5.7K60 and
   5.53125 at 4K120, so it compares by its bits, not as 21.244. Field 44 is **the file's own
   video size**: one track's on a master (3840², 2880² at 5.7K, 1920² at 4K), 1664 × 832 on an
@@ -256,8 +275,8 @@ the pinned commit*. The full list is at the end.
    Its current geometry module is derived from Insta360 Studio disassembly. Section 8 recommends
    writing our own trailer reader and using telemetry-parser only as a test oracle, or as a
    pinned git dependency for the parsing alone. (M3: not used, not even as an oracle, by
-   `docs/design/m3-plan.md` §20 and the plan's D62 (§23), which DECISIONS.md records at M3.21.
-   M4 still decides whether it parses the IMU.)
+   `docs/design/m3-plan.md` §20 and D62. M4 doesn't use it for the IMU either: Spherecut has its
+   own reader, D107.)
 
 ## 2. Container layout
 
@@ -342,12 +361,12 @@ What the sources agree on:
   `OR insta360-one-x2.md §3.1`
 - Field 26 `file_group_info {type, index, identify, total}` is meant to describe the group.
   telemetry-parser builds a sibling name from it only when `total == 2`, by replacing the
-  two-digit lens field with `"{other}0"`. [code] `TP rig.rs:637-660` On the X2, however, field 26
+  two-digit lens field with `"{other}0"`. [code] [RE] `TP rig.rs:637-660` On the X2, however, field 26
   is `{type 6, index 0, identify ""}`, which names nothing. [reported] `OR insta360-one-x2.md
   §1` On the X5 it is `{type 0, index 0, identify "/DCIM/Camera01/VID_…_00_014.insv", total 0}`.
   [bytes] (sailing fixture)
 
-Proposed rule for Spherecut. Group files by `(prefix, date, time, seq)`; take lens 0 = `_00_`
+Proposed rule for Spherecut, not built (no sample of such a recording). Group files by `(prefix, date, time, seq)`; take lens 0 = `_00_`
 and lens 1 = `_10_`; read the trailer from whichever file has one, which on known cameras is
 `_00_` (GyroView does the same: "that file is lens 0 whatever it is called", `GV FORMAT.md`).
 Then check that both files have the same timescale, frame rate and first pts, pair frames by
@@ -391,7 +410,7 @@ Both X5 fixtures have **131 = 4, 79 = 2, 80 = 1**. [bytes]
 
 - telemetry-parser maps 131 = 4 to `TrackReversed`: lens *i* is read from track `num−1−i`, so
   calibration lens 0 is track 1. It adds that this reading "has not been confirmed against a
-  front/back picture". [code] `TP rig.rs:606-626,689`
+  front/back picture". [code] [RE] `TP rig.rs:606-626,689`
 - raw360-formats and insta360-rs read field 80 the same way: track 0 holds the screen-side lens.
   [reported]
 - Proxies agree with that reading. In a packed frame, lens 0 (the back lens, `_00_`) is the left
@@ -462,6 +481,8 @@ from the index start to EOF = 310 + 6 + 72. [bytes] The X6 uses 59 slots. [repor
   `TP mod.rs:99-116`
 - Spherecut should trust the table entry, bounds-check it against the trailer, and skip
   entries that run past it, as telemetry-parser does. [code] `TP mod.rs:122-127`
+  What is built is stricter: it also holds each record to its 6-byte footer, and refuses the
+  whole trailer where one is missing, so the A1's files aren't read.
 - **Parse record 1 first.** Whether the IMU is raw or float, and its full-scale ranges, live in
   record 1 (telemetry-parser sets state from it, `TP record.rs:102-110`).
 
@@ -476,7 +497,7 @@ Decimal id. "Seen on X5" refers to the fixture indexes. [bytes]
 |---|---|---|---|---|---|
 | 0 | Offsets | index | bin | yes | §3.2 |
 | 1 | Metadata | info | protobuf | yes, about 4 KB | §3.5 |
-| 2 | Thumbnail | preview | bin | yes, 1.2 MB | X2: an H.264 IDR frame per lens [reported] `OR insta360-one-x2.md §5`. X5: a 1280×640 NV12 stitched equirect after a 40-byte header [reported] `OR insta360-x5.md`. ExifTool: a JPEG or TIFF preview with a 40-byte header [code] |
+| 2 | Thumbnail | preview | bin | yes, 1.2 MB | X2: an H.264 IDR frame per lens [reported] `OR insta360-one-x2.md §5`. X5: a 1280×640 NV12 stitched equirect after a 40-byte header [reported] `OR insta360-x5.md`. ExifTool: a JPEG or TIFF preview with a 40-byte header [code]. Pat's 4K120 files have none: their preview is a `.thumbnail.bin` beside them [bytes] |
 | 3 | Gyro | IMU | bin | yes | §3.4 |
 | 4 | Exposure | | bin | yes | §3.4 |
 | 5 | ThumbnailExt | | bin | | [code] |
@@ -740,7 +761,7 @@ plus lens pose against Insta360 Studio exports of X3 photos, to within about 1°
 
 **V2: odd-free polynomial in θ.** `r = θ(c0 + c1θ + c2θ² + c3θ³)` (normalised, c0 = 1 on the
 X5), with focal `f = radius / r(θ_max)`. θ_max is the lens class's half-field: 200° FOV for most
-bare lenses, 195° or 190° with accessories. [code] `TP rig.rs:500-540`. Field 145 gives the same
+bare lenses, 195° or 190° with accessories. [code] [RE] `TP rig.rs:500-540`. Field 145 gives the same
 fields of view on the X5 [bytes] (§3.5). The θ_max table behind them in that file is [RE] and
 **is not to be used**: M3's plan (4.1 rule 7) bars telemetry-parser's rig and its V2 θ_max
 table (§8).
@@ -760,7 +781,7 @@ nor synth's planted ones model it, and a project's `window_offset` stays unread.
 |---|---|---|---|
 | A | `f · side / dst` (5312) | `c_local · side / src` (5376) | telemetry-parser's single-lens profile [code] `TP mod.rs:284-309`; orbis X5 and X2 (on the X2 `fx · 2880/2880` and `cx · 2880/3040`; stitch checked by seam correlation) [reported] |
 | B | `f · side / dst` | `(c_local − (src − dst)/2) · side / dst` (a centred crop window) | raw360-formats, measured on an X3 proxy, an X3 pair and an X4 file [reported] |
-| C | `f · side / src` | `c_local · side / src` (uniform: "the frame shows the whole calibration square") | telemetry-parser's rig [code] `TP rig.rs:454`; GyroView [reported] `GV adr/0014` |
+| C | `f · side / src` | `c_local · side / src` (uniform: "the frame shows the whole calibration square") | telemetry-parser's rig [code] [RE] `TP rig.rs:454`; GyroView [reported] `GV adr/0014` |
 | D | `f · side / dst` | `(c_local − offset) · side / dst`, with field 27's stored offset (fields 5 and 6: `0, 0` on the X5) | no source; it is field 27 read literally. GyroView, the one source that names fields 5 and 6, uses C [unverified] |
 
 A and B give the same centre to within a pixel when the principal point is near the middle,
@@ -839,7 +860,7 @@ if the square video is a crop of a 4:3 sensor area. This is unverified (Q3).
   mounted); on the X2 it is about 179° for lens 0 and 1.4° for lens 1, and the X2 lens pictures
   lie on their side. [bytes] [reported]
 - The strings do **not** include the 180° back-to-back turn between the lenses; every reader
-  adds it. [code] `TP rig.rs:312-330`
+  adds it. [code] [RE] `TP rig.rs:312-330`
 - The Euler composition is [conflict]:
   - telemetry-parser's rig uses `Ry(pitch + 90°) · Rz(yaw) · Rx(roll)`, mapping world to
     camera, with lens 0 right-multiplied by `Rz(π)` [code] [RE].
@@ -859,7 +880,7 @@ if the square video is a crop of a 4:3 sensor area. This is unverified (Q3).
   neither clip measures a tilt.
 - `tx ty tz` are in metres and real. telemetry-parser says zeroing them throws away a
   13-pixel parallax correction at infinity on an X5, and that the best stitching distance
-  depends on the scene (about 0.8 m on its clips). [code] `TP rig.rs:12-40`
+  depends on the scene (about 0.8 m on its clips). [code] [RE] `TP rig.rs:12-40`
 
 ### 4.6 Lens types and accessories
 
@@ -1090,8 +1111,7 @@ measurements. Keep telemetry-parser out of the shipped graph. Use it as a **diff
 oracle** in a separate, non-workspace tool or in xtask behind a feature, so it never enters
 `cargo deny`'s product graph, and compare IMU samples, timestamps and string parses on every
 sample clip. (M3: not used, not even as an oracle, for the X5's trailer or DJI's calibration,
-by `docs/design/m3-plan.md` §20 and the plan's D62 (§23), which DECISIONS.md records at M3.21.
-M4 still decides whether it parses the IMU.) If the user
+by `docs/design/m3-plan.md` §20 and D62, nor for the IMU, by D107.) If the user
 also wants it for GoPro GPMF or DJI telemetry, reconsider a pinned
 git dependency (`rev = "2817b42"`) that uses only its parsing output (`Lens/Data` and the IMU
 tags) and never its `Lens/Rig`. That needs `allow-git`, a DECISIONS.md entry, and the user's
