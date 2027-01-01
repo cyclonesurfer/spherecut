@@ -69,11 +69,11 @@ use spherecut_core::cancel::StopSource;
 use spherecut_core::fs::{TempFile, follow_links, replaceable};
 use spherecut_core::project::file;
 use spherecut_core::project::{
-    DualFisheye, Media, MediaId, MediaVideo, Output, Range, Stabilize, StabilizeMode,
+    ClipId, DualFisheye, Media, MediaId, MediaVideo, Output, Range, Stabilize, StabilizeMode,
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameRate, FrameTime, Rounding, Time, TimeSpec};
-use spherecut_export::FramePlan;
+use spherecut_export::plan::{FramePlan, SequencePlan, Shot as PlanShot};
 use spherecut_media::Source;
 use spherecut_media::backend::SeekMode;
 use spherecut_media::camera::status_word;
@@ -84,7 +84,7 @@ use spherecut_render::caps::CapsSpec;
 use spherecut_render::output::{frame_views, view_at};
 use spherecut_render::project::OutKind;
 use spherecut_render::reference::{RigDebug, RigOptions};
-use spherecut_render::{AdapterChoice, Depth, Filter, Gpu, Image, ViewParams};
+use spherecut_render::{AdapterChoice, Depth, Filter, Gpu, Image, Pixels, ViewParams};
 use spherecut_sphere::orient::Ypr;
 use spherecut_sphere::perspective::{Lens, Projection};
 use spherecut_sphere::rig::{
@@ -978,12 +978,13 @@ impl FrameArgs {
             when: self.when(),
             size: self.size,
             views: vec![self.view()],
-            view: self.view_info(),
+            view: Some(self.view_info()),
             filter: Some(self.filter),
             requested: None,
             sequence: None,
             media: None,
             asked: None,
+            gap: false,
             stab: None,
             caps: None,
         })
@@ -1013,9 +1014,11 @@ struct Shot {
     /// What the seek goes to.
     when: TimeSpec,
     size: (u32, u32),
-    /// One, or a frame's over the shutter for motion blur.
+    /// One, or a frame's over the shutter for motion blur; none for a
+    /// gap.
     views: Vec<ViewParams>,
-    view: ViewInfo,
+    /// `None` for a gap.
+    view: Option<ViewInfo>,
     /// The filter asked for; `None` is the export's, anisotropic where
     /// the GPU filters so (D49).
     filter: Option<FilterArg>,
@@ -1026,11 +1029,13 @@ struct Shot {
     /// With `--project`, the clip's media, whose source says how its file
     /// renders.
     media: Option<Media>,
-    /// With `--project`, the clip's trim, the sequence's rate and what
-    /// `--time` or `--frame` asked for: a camera's pair's frames end where
-    /// the pair ends, which only its opened lenses tell
-    /// (`Run::run_project_pair`).
-    asked: Option<(Range, FrameRate, TimeSpec)>,
+    /// With `--project`, what a camera's pair's end is checked against:
+    /// its frames end where the pair ends, which only its opened lenses
+    /// tell (`Run::run_project_pair`).
+    asked: Option<Asked>,
+    /// With `--project`, a frame in a gap of the sequence, where no clip
+    /// shows: black, as the export's (m5-plan 4), with no file read.
+    gap: bool,
     /// The stabilisation the frame is turned by (M4.8, design 4.3): with
     /// `--project` the media's block, `None` at Off or where it can't be
     /// applied; `--stabilize`'s is read once the pair opens
@@ -1042,21 +1047,78 @@ struct Shot {
     caps: Option<Arc<CapsSpec>>,
 }
 
-/// Step 4 with `--project`: the project at `path` and its media, loaded
-/// as `render` loads them, and the sequence's frame at `when`: the
-/// source frame it shows, at the output's size, through the views the
-/// export renders it through ([`frame_views`]), so that the PNG is the
-/// export's frame before its encode.
+/// What `frame --project` checks a camera's pair's end against.
+#[derive(Debug, Clone, Copy)]
+enum Asked {
+    /// One clip at the sequence's start: its trim, the sequence's rate and
+    /// what `--time` or `--frame` asked for, as M3 refused it.
+    Trim(Range, FrameRate, TimeSpec),
+    /// A clip of a longer sequence, and the clip time its frame shows.
+    Clip(ClipId, Time),
+}
+
+/// Step 4 with `--project`: the project at `path`, and the sequence's
+/// frame at `when` (m5-plan 4): in a gap, black; else the clip it shows,
+/// whose media is loaded as `render` loads it, and the source frame
+/// there, at the output's size, through the views the export renders it
+/// through ([`frame_views`]), so that the PNG is the export's frame
+/// before its encode.
 fn project_shot(
     args: &FrameArgs,
     path: &Path,
     warnings: &mut Vec<Warning>,
 ) -> Result<Shot, Failure> {
     let mut project = file::load(path).map_err(|e| render::project_error(path, &e))?;
-    let id = render::media(&project, "rendering", warnings)?.id;
+    let single = project.single_clip("rendering").is_ok();
+    let sequence = project.the_sequence();
+    let plan = SequencePlan::new(sequence, None, &|_| None)
+        .map_err(|e| failure(codes::INVALID_PROJECT, e.to_string()))?;
+    let (n, requested) = sequence_frame(plan.rate(), plan.count(), plan.span().end, args.when())?;
+    // Every frame of the plan has a time that fits.
+    let fits = |e| failure(codes::INTERNAL, format!("frame {n}'s time: {e}"));
+    let shown = plan.sequence_time(n).map_err(fits)?;
+    let output = match sequence.output {
+        Output::Flat { .. } => "flat",
+        Output::Equirect { .. } => "equirect",
+    };
+    let frame = |views: usize, capped: bool| SequenceFrame {
+        project: path.to_string_lossy().into_owned(),
+        frame: FrameTime {
+            time: shown,
+            frame: Some(n),
+        },
+        output,
+        views,
+        capped,
+    };
+    let (clip, id, at) = match (plan.shot(n), plan.source_time(n).map_err(fits)?) {
+        (Some(PlanShot::Clip { clip, media, .. }), Some(at)) => (clip, media, at),
+        _ => {
+            // No clip shows: black, at the output's size.
+            return Ok(Shot {
+                file: PathBuf::new(),
+                opts: args.still_options(),
+                when: TimeSpec::Time(shown),
+                size: sequence.output.size(),
+                views: Vec::new(),
+                view: None,
+                filter: None,
+                requested: Some(requested),
+                sequence: Some(frame(0, false)),
+                media: None,
+                asked: None,
+                gap: true,
+                stab: None,
+                caps: None,
+            });
+        }
+    };
+    let status = file::media_status(&project);
+    let named = (!single).then_some(clip);
+    let id = render::media_of(&project, &status, id, named, "rendering", warnings)?.id;
     // The caps' patches on the run's thread, by the media rule: the run's
     // copy takes a changed PNG's present fingerprint.
-    let caps = render::patches(&mut project, "rendering", warnings)?;
+    let caps = render::patches(&mut project, id, "rendering", warnings)?;
     let media = project
         .media_by_id(id)
         .ok_or_else(|| failure(codes::INTERNAL, "the clip's media went"))?;
@@ -1068,17 +1130,12 @@ fn project_shot(
         warnings.push(Warning::new(codes::warnings::NOT_STABILIZED, w));
     }
     let sequence = project.the_sequence();
-    let clip = project.the_clip();
-    let plan = FramePlan::new(clip.source, sequence.rate)
-        .map_err(|e| failure(codes::INVALID_PROJECT, e.to_string()))?;
-    let (n, requested) = sequence_frame(&plan, clip.duration(), args.when())?;
-    // Every frame of the plan has a time that fits.
-    let fits = |e| failure(codes::INTERNAL, format!("frame {n}'s time: {e}"));
-    let at = plan.source_time(n).map_err(fits)?;
-    let shown = plan.sequence_time(n).map_err(fits)?;
+    let c = project
+        .clip(clip)
+        .ok_or_else(|| failure(codes::INTERNAL, "the clip went"))?;
     let t = at.to_secs_f64();
     let frame_s = sequence.rate.frame_duration().to_secs_f64();
-    let (anim, targets) = (&clip.view, project.targets());
+    let (anim, targets) = (&c.view, project.targets());
     let views = frame_views(
         anim,
         targets,
@@ -1099,25 +1156,18 @@ fn project_shot(
         opts,
         when: TimeSpec::Time(at),
         size: views.size,
-        view: shown_view(&view_at(anim, targets, &sequence.output, t)),
+        view: Some(shown_view(&view_at(anim, targets, &sequence.output, t))),
         filter: None,
         requested: Some(requested),
-        sequence: Some(SequenceFrame {
-            project: path.to_string_lossy().into_owned(),
-            frame: FrameTime {
-                time: shown,
-                frame: Some(n),
-            },
-            output: match sequence.output {
-                Output::Flat { .. } => "flat",
-                Output::Equirect { .. } => "equirect",
-            },
-            views: views.views.len(),
-            capped: views.capped,
-        }),
+        sequence: Some(frame(views.views.len(), views.capped)),
         views: views.views,
         media: Some(media.clone()),
-        asked: Some((clip.source, sequence.rate, args.when())),
+        asked: Some(if single {
+            Asked::Trim(c.source, sequence.rate, args.when())
+        } else {
+            Asked::Clip(clip, at)
+        }),
+        gap: false,
         stab: applied.stab,
         caps,
     })
@@ -1129,8 +1179,27 @@ fn project_shot(
 /// (`spherecut_export::plan::ended_at`, the M3.11 review's R6), so frame
 /// --project's do too. A pair that ends at or before the trim's start
 /// has no frame at all.
-fn within_the_pair(asked: (Range, FrameRate, TimeSpec), end: Option<Time>) -> Result<(), Failure> {
-    let (trim, rate, when) = asked;
+fn within_the_pair(asked: Asked, end: Option<Time>) -> Result<(), Failure> {
+    let (trim, rate, when) = match asked {
+        Asked::Trim(trim, rate, when) => (trim, rate, when),
+        // A clip of a longer sequence: its frame is refused where the
+        // pair has ended, which the export fills with what is under the
+        // clip (the slice note's one difference).
+        Asked::Clip(clip, at) => {
+            return match end {
+                Some(end) if end <= at => Err(failure(
+                    codes::OUT_OF_RANGE,
+                    format!(
+                        "no frame: clip {clip}'s camera's pair ends at {} s, where its shorter \
+                         lens ends, at or before this frame's {} s",
+                        seconds(end),
+                        seconds(at)
+                    ),
+                )),
+                _ => Ok(()),
+            };
+        }
+    };
     let ended = spherecut_export::plan::ended_at(trim, end);
     if ended == trim {
         return Ok(());
@@ -1142,7 +1211,9 @@ fn within_the_pair(asked: (Range, FrameRate, TimeSpec), end: Option<Time>) -> Re
         .filter(|l| *l > Time::ZERO);
     let plan = length.and_then(|_| FramePlan::new(ended, rate).ok());
     match (plan, length) {
-        (Some(plan), Some(length)) => sequence_frame(&plan, length, when).map(|_| ()),
+        (Some(plan), Some(length)) => {
+            sequence_frame(plan.rate(), plan.count(), length, when).map(|_| ())
+        }
         _ => Err(failure(
             codes::OUT_OF_RANGE,
             format!(
@@ -1154,16 +1225,17 @@ fn within_the_pair(asked: (Range, FrameRate, TimeSpec), end: Option<Time>) -> Re
     }
 }
 
-/// The frame of the sequence `plan` makes that `when` names, and what
-/// was asked for, in sequence time: frame N at the sequence's rate, or
-/// the frame on screen at a time, the last that starts at or before it.
-/// `out_of_range` at or past `length`, where the sequence ends.
+/// The frame of a sequence's `count` frames at `rate` that `when`
+/// names, and what was asked for, in sequence time: frame N at the
+/// sequence's rate, or the frame on screen at a time, the last that
+/// starts at or before it. `out_of_range` at or past `length`, where the
+/// sequence ends.
 fn sequence_frame(
-    plan: &FramePlan,
+    rate: FrameRate,
+    count: u64,
     length: Time,
     when: TimeSpec,
 ) -> Result<(u64, FrameTime), Failure> {
-    let (rate, count) = (plan.rate(), plan.count());
     let out = |message: String| failure(codes::OUT_OF_RANGE, message);
     match when {
         TimeSpec::Frame(n) => {
@@ -1183,9 +1255,10 @@ fn sequence_frame(
                 .and_then(|n| u64::try_from(n).ok())
                 .filter(|&n| n < count);
             let Some(n) = n else {
-                let last = plan
-                    .sequence_time(count - 1)
-                    .map_or_else(|_| "?".into(), seconds);
+                let last = i64::try_from(count - 1)
+                    .ok()
+                    .and_then(|n| rate.frame_to_time(n).ok())
+                    .map_or_else(|| "?".into(), seconds);
                 return Err(out(format!(
                     "no frame at {} s: the sequence runs from 0 to {} s (its last frame starts at \
                      {last} s)",
@@ -1495,6 +1568,9 @@ impl Job {
             None => self.args.shot()?,
         };
         stop.go_on()?;
+        if shot.gap {
+            return self.run_gap(tmp, shot);
+        }
         let src = Source::path(&shot.file);
         let report = still::probe_report(src, &stop)?;
         let file = shot.file.display().to_string();
@@ -1601,10 +1677,10 @@ impl Job {
         // Step 10.
         let result = FrameResult {
             output: self.args.output.to_string_lossy().into_owned(),
-            frame: FrameShown {
+            frame: Some(FrameShown {
                 pts: decoded.frame.pts,
                 time: decoded.shown,
-            },
+            }),
             requested: shot.requested.unwrap_or(decoded.requested),
             exactness: "exact",
             size: Size {
@@ -1615,15 +1691,57 @@ impl Job {
             view: shot.view,
             filter: filter.word(),
             renderer: if gpu.is_some() { "gpu" } else { "reference" },
-            decode: still.decode_info(&decoded),
+            decode: Some(still.decode_info(&decoded)),
             gpu: gpu.as_ref().map(|g| still::gpu_info(&g.caps.info)),
-            color: *decoded.frame.color(),
-            source: still.source_info(),
+            color: Some(*decoded.frame.color()),
+            source: Some(still.source_info()),
             sequence: shot.sequence,
             stitch: None,
             stabilize,
         };
         let line = summary(&result, lens);
+        Ok(Done { result, line })
+    }
+
+    /// Steps 9 and 10 for a frame in a gap of the sequence: black at the
+    /// output's size and `--depth`, as the export's gap is (m5-plan 4),
+    /// with no file, decoder or GPU; the result says no frame was
+    /// decoded (`frame`, `view`, `decode`, `color` and `source` null,
+    /// `filter` and `renderer` `none`).
+    fn run_gap(&mut self, tmp: TempFile, shot: Shot) -> Result<Done, Failure> {
+        let (width, height) = shot.size;
+        let samples = 3 * width as usize * height as usize;
+        let image = Image {
+            width,
+            height,
+            pixels: match self.args.depth {
+                DepthArg::Eight => Pixels::Rgb8(vec![0; samples]),
+                DepthArg::Sixteen => Pixels::Rgb16(vec![0; samples]),
+            },
+        };
+        self.publish(tmp, &image)?;
+        let requested = shot
+            .requested
+            .ok_or_else(|| failure(codes::INTERNAL, "a gap's frame with nothing asked for"))?;
+        let result = FrameResult {
+            output: self.args.output.to_string_lossy().into_owned(),
+            frame: None,
+            requested,
+            exactness: "exact",
+            size: Size { width, height },
+            depth: self.depth_bits(),
+            view: None,
+            filter: "none",
+            renderer: "none",
+            decode: None,
+            gpu: None,
+            color: None,
+            source: None,
+            sequence: shot.sequence,
+            stitch: None,
+            stabilize: None,
+        };
+        let line = summary(&result, None);
         Ok(Done { result, line })
     }
 
@@ -1853,10 +1971,10 @@ impl Job {
         let first = pair.lens(0);
         let result = FrameResult {
             output: self.args.output.to_string_lossy().into_owned(),
-            frame: FrameShown {
+            frame: Some(FrameShown {
                 pts: decoded.frames[0].pts,
                 time: decoded.shown,
-            },
+            }),
             requested: shot.requested.unwrap_or(decoded.requested),
             exactness: "exact",
             size: Size {
@@ -1867,10 +1985,10 @@ impl Job {
             view: shot.view.clone(),
             filter: filter.word(),
             renderer: if gpu.is_some() { "gpu" } else { "reference" },
-            decode: first.frame_decode_info(&decoded.frames[0]),
+            decode: Some(first.frame_decode_info(&decoded.frames[0])),
             gpu: gpu.map(|g| still::gpu_info(&g.caps.info)),
-            color: *decoded.frames[0].color(),
-            source: first.source_info(),
+            color: Some(*decoded.frames[0].color()),
+            source: Some(first.source_info()),
             sequence: shot.sequence.clone(),
             stitch: Some(stitch),
             stabilize,
@@ -2060,15 +2178,33 @@ fn lens_stream(report: &ProbeReport, n: u8) -> Result<usize, Failure> {
 /// stitched at 2 m (geometry provisional) at 1 s ..."; `--lens 0`, "...
 /// 384×384 lens 0 raw (stream 0) at ...".
 fn summary(r: &FrameResult, raw: Option<u8>) -> String {
-    let mut lens = match r.view.projection {
-        "equirect" => "equirect".to_string(),
-        p => format!("{p} {}°", number(r.view.fov)),
+    let (Some(view), Some(shown), Some(decode), Some(source)) =
+        (&r.view, &r.frame, &r.decode, &r.source)
+    else {
+        // A gap of the sequence: nothing decoded or rendered.
+        let at = match &r.sequence {
+            Some(s) => format!(
+                "at {} s of {} (its frame {}, in a gap: no clip shows)",
+                seconds(s.frame.time),
+                s.project,
+                s.frame.frame.unwrap_or(0)
+            ),
+            None => String::new(),
+        };
+        return format!(
+            "wrote {}: {}×{} black {at}",
+            r.output, r.size.width, r.size.height
+        );
     };
-    if let Some(to) = r.view.morph_to {
-        lens.push_str(&format!(" morphed {} to {to}", number(r.view.morph)));
+    let mut lens = match view.projection {
+        "equirect" => "equirect".to_string(),
+        p => format!("{p} {}°", number(view.fov)),
+    };
+    if let Some(to) = view.morph_to {
+        lens.push_str(&format!(" morphed {} to {to}", number(view.morph)));
     }
     if let Some(n) = raw {
-        lens = format!("lens {n} raw (stream {})", r.source.stream);
+        lens = format!("lens {n} raw (stream {})", source.stream);
     }
     if let Some(s) = &r.stitch {
         let at = s
@@ -2079,9 +2215,9 @@ fn summary(r: &FrameResult, raw: Option<u8>) -> String {
             s.geometry.status
         ));
     }
-    let frame = match r.frame.time.frame {
-        Some(n) => format!("frame {n}, pts {}", r.frame.pts),
-        None => format!("pts {}", r.frame.pts),
+    let frame = match shown.time.frame {
+        Some(n) => format!("frame {n}, pts {}", shown.pts),
+        None => format!("pts {}", shown.pts),
     };
     let at = match &r.sequence {
         Some(s) => format!(
@@ -2089,11 +2225,11 @@ fn summary(r: &FrameResult, raw: Option<u8>) -> String {
             seconds(s.frame.time),
             s.project,
             s.frame.frame.unwrap_or(0),
-            seconds(r.frame.time.time)
+            seconds(shown.time.time)
         ),
-        None => format!("at {} s ({frame})", seconds(r.frame.time.time)),
+        None => format!("at {} s ({frame})", seconds(shown.time.time)),
     };
-    let decoded = match (&r.decode.path, &r.decode.fallback) {
+    let decoded = match (&decode.path, &decode.fallback) {
         (&"software", Some(f)) => {
             format!("decoded in software ({}: {})", hw_name(f.from), f.reason)
         }

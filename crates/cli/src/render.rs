@@ -13,15 +13,16 @@
 //!    warning when the table of cameras has superseded its stored
 //!    geometry, and a GoPro EAC pair is refused `not_yet` (exit 1) until
 //!    M3.18, before the offline check; then offline is exit 1, and a file
-//!    that changed is a warning; then the clip's file, probed, is refused
+//!    that changed is a warning; then each clip's file, probed, is refused
 //!    (exit 1) where the export would refuse it, in the export's words
 //!    (`spherecut_export::source`) and naming the media: an equirect
 //!    source of a camera's pair, a camera the table of cameras won't
 //!    stitch, and a camera's pair whose lenses the frame lock refuses
 //!    (their decoders opened for their info alone) are `not_equirect`;
-//! 4. the flags' changes for this run, not saved: `--preset` and
-//!    `--range` (`out_of_range` outside the sequence, exit 1) through the
-//!    project's own edits, so its rules hold, and the export settings;
+//! 4. the flags' changes for this run, not saved: `--preset` through the
+//!    project's own edits, so its rules hold, `--range` (`out_of_range`
+//!    outside the sequence, exit 1) as the part of the sequence the export
+//!    takes, and the export settings;
 //! 5. the SIGINT handler and the GPU (exit 3 without one);
 //! 6. `Export::start`, which refuses what needs no work (exit 1, or 3 for
 //!    an encoder the run needs and hasn't);
@@ -52,8 +53,8 @@ use spherecut_core::TimeSpec;
 use spherecut_core::cancel::StopSource;
 use spherecut_core::project::file::{self, FileError, MediaStatus};
 use spherecut_core::project::{
-    AudioChoice, Cap, CapMode, Codec, Edit, EncoderChoice, Fingerprint, Media, Orientation, Output,
-    Project, Quality, Source,
+    AudioChoice, Cap, CapMode, ClipId, Codec, Edit, EncoderChoice, Fingerprint, Media, MediaId,
+    Orientation, Output, Project, Quality, Range, Source,
 };
 use spherecut_core::time::Time;
 use spherecut_export::source::{Refusal, refusal};
@@ -261,21 +262,28 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
 
     // Step 3.
     let mut project = file::load(&args.project).map_err(|e| project_error(&args.project, &e))?;
-    let m = media(&project, "exporting", warnings)?;
-    // The export's refusal of the clip's file, before the run starts, in
-    // its words and naming the media, as frame's is. A file that doesn't
-    // probe goes on to the export, which says why.
-    match probe(&m.path) {
-        Ok(report) => {
-            refuse(m, &report)?;
-            refuse_lock(m, &report)?;
+    let used: Vec<MediaId> = media(&project, "exporting", warnings)?
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    for &id in &used {
+        let Some(m) = project.media_by_id(id) else {
+            continue;
+        };
+        // The export's refusal of each clip's file, before the run
+        // starts, in its words and naming the media, as frame's is. A file
+        // that doesn't probe goes on to the export, which says why.
+        match probe(&m.path) {
+            Ok(report) => {
+                refuse(m, &report)?;
+                refuse_lock(m, &report)?;
+            }
+            Err(e) => tracing::debug!("{} didn't probe: {e}", m.path.display()),
         }
-        Err(e) => tracing::debug!("{} didn't probe: {e}", m.path.display()),
+        // The caps' patches, by the media rule; the export reads them
+        // again on its own thread.
+        patches(&mut project, id, "exporting", warnings)?;
     }
-
-    // The caps' patches, by the media rule; the export reads them again
-    // on its own thread.
-    patches(&mut project, "exporting", warnings)?;
 
     // Step 4.
     let range = changes(&mut project, args)?;
@@ -338,6 +346,10 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
         output: args.output.clone(),
         overwrite: args.overwrite,
         settings,
+        range: args.range.map(|_| Range {
+            start: range.start,
+            end: range.end,
+        }),
         eight_bit: args.eight_bit,
         decoder: match args.decoder {
             DecoderArg::Auto => Decoder::Auto,
@@ -484,35 +496,63 @@ pub(crate) fn project_error(path: &Path, e: &FileError) -> Failure {
     about(failure(code, message), path)
 }
 
-/// Step 3's look at the clip's media, which it gives back. Every media
-/// file is looked at first ([`file::media_status`]). A camera's pair of
-/// fisheye lenses whose stored geometry the table has superseded gets a
-/// `provisional_geometry` warning (M3 plan 11.4), and renders stitched;
-/// a GoPro EAC pair fails `not_yet` until M3.18 in the export's words
-/// (`Refusal::EacPair`), before the offline check, so nothing renders one
-/// track as an equirect. Then an offline clip fails, and a changed file
-/// is a warning (M2 plan section 5.3) that says it is `doing` anyway:
-/// `exporting`, or `frame --project`'s `rendering`. What the export
-/// refuses on the file's probe is [`refuse`]'s.
+/// Step 3's look at every media the sequence's unmuted tracks use (m5-plan
+/// 4, M5.2), which it gives back in the order their clips first come,
+/// each by [`media_of`]: for a sequence that isn't one clip at its start,
+/// the words name the first clip that uses it.
 pub(crate) fn media<'p>(
     project: &'p Project,
     doing: &str,
     warnings: &mut Vec<Warning>,
-) -> Result<&'p Media, Failure> {
-    // A sequence of clips renders from M5.2 on (m5-plan 4).
-    let clip = project
-        .single_clip(doing)
-        .map_err(|p| failure(codes::NOT_YET, p.message))?;
+) -> Result<Vec<&'p Media>, Failure> {
+    let single = project.single_clip(doing).is_ok();
     let status = file::media_status(project);
-    let Some((m, status)) = project
-        .media()
+    let mut used: Vec<&Media> = Vec::new();
+    let clips = project
+        .the_sequence()
+        .tracks
         .iter()
-        .zip(status)
-        .find(|(m, _)| m.id == clip.media)
-    else {
+        .filter(|t| !t.muted)
+        .flat_map(|t| &t.clips);
+    for clip in clips {
+        if used.iter().any(|m| m.id == clip.media) {
+            continue;
+        }
+        let named = (!single).then_some(clip.id);
+        used.push(media_of(
+            project, &status, clip.media, named, doing, warnings,
+        )?);
+    }
+    Ok(used)
+}
+
+/// Step 3's look at media `id`, which it gives back, `status` being every
+/// media file's ([`file::media_status`]). A camera's pair of fisheye
+/// lenses whose stored geometry the table has superseded gets a
+/// `provisional_geometry` warning (M3 plan 11.4), and renders stitched;
+/// a GoPro EAC pair fails `not_yet` until M3.18 in the export's words
+/// (`Refusal::EacPair`), before the offline check, so nothing renders one
+/// track as an equirect. Then an offline media fails, named by `clip`
+/// where the words name one (else "the clip"), and a changed file is a
+/// warning (M2 plan section 5.3) that says it is `doing` anyway:
+/// `exporting`, or `frame --project`'s `rendering`. What the export
+/// refuses on the file's probe is [`refuse`]'s.
+pub(crate) fn media_of<'p>(
+    project: &'p Project,
+    status: &[MediaStatus],
+    id: MediaId,
+    clip: Option<ClipId>,
+    doing: &str,
+    warnings: &mut Vec<Warning>,
+) -> Result<&'p Media, Failure> {
+    let whose = match clip {
+        Some(c) => format!("clip {c}'s"),
+        None => "the clip's".to_owned(),
+    };
+    let Some((m, status)) = project.media().iter().zip(status).find(|(m, _)| m.id == id) else {
         return Err(failure(
             codes::INVALID_PROJECT,
-            format!("the clip's media {} isn't in the project", clip.media.0),
+            format!("{whose} media {} isn't in the project", id.0),
         ));
     };
     // A camera's pair: the table's other geometry, if it has one; an EAC
@@ -531,16 +571,22 @@ pub(crate) fn media<'p>(
     }
     match status {
         MediaStatus::Present => Ok(m),
-        MediaStatus::Missing => Err(about(
-            failure(
-                codes::MEDIA_OFFLINE,
-                format!(
-                    "the clip is offline: {} isn't there (relinking is M5's)",
-                    m.path.display()
+        MediaStatus::Missing => {
+            let which = match clip {
+                Some(c) => format!("clip {c}"),
+                None => "the clip".to_owned(),
+            };
+            Err(about(
+                failure(
+                    codes::MEDIA_OFFLINE,
+                    format!(
+                        "{which} is offline: {} isn't there (relinking is M5's)",
+                        m.path.display()
+                    ),
                 ),
-            ),
-            &m.path,
-        )),
+                &m.path,
+            ))
+        }
         MediaStatus::Changed(why) => {
             let message = format!(
                 "{} isn't the file the project added ({why}); {doing} it anyway",
@@ -553,8 +599,8 @@ pub(crate) fn media<'p>(
     }
 }
 
-/// Step 3's look at the clip's media's cap patch PNGs (M3.20), by the
-/// CLI's media rule, after [`media`]: each patched pole's file looked at
+/// Step 3's look at media `id`'s cap patch PNGs (M3.20), by the
+/// CLI's media rule, after [`media_of`]: each patched pole's file looked at
 /// as `file::media_status` looks at a media's (its size, then its first
 /// MiB), opened without waiting on it. A missing one, or one that is no
 /// file to read (a folder, a FIFO), fails `media_offline`, saying which;
@@ -568,10 +614,10 @@ pub(crate) fn media<'p>(
 /// with no caps. No error quotes a byte of the file.
 pub(crate) fn patches(
     project: &mut Project,
+    id: MediaId,
     doing: &str,
     warnings: &mut Vec<Warning>,
 ) -> Result<Option<Arc<CapsSpec>>, Failure> {
-    let id = project.the_clip().media;
     let Some(m) = project.media_by_id(id) else {
         return Err(failure(
             codes::INVALID_PROJECT,
@@ -753,11 +799,11 @@ fn superseded_message(path: &Path, s: &Superseded) -> String {
 }
 
 /// Step 4's changes to the project, made with its own edits so that its
-/// rules hold: `--preset`, and `--range` as a trim within the trim. The
-/// part of the sequence exported.
+/// rules hold: `--preset`. The part of the sequence exported, in its
+/// time: `--range`'s, which the export's job takes (m5-plan 4), within
+/// the sequence from 0 to its end, or all of it.
 fn changes(project: &mut Project, args: &RenderArgs) -> Result<TimeRange, Failure> {
     let sequence = project.the_sequence();
-    let clip = project.the_clip();
     let mut edits = Vec::new();
     if let Some(p) = args.preset {
         let output = match p {
@@ -776,7 +822,7 @@ fn changes(project: &mut Project, args: &RenderArgs) -> Result<TimeRange, Failur
             output,
         });
     }
-    let length = clip.duration();
+    let length = sequence.end();
     let mut range = TimeRange {
         start: Time::ZERO,
         end: length,
@@ -812,17 +858,6 @@ fn changes(project: &mut Project, args: &RenderArgs) -> Result<TimeRange, Failur
                 shown(range.end)
             )));
         }
-        let start = clip.source.start;
-        let trim = |t: Time| {
-            start
-                .checked_add(t)
-                .map_err(|e| out_of_range(format!("--range: {e}")))
-        };
-        edits.push(Edit::SetTrim {
-            clip: clip.id,
-            start: Some(trim(range.start)?),
-            end: Some(trim(range.end)?),
-        });
     }
     if !edits.is_empty() {
         project.apply(&edits).map_err(|e| {
