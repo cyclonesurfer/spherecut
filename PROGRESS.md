@@ -344,8 +344,17 @@ Built on `m5/export` from M5.1 (plan amendment 2; D122).
   expecting `add_clip` to be refused; it now follows M5.1's ops
   (`add_clip` applies, `remove_clip` of the only clip and `remove_track`
   of its track are refused, `set_link`'s example changes nothing here).
-  The media's two JPEG tests and agents' JPEG looks still fail on this
-  box (M5.1's note).
+  Export's `an_off_project_exports_the_same_bytes_as_m3` read the
+  file it relabels schema 3 as schema 4; it now reads today's schema,
+  and then misses its pin here: the export is 509e9c1b… at M5.1 and at
+  M5.2 alike (so M5.2 keeps a one-clip export's bytes), against the
+  pin's 6826b7f6…, through this box's libraries. M5.1's schema 5 left
+  core's `project_file` (six tests of schemas 2 to 4 and the schema 4
+  fixture), `project_edits` (`clips_are_one_in_m2`, 25 ops against 30)
+  and app's `source` test (a file "of schema 4") failing; they are not
+  M5.2's and are left for their owner. The media's two JPEG tests and
+  agents' JPEG looks still fail on this box (M5.1's note), which stops
+  `cargo xtask check`'s Tier 1 run at agents' `compare`.
 
 ## M4: stabilization (beside M3)
 
