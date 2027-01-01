@@ -314,11 +314,11 @@ fn saved_and_loaded(doc: &Doc, name: &str) -> (Project, String) {
 }
 
 /// Whether `back`, loaded from the file whose text is `text`, is the
-/// project `saved` as it was saved, in schema 4: the edit's source, its
-/// status and its evidence among it.
+/// project `saved` as it was saved, in the current schema: the edit's
+/// source, its status and its evidence among it.
 fn same_project(saved: &Project, back: &Project, text: &str) -> Result<(), String> {
-    if !text.contains("\"schema\": 4") {
-        return Err("the file isn't of schema 4".into());
+    if !text.contains(&format!("\"schema\": {},", file::SCHEMA)) {
+        return Err(format!("the file isn't of schema {}", file::SCHEMA));
     }
     if back != saved {
         let source = |p: &Project| p.media_by_id(p.the_clip().media).map(|m| m.source.clone());

@@ -100,7 +100,9 @@ fn media() {
 }
 
 #[test]
-fn clips_are_one_in_m2() {
+fn clips_go_where_no_clip_is() {
+    // M5.1 (D120): a track holds many clips, never overlapping; a
+    // sequence keeps at least one clip.
     let mut p = project();
     let track = p.the_sequence().tracks[0].id;
     let mut c = p.the_clip().clone();
@@ -121,19 +123,33 @@ fn clips_are_one_in_m2() {
             clip: c.clone(),
         }],
         0,
-        Code::Limit,
+        Code::Exists,
     );
     refused(
         &mut p,
         vec![Edit::AddClip {
             track: TrackId(999),
-            clip: c,
+            clip: c.clone(),
         }],
         0,
         Code::NotFound,
     );
     let id = clip(&p);
-    refused(&mut p, vec![Edit::RemoveClip { clip: id }], 0, Code::Limit);
+    refused(&mut p, vec![Edit::RemoveClip { clip: id }], 0, Code::Invalid);
+    // After the first clip's end, it goes in; then either may go.
+    c.at = p.the_clip().end();
+    let applied = p
+        .apply(&[Edit::AddClip {
+            track,
+            clip: c.clone(),
+        }])
+        .unwrap();
+    assert_eq!(p.the_sequence().tracks[0].clips.len(), 2);
+    let Edit::AddClip { clip: added, .. } = &applied.edits[0] else {
+        panic!("add_clip applies as add_clip");
+    };
+    p.apply(&[Edit::RemoveClip { clip: id }]).unwrap();
+    assert_eq!(p.the_clip().id, added.id);
 }
 
 #[test]
@@ -1024,6 +1040,38 @@ fn every_op_is_named_as_serde_writes_it() {
             clip: p.the_clip().clone(),
         },
         Edit::RemoveClip { clip: c },
+        Edit::SetClip {
+            clip: c,
+            at: Some(frame(1)),
+            start: None,
+            end: None,
+            track: None,
+        },
+        Edit::SetLink {
+            clip: c,
+            link: None,
+        },
+        Edit::AddTrack {
+            sequence: s,
+            track: Track {
+                id: TrackId::NEW,
+                kind: TrackKind::Audio,
+                clips: vec![],
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: None,
+        },
+        Edit::RemoveTrack {
+            track: TrackId(3),
+        },
+        Edit::SetTrack {
+            track: TrackId(3),
+            name: Some("x".into()),
+            muted: None,
+            locked: None,
+        },
         Edit::SetTrim {
             clip: c,
             start: None,
@@ -1117,8 +1165,9 @@ fn every_op_is_named_as_serde_writes_it() {
         },
     ];
     assert_eq!(samples.len(), Edit::OPS.len());
-    // M4.7's op is the 25th, last (design 3.5).
-    assert_eq!(Edit::OPS.len(), 25);
+    // M4.7's op is the last (design 3.5); M5.1's five come after
+    // remove_clip (D121), which makes 30.
+    assert_eq!(Edit::OPS.len(), 30);
     assert_eq!(Edit::OPS.last(), Some(&"set_stabilize"));
     // Control: the samples without it don't name every op.
     let named: Vec<&str> = samples[..samples.len() - 1].iter().map(Edit::op).collect();
