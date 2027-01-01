@@ -16,13 +16,15 @@
 //! ambiX in an `SA3D` box. A flat export hears ambiX as media's stereo
 //! decode does (two cardioids at ±90°), and any other layout as stereo.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use spherecut_audio::ambix::rotate_block;
 use spherecut_core::cancel::StopToken;
-use spherecut_core::project::{AudioChoice, Orientation, Output, Range};
+use spherecut_core::project::{
+    AudioChoice, ClipId, MediaId, Orientation, Output, Project, Range, TrackKind,
+};
 use spherecut_core::time::{Rational, Rounding, Time};
 use spherecut_media::audio::FfmpegAudio;
 use spherecut_media::backend::{AudioChunk, AudioDecode, AudioOutFormat, AudioRequest, NextAudio};
@@ -33,6 +35,7 @@ use spherecut_media::probe::{self, StreamKind};
 use spherecut_sphere::DQuat;
 
 use crate::error::{ExportError, Stage};
+use crate::plan::SequencePlan;
 use crate::warning::{Warning, codes};
 
 /// The sample rate the export encodes at, and then its movie timescale,
@@ -230,30 +233,15 @@ pub(crate) fn choose(
     if choice == AudioChoice::None {
         return Ok((None, warnings));
     }
-    let report = probe::probe(path)
-        .map_err(|e| ExportError::failed(Stage::Decode, None, format!("reading the audio: {e}")))?;
-    let audio: Vec<_> = report
-        .streams
-        .iter()
-        .filter(|s| s.kind == StreamKind::Audio)
-        .collect();
-    let is_ambix = |s: &&&probe::StreamInfo| {
-        s.audio.as_ref().is_some_and(|a| a.channels == 4)
-            && s.spherical
-                .spatial_audio
-                .as_ref()
-                .is_some_and(|sa| sa.is_ambix() && sa.ambisonic_order == 1)
-    };
-    let Some(stream) = audio.iter().find(is_ambix).or(audio.first()) else {
+    let Some((stream, ambix_source)) = stream_of(path)? else {
         warnings.push(Warning::new(codes::NO_AUDIO, "the clip has no audio"));
         return Ok((None, warnings));
     };
-    let ambix_source = is_ambix(&stream);
     let ambix = ambix_source && matches!(output, Output::Equirect { .. });
     let mut copy = None;
     if choice == AudioChoice::Copy {
         // Never interrupted: it reads only the file's header.
-        let opened = AudioCopy::open(path, stream.index, Arc::new(AtomicBool::new(false)));
+        let opened = AudioCopy::open(path, stream, Arc::new(AtomicBool::new(false)));
         match opened {
             Ok(_) if ambix_source && !ambix => warnings.push(Warning::new(
                 codes::AUDIO_ENCODED,
@@ -295,12 +283,191 @@ pub(crate) fn choose(
     }
     Ok((
         Some(Plan {
-            stream: stream.index,
+            stream,
             ambix,
             copy,
         }),
         warnings,
     ))
+}
+
+/// The audio stream of `path` an export takes, by its index, and whether
+/// it is first-order ambiX: its first-order ambiX stream where it has
+/// one, else its first audio stream; `None` for a file with no audio.
+fn stream_of(path: &Path) -> Result<Option<(usize, bool)>, ExportError> {
+    let report = probe::probe(path)
+        .map_err(|e| ExportError::failed(Stage::Decode, None, format!("reading the audio: {e}")))?;
+    let audio: Vec<_> = report
+        .streams
+        .iter()
+        .filter(|s| s.kind == StreamKind::Audio)
+        .collect();
+    let is_ambix = |s: &&&probe::StreamInfo| {
+        s.audio.as_ref().is_some_and(|a| a.channels == 4)
+            && s.spherical
+                .spatial_audio
+                .as_ref()
+                .is_some_and(|sa| sa.is_ambix() && sa.ambisonic_order == 1)
+    };
+    Ok(audio
+        .iter()
+        .find(is_ambix)
+        .or(audio.first())
+        .map(|s| (s.index, is_ambix(&s))))
+}
+
+/// A clip a sequence's export hears (m5-plan 4, D122): a clip on an
+/// unmuted audio track, or a clip on an unmuted video track with no link
+/// (a linked video clip is heard through its audio clip), over its span
+/// within the export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Heard {
+    pub clip: ClipId,
+    pub media: MediaId,
+    pub path: PathBuf,
+    /// Its media's audio stream, by index ([`stream_of`]).
+    pub stream: usize,
+    /// That stream is first-order ambiX.
+    pub ambix: bool,
+    /// The clip's media times heard.
+    pub source: Range,
+    /// The export's samples at [`RATE`] it fills: from `first`, `count`
+    /// of them, each end rounded once from its exact time in the export
+    /// (never from the clip before it), so that no cut drifts.
+    pub first: u64,
+    pub count: u64,
+}
+
+/// The sample at [`RATE`] that export time `t` falls on.
+fn export_sample(t: Time) -> Result<u64, ExportError> {
+    Ok(u64::try_from(sample(t, RATE)?).unwrap_or(0))
+}
+
+/// The samples at [`RATE`] in `length`, rounded once.
+pub(crate) fn samples_in(length: Time) -> Result<u64, ExportError> {
+    export_sample(length)
+}
+
+/// A sequence's mixed audio: its plan and the clips it hears, or `None`
+/// for none, with the warnings.
+pub(crate) type Mix = (Option<(Plan, Vec<Heard>)>, Vec<Warning>);
+
+/// What the export of a sequence that isn't M2's one clip at 0 does with
+/// its audio for `choice` into `output` (m5-plan 4, D122): `None` for no
+/// audio, else AAC at 48 kHz, the sum of every clip it hears
+/// ([`Heard`]), silence elsewhere, a media without audio adding
+/// nothing; first-order ambiX (four channels) only when every clip it
+/// hears is ambiX and the output is 360, else stereo, with a
+/// [`codes::STEREO_MIX`] warning where some of them are ambiX in a 360
+/// output. Copy can't join clips, so it is AAC with an
+/// [`codes::AUDIO_MIXED`] warning. The plan's `stream` is the first
+/// clip's.
+pub(crate) fn choose_mix(
+    project: &Project,
+    plan: &SequencePlan,
+    choice: AudioChoice,
+    output: &Output,
+) -> Result<Mix, ExportError> {
+    let mut warnings = Vec::new();
+    if choice == AudioChoice::None {
+        return Ok((None, warnings));
+    }
+    if choice == AudioChoice::Copy {
+        warnings.push(Warning::new(
+            codes::AUDIO_MIXED,
+            "the sequence's audio is mixed from its clips and encoded as AAC: a copy can't \
+             join clips",
+        ));
+    }
+    let span = plan.span();
+    let sequence = project.the_sequence();
+    let mut streams: Vec<(MediaId, Option<(usize, bool)>)> = Vec::new();
+    let mut heard = Vec::new();
+    let in_export = |t: Time| -> Result<u64, ExportError> {
+        let t = t.clamp(span.start, span.end);
+        export_sample(
+            t.checked_sub(span.start)
+                .map_err(|e| ExportError::Invalid(format!("the sequence's audio: {e}")))?,
+        )
+    };
+    for track in &sequence.tracks {
+        if track.muted {
+            continue;
+        }
+        for c in &track.clips {
+            if track.kind == TrackKind::Video && c.link.is_some() {
+                continue;
+            }
+            let (from, to) = (c.at.max(span.start), c.end().min(span.end));
+            if from >= to {
+                continue;
+            }
+            let Some(media) = project.media_by_id(c.media) else {
+                return Err(ExportError::Invalid(format!(
+                    "clip {}'s media {} isn't in the project",
+                    c.id, c.media
+                )));
+            };
+            let stream = match streams.iter().find(|(m, _)| *m == c.media) {
+                Some((_, s)) => *s,
+                None => {
+                    let s = stream_of(&media.path)?;
+                    streams.push((c.media, s));
+                    s
+                }
+            };
+            let Some((stream, ambix)) = stream else {
+                continue;
+            };
+            let (first, last) = (in_export(from)?, in_export(to)?);
+            if last <= first {
+                continue;
+            }
+            heard.push(Heard {
+                clip: c.id,
+                media: c.media,
+                path: media.path.clone(),
+                stream,
+                ambix,
+                source: Range {
+                    start: c.source_time(from),
+                    end: c.source_time(to),
+                },
+                first,
+                count: last - first,
+            });
+        }
+    }
+    heard.sort_by_key(|h| (h.first, h.clip));
+    let Some(lead) = heard.first() else {
+        warnings.push(Warning::new(
+            codes::NO_AUDIO,
+            "no clip the sequence plays has audio",
+        ));
+        return Ok((None, warnings));
+    };
+    let sphere = matches!(output, Output::Equirect { .. });
+    let ambix = sphere && heard.iter().all(|h| h.ambix);
+    if sphere
+        && !ambix
+        && heard.iter().any(|h| h.ambix)
+        && let Some(h) = heard.iter().find(|h| !h.ambix)
+    {
+        warnings.push(Warning::new(
+            codes::STEREO_MIX,
+            format!(
+                "the sequence's audio is mixed to stereo: clip {}'s media has no first-order \
+                 ambiX, and ambiX is kept only when every clip heard has it",
+                h.clip
+            ),
+        ));
+    }
+    let plan = Plan {
+        stream: lead.stream,
+        ambix,
+        copy: None,
+    };
+    Ok((Some((plan, heard)), warnings))
 }
 
 /// The sample `t` falls on, at `rate`.
@@ -312,11 +479,13 @@ fn sample(t: Time, rate: u32) -> Result<i64, ExportError> {
 }
 
 /// The trim's audio, handed to the writer as far as each video frame
-/// needs: decoded for the encoder, or copied.
+/// needs: decoded for the encoder, or copied; or a sequence's clips
+/// mixed for the encoder.
 #[derive(Debug)]
 pub(crate) enum Feed {
     Decode(Decoded),
     Copy(Copying),
+    Mix(Mixed),
 }
 
 impl Feed {
@@ -341,17 +510,38 @@ impl Feed {
         }
     }
 
+    /// A sequence's `heard` clips mixed for `plan` (which encodes), over
+    /// `total` samples at [`RATE`] (m5-plan 4, D122): each clip's decoder
+    /// opens as the mix reaches its first sample.
+    pub fn mix(plan: &Plan, parts: Vec<Part>, total: u64, interrupt: Arc<AtomicBool>) -> Feed {
+        let mut parts = parts;
+        parts.sort_by_key(|p| (p.heard.first, p.heard.clip));
+        Feed::Mix(Mixed {
+            settings: plan.settings(),
+            channels: usize::from(plan.channels()),
+            ambix: plan.ambix,
+            total,
+            pushed: 0,
+            parts,
+            next: 0,
+            open: Vec::new(),
+            interrupt,
+            ended_at: None,
+        })
+    }
+
     /// The writer's audio track.
     pub fn track(&self) -> AudioTrack<'_> {
         match self {
             Feed::Decode(d) => AudioTrack::Encode(&d.settings),
             Feed::Copy(c) => AudioTrack::Copy(&c.copy),
+            Feed::Mix(m) => AudioTrack::Encode(&m.settings),
         }
     }
 
     pub fn rate(&self) -> u32 {
         match self {
-            Feed::Decode(_) => RATE,
+            Feed::Decode(_) | Feed::Mix(_) => RATE,
             Feed::Copy(c) => c.copy.rate(),
         }
     }
@@ -361,6 +551,7 @@ impl Feed {
         match self {
             Feed::Decode(d) => d.total,
             Feed::Copy(c) => c.total,
+            Feed::Mix(m) => m.total,
         }
     }
 
@@ -377,6 +568,12 @@ impl Feed {
             Feed::Copy(c) => c.ended_at.map(|s| {
                 format!(
                     "the clip's audio ends {:.3} s into the export, and so does the copy",
+                    at(s)
+                )
+            }),
+            Feed::Mix(m) => m.ended_at.map(|(clip, s)| {
+                format!(
+                    "clip {clip}'s audio ends {:.3} s into the export: silence after",
                     at(s)
                 )
             }),
@@ -399,6 +596,7 @@ impl Feed {
         match self {
             Feed::Decode(d) => d.feed(writer, upto, token),
             Feed::Copy(c) => c.feed(writer, upto, token),
+            Feed::Mix(m) => m.feed(writer, upto, token),
         }
     }
 }
@@ -673,5 +871,239 @@ impl Decoded {
             Some(self.time()),
             format!("the audio: {message}"),
         )
+    }
+}
+
+/// A heard clip as the mix reads it: where its file's clip axis starts
+/// (the video's first frame, as its media's decoder opened), and how its
+/// ambiX field turns with the picture, when the mix keeps ambiX.
+#[derive(Debug, Clone)]
+pub(crate) struct Part {
+    pub heard: Heard,
+    pub origin: Time,
+    pub turn: Option<Turn>,
+}
+
+/// The samples the mix sums at a time.
+const MIX_BLOCK: u64 = 4096;
+
+/// A sequence's clips mixed at [`RATE`] for the encoder (m5-plan 4, D122).
+#[derive(Debug)]
+pub(crate) struct Mixed {
+    settings: AudioSettings,
+    channels: usize,
+    /// Four channels of first-order ambiX, each clip's read unmixed.
+    ambix: bool,
+    /// Output samples in all: the export's span at [`RATE`].
+    total: u64,
+    /// Output samples pushed so far.
+    pushed: u64,
+    /// By first sample: those before `next` are open or done.
+    parts: Vec<Part>,
+    next: usize,
+    open: Vec<Reading>,
+    interrupt: Arc<AtomicBool>,
+    /// The first clip whose audio ended before its span, and where in the
+    /// export.
+    ended_at: Option<(ClipId, u64)>,
+}
+
+/// One heard clip's audio as the mix reads it.
+#[derive(Debug)]
+struct Reading {
+    part: Part,
+    dec: FfmpegAudio,
+    channels: usize,
+    /// What is left of the last chunk, and where in it.
+    held: Option<(AudioChunk, usize)>,
+    /// The sample the next chunk starts at, on the clip's axis.
+    next: i64,
+    /// The clip's first sample heard, on the clip's axis.
+    first: i64,
+    /// Samples given to the mix so far.
+    given: u64,
+    /// The stream ended, after this many samples given.
+    ended: Option<u64>,
+}
+
+impl Reading {
+    fn open(
+        part: &Part,
+        channels: usize,
+        ambix: bool,
+        interrupt: Arc<AtomicBool>,
+        token: &StopToken,
+    ) -> Result<Reading, ExportError> {
+        let h = &part.heard;
+        let failed = |e: &dyn std::fmt::Display| {
+            ExportError::failed(Stage::Decode, None, format!("clip {}'s audio: {e}", h.clip))
+        };
+        let req = AudioRequest {
+            stream: Some(h.stream),
+            out: AudioOutFormat {
+                rate: RATE,
+                channels: channels as u16,
+            },
+            origin: Some(part.origin),
+            interrupt,
+        };
+        let open = if ambix {
+            FfmpegAudio::open_unmixed(&h.path, &req)
+        } else {
+            FfmpegAudio::open(&h.path, &req)
+        };
+        let mut dec = open.map_err(|e| failed(&e))?;
+        let got = usize::from(dec.info().channels);
+        if got != channels {
+            return Err(failed(&format!(
+                "it decodes {got} channels, not {channels}"
+            )));
+        }
+        let first = sample(h.source.start, RATE)?;
+        dec.seek(h.source.start, token).map_err(|e| failed(&e))?;
+        Ok(Reading {
+            part: part.clone(),
+            dec,
+            channels,
+            held: None,
+            next: first,
+            first,
+            given: 0,
+            ended: None,
+        })
+    }
+
+    /// The export's sample after the clip's last.
+    fn end(&self) -> u64 {
+        self.part.heard.first + self.part.heard.count
+    }
+
+    /// The clip's next `n` samples added into `out` (`n` frames of the
+    /// mix's channels), silence once its stream has ended; turned first
+    /// by its `turn` from the first sample's clip time to the next
+    /// block's, as a turning feed's are. `false` when stopped.
+    fn add(&mut self, out: &mut [f32], n: usize, token: &StopToken) -> Result<bool, ExportError> {
+        let ch = self.channels;
+        let mut got: Vec<f32> = Vec::with_capacity(n * ch);
+        while got.len() < n * ch {
+            let want = n - got.len() / ch;
+            let (chunk, at) = match self.held.take() {
+                Some(h) => h,
+                None if self.ended.is_some() => {
+                    got.resize(n * ch, 0.0);
+                    break;
+                }
+                None => match self.dec.next_chunk(token) {
+                    Ok(NextAudio::Chunk(c)) => {
+                        if c.start != self.next {
+                            return Err(self.failed(format!(
+                                "a chunk at sample {} where {} should be",
+                                c.start, self.next
+                            )));
+                        }
+                        self.next += (c.data.len() / ch.max(1)) as i64;
+                        (c, 0)
+                    }
+                    Ok(NextAudio::End) => {
+                        self.ended = Some(self.given + (got.len() / ch) as u64);
+                        continue;
+                    }
+                    Ok(NextAudio::Stopped) => return Ok(false),
+                    Err(_) if token.is_stopped() => return Ok(false),
+                    Err(e) => return Err(self.failed(e.to_string())),
+                },
+            };
+            let frames = chunk.data.len() / ch.max(1);
+            let k = (frames - at).min(want);
+            got.extend_from_slice(&chunk.data[at * ch..(at + k) * ch]);
+            if at + k < frames {
+                self.held = Some((chunk, at + k));
+            }
+        }
+        if let Some(turn) = &self.part.turn
+            && ch == 4
+        {
+            let time = |k: u64| (self.first as f64 + k as f64) / f64::from(RATE);
+            let (from, to) = (time(self.given), time(self.given + n as u64));
+            let mut frames: Vec<[f32; 4]> = got.as_chunks::<4>().0.to_vec();
+            rotate_block(&mut frames, turn.at(from), turn.at(to));
+            got = frames.concat();
+        }
+        for (o, g) in out.iter_mut().zip(&got) {
+            *o += g;
+        }
+        self.given += n as u64;
+        Ok(true)
+    }
+
+    fn failed(&self, message: String) -> ExportError {
+        let at = Rational::new((self.part.heard.first + self.given) as i64, i64::from(RATE))
+            .map_or(Time::ZERO, Time::seconds);
+        ExportError::failed(
+            Stage::Decode,
+            Some(at),
+            format!("clip {}'s audio: {message}", self.part.heard.clip),
+        )
+    }
+}
+
+impl Mixed {
+    /// Push the mix up to output sample `upto` (at most the total).
+    /// `false` when stopped.
+    fn feed(
+        &mut self,
+        writer: &mut Mp4Writer,
+        upto: u64,
+        token: &StopToken,
+    ) -> Result<bool, ExportError> {
+        let upto = upto.min(self.total);
+        while self.pushed < upto {
+            let n = (upto - self.pushed).min(MIX_BLOCK);
+            let end = self.pushed + n;
+            while let Some(p) = self.parts.get(self.next)
+                && p.heard.first < end
+            {
+                let r = Reading::open(p, self.channels, self.ambix, self.interrupt.clone(), token)?;
+                self.open.push(r);
+                self.next += 1;
+            }
+            let ch = self.channels;
+            let mut mix = vec![0.0f32; n as usize * ch];
+            for r in &mut self.open {
+                let (a, b) = (r.part.heard.first.max(self.pushed), r.end().min(end));
+                if a >= b {
+                    continue;
+                }
+                let off = (a - self.pushed) as usize;
+                let len = (b - a) as usize;
+                if !r.add(&mut mix[off * ch..(off + len) * ch], len, token)? {
+                    return Ok(false);
+                }
+            }
+            for r in &self.open {
+                if let Some(given) = r.ended
+                    && given < r.part.heard.count
+                    && self.ended_at.is_none()
+                {
+                    self.ended_at = Some((r.part.heard.clip, r.part.heard.first + given));
+                }
+            }
+            self.open.retain(|r| r.end() > end);
+            let planar: Vec<Vec<f32>> = (0..ch)
+                .map(|c| mix.iter().skip(c).step_by(ch).copied().collect())
+                .collect();
+            writer.push_audio(&planar).map_err(|e| {
+                let stage = if matches!(e, EncodeError::Write(_)) {
+                    Stage::File
+                } else {
+                    Stage::Encode
+                };
+                let at = Rational::new(self.pushed as i64, i64::from(RATE))
+                    .map_or(Time::ZERO, Time::seconds);
+                ExportError::failed(stage, Some(at), format!("the audio: {e}"))
+            })?;
+            self.pushed = end;
+        }
+        Ok(true)
     }
 }

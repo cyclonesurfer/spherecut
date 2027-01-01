@@ -931,7 +931,8 @@ project's frames; a file's report warnings and damage in `probe`'s
 (`free_space_unknown`) and a finished `job`'s `report` (`h264_level_6`,
 `no_audio`, `audio_encoded` (since M4.9 also for a 360 project's
 ambiX copy that turns with the picture, D111), `ambix_not_turned`
-(never given since M4.9), `audio_ends_early`,
+(never given since M4.9), `audio_ends_early`, `audio_mixed` and
+`stereo_mix` (M5.2, a sequence's mix),
 `lens_short`, `not_stabilized`); `not_stabilized` (M4.8) also in `look`,
 `compare` and `check` of a project whose media asks for stabilisation
 that can't be applied.

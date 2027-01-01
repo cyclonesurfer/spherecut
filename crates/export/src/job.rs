@@ -10,7 +10,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use spherecut_core::cancel::StopSource;
-use spherecut_core::project::{Codec, EncoderChoice, ExportSettings, Project};
+use spherecut_core::project::{Codec, EncoderChoice, ExportSettings, Project, Range};
 use spherecut_core::time::{FrameRate, Time};
 use spherecut_media::backend::VaapiDrain;
 use spherecut_media::encode::has_encoder;
@@ -24,7 +24,7 @@ use crate::encoder::{EncoderKind, EncoderSetup};
 use crate::error::ExportError;
 use crate::pace::Pace;
 use crate::pipeline;
-use crate::plan::FramePlan;
+use crate::plan::SequencePlan;
 use crate::preset::Preset;
 use crate::warning::Warning;
 
@@ -48,6 +48,10 @@ pub struct ExportJob {
     /// How to export: the sequence's own choices, or flags' overrides of
     /// them for this run.
     pub settings: ExportSettings,
+    /// The part of the sequence to export, in its time (`--range`, an
+    /// agent's `range`): `None` for all of it, from 0 to its end. A range
+    /// past the sequence's end is held to it.
+    pub range: Option<Range>,
     /// Export 8-bit even from a 10-bit source (section 8.3).
     pub eight_bit: bool,
     /// Render at [`Preset::draft_size`] with the encoder's fastest
@@ -257,6 +261,7 @@ impl ExportJob {
             exact: false,
             overwrite: false,
             settings,
+            range: None,
             eight_bit: false,
             draft: false,
             decoder: Decoder::Auto,
@@ -500,7 +505,7 @@ impl Shared {
 #[derive(Debug)]
 pub struct Prepared {
     pub preset: Preset,
-    pub plan: FramePlan,
+    pub plan: SequencePlan,
     node: RenderNode,
     encoders: Encoders,
 }
@@ -513,25 +518,32 @@ impl Prepared {
 }
 
 /// The checks that need no file or device: the sequence's output is a
-/// preset, its trim has frames, an encoder for its codec is there.
+/// preset, every clip's media is in the project, the sequence (or the
+/// job's range of it) has frames, an encoder for its codec is there.
 pub fn prepare(job: &ExportJob) -> Result<Prepared, ExportError> {
     let sequence = job.project.the_sequence();
-    // A sequence of clips exports from M5.2 on (m5-plan 4).
-    let clip = job
-        .project
-        .single_clip("the export")
-        .map_err(|p| ExportError::Invalid(p.message))?;
-    if job.project.media_by_id(clip.media).is_none() {
-        return Err(ExportError::Invalid(format!(
-            "the clip's media {} isn't in the project",
-            clip.media.0
-        )));
+    let single = job.project.single_clip("the export").is_ok();
+    for clip in sequence.tracks.iter().flat_map(|t| &t.clips) {
+        if job.project.media_by_id(clip.media).is_none() {
+            let whose = if single {
+                "the clip's".to_owned()
+            } else {
+                format!("clip {}'s", clip.id)
+            };
+            return Err(ExportError::Invalid(format!(
+                "{whose} media {} isn't in the project",
+                clip.media.0
+            )));
+        }
     }
     let preset = Preset::of(&sequence.output).ok_or_else(|| {
         let (w, h) = sequence.output.size();
         ExportError::Invalid(format!("{w}x{h} isn't one of the export presets"))
     })?;
-    let plan = FramePlan::new(clip.source, sequence.rate)?;
+    // The frames the sequence shows, a clip's picture ending with its
+    // trim: a camera's pair that ends earlier is found as the export opens
+    // its decoders (`pipeline::run`).
+    let plan = SequencePlan::new(sequence, job.range, &|_| None)?;
     let node = render_node(&job.gpu);
     let size = if job.draft {
         preset.draft_size()
@@ -560,16 +572,7 @@ pub fn prepare(job: &ExportJob) -> Result<Prepared, ExportError> {
 /// and the finished one, both on the disk until the first is removed
 /// (m2-plan section 8.6). It reads the source's audio to know its rate.
 pub fn needed_bytes(job: &ExportJob, prepared: &Prepared) -> Result<u64, ExportError> {
-    let sequence = job.project.the_sequence();
-    let media = job
-        .project
-        .media_by_id(job.project.the_clip().media)
-        .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
-    let turns = crate::audio::turns(&sequence.output, || {
-        crate::stabilize::applied(media).stab.is_some()
-    });
-    let (audio, _) =
-        crate::audio::choose(&media.path, job.settings.audio, &sequence.output, turns)?;
+    let (audio, _) = audio_of(job, &prepared.plan)?;
     Ok(crate::pipeline::needed(
         job,
         prepared.preset,
@@ -596,21 +599,36 @@ pub struct Planned {
 /// ends before the trim exports fewer frames than it says, ending where
 /// that lens ends (M3 plan amendment 6).
 pub fn planned(job: &ExportJob, prepared: &Prepared) -> Result<Planned, ExportError> {
-    let sequence = job.project.the_sequence();
-    let media = job
-        .project
-        .media_by_id(job.project.the_clip().media)
-        .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
-    let turns = crate::audio::turns(&sequence.output, || {
-        crate::stabilize::applied(media).stab.is_some()
-    });
-    let (audio, warnings) =
-        crate::audio::choose(&media.path, job.settings.audio, &sequence.output, turns)?;
+    let (audio, warnings) = audio_of(job, &prepared.plan)?;
     Ok(Planned {
         file: crate::pipeline::expected(job, prepared.preset, &prepared.plan, audio.as_ref()),
         audio_bits: audio.as_ref().map(crate::audio::Plan::bits),
         warnings,
     })
+}
+
+/// The audio `job` would export over `plan`, read from its files' headers
+/// alone: M2's one clip at 0 as `audio::choose` finds it (copied where
+/// it can be), any other sequence's heard clips mixed
+/// (`audio::choose_mix`).
+fn audio_of(
+    job: &ExportJob,
+    plan: &SequencePlan,
+) -> Result<(Option<crate::audio::Plan>, Vec<Warning>), ExportError> {
+    let sequence = job.project.the_sequence();
+    if let Ok(clip) = job.project.single_clip("the export") {
+        let media = job
+            .project
+            .media_by_id(clip.media)
+            .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
+        let turns = crate::audio::turns(&sequence.output, || {
+            crate::stabilize::applied(media).stab.is_some()
+        });
+        return crate::audio::choose(&media.path, job.settings.audio, &sequence.output, turns);
+    }
+    let (chosen, warnings) =
+        crate::audio::choose_mix(&job.project, plan, job.settings.audio, &sequence.output)?;
+    Ok((chosen.map(|(a, _)| a), warnings))
 }
 
 /// A running export. Dropping it cancels the export and waits for it.

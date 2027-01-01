@@ -103,6 +103,14 @@ pub mod codes {
     /// it). The message says which (M4.8, design 4.6; frame's and agents'
     /// code too).
     pub const NOT_STABILIZED: &str = "not_stabilized";
+    /// Copy was asked for a sequence that isn't one clip at its start:
+    /// its clips' audio is mixed and encoded as AAC, since a copy can't
+    /// join clips (m5-plan 4, D122).
+    pub const AUDIO_MIXED: &str = "audio_mixed";
+    /// A 360 export of a sequence some of whose heard clips have
+    /// first-order ambiX and some don't: the mix is stereo, and the
+    /// message names a clip without it (m5-plan 4, D122).
+    pub const STEREO_MIX: &str = "stereo_mix";
 
     pub const ALL: &[&str] = &[
         STEREO_LEFT_EYE,
@@ -117,6 +125,8 @@ pub mod codes {
         FREE_SPACE_UNKNOWN,
         LENS_SHORT,
         NOT_STABILIZED,
+        AUDIO_MIXED,
+        STEREO_MIX,
     ];
 }
 

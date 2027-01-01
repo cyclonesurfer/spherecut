@@ -72,6 +72,33 @@ pub struct YuvImage {
 }
 
 impl YuvImage {
+    /// Black at `size` in `layout`, as the pass renders a target of zeros:
+    /// Y at 16 and Cb and Cr at 128 (64 and 512 at 10 bits), in limited
+    /// range. An export's gap between clips is this (m5-plan 4). `Invalid`
+    /// where [`YuvShape::new`] is.
+    pub fn black(layout: YuvLayout, size: (u32, u32)) -> Result<YuvImage, RenderError> {
+        let shape = YuvShape::new(layout, size)?;
+        let mut data = vec![0u8; shape.bytes as usize];
+        let scale = 1u16 << (layout.bits() - 8);
+        let (y, c) = (16 * scale, 128 * scale);
+        let shift = if layout == YuvLayout::P010 { 6 } else { 0 };
+        for (k, plane) in shape.planes.iter().enumerate() {
+            let code = if k == 0 { y } else { c } << shift;
+            for row in 0..plane.rows {
+                let start = (plane.offset + u64::from(row) * u64::from(plane.stride)) as usize;
+                let bytes = &mut data[start..start + plane.row_bytes as usize];
+                if layout.sample_bytes() == 1 {
+                    bytes.fill(code as u8);
+                } else {
+                    for pair in bytes.chunks_exact_mut(2) {
+                        pair.copy_from_slice(&code.to_le_bytes());
+                    }
+                }
+            }
+        }
+        Ok(YuvImage { shape, data })
+    }
+
     /// Sample `(x, y)` of plane `p`: 0 Y, 1 Cb, 2 Cr, in that plane's
     /// samples.
     pub fn sample(&self, p: usize, x: u32, y: u32) -> u32 {
@@ -1188,6 +1215,23 @@ pub fn srgb_eotf(v: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn black_is_the_pass_s_codes_for_zero_in_every_layout() {
+        for layout in YuvLayout::ALL {
+            let black = YuvImage::black(layout, (8, 4)).unwrap();
+            let scale = 1 << (layout.bits() - 8);
+            for (x, y) in [(0, 0), (7, 3), (3, 1)] {
+                assert_eq!(black.sample(0, x, y), 16 * scale, "{}", layout.name());
+            }
+            for p in [1, 2] {
+                for (x, y) in [(0, 0), (3, 1)] {
+                    assert_eq!(black.sample(p, x, y), 128 * scale, "{}", layout.name());
+                }
+            }
+        }
+        assert!(YuvImage::black(YuvLayout::I420, (6, 4)).is_err());
+    }
 
     #[test]
     fn pngs_round_trip_at_both_depths() {

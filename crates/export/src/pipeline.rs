@@ -20,8 +20,8 @@ use spherecut_core::brand::APP_NAME;
 use spherecut_core::cancel::{StopSource, StopToken};
 use spherecut_core::fs::{SWEEP_AGE, follow_links, free_space, sweep_temp_files};
 use spherecut_core::project::{
-    CapMode, Codec, DualFisheye, Gains, Media, Output, Range, Source as MediaSource, Target,
-    ViewAnim,
+    CapMode, Clip, ClipId, Codec, DualFisheye, Gains, Media, MediaId, Output, Range, Sequence,
+    Source as MediaSource, Target, ViewAnim,
 };
 use spherecut_core::time::Time;
 use spherecut_media::backend::{
@@ -55,7 +55,7 @@ use crate::job::{
     StabSeen, StageTimes, panic_text,
 };
 use crate::pace::Pace;
-use crate::plan::{self, FramePlan};
+use crate::plan::{self, Segment, SequencePlan, Shot};
 use crate::preset::Preset;
 use crate::source;
 use crate::warning::{Warning, codes, lens_label, lens_short_words};
@@ -82,15 +82,19 @@ const RENDERED_AHEAD: usize = 2;
 /// How often the encode stage looks at the stop while it waits.
 const POLL: Duration = Duration::from_millis(50);
 
-/// The source frames shown at output frame `n`.
+/// The source frames shown at output frame `n`, of the plan's segment
+/// `seg`.
 struct Held {
     n: u64,
+    seg: usize,
     frames: Frames,
 }
 
 /// What a [`Held`] holds: an equirect source's one frame, or a camera's
-/// pair's two at one clip time, by their place in the source's tracks.
+/// pair's two at one clip time, by their place in the source's tracks;
+/// or nothing, a gap in the sequence, which renders black.
 enum Frames {
+    Gap,
     One(Arc<VideoFrame>),
     Pair([Arc<VideoFrame>; 2]),
 }
@@ -112,18 +116,29 @@ enum Ended {
     Failed(ExportError),
 }
 
-/// What the render stage needs of the project.
+/// What the render stage needs of the project for each segment of the
+/// plan, and what every frame shares.
+#[derive(Clone)]
+struct Looks {
+    /// By segment: its clip's look, `None` for a gap.
+    shots: Vec<Option<Arc<Look>>>,
+    /// The size each frame renders at: the output's, or `--draft`'s.
+    size: (u32, u32),
+    yuv: YuvLayout,
+    pace: Option<Arc<Pace>>,
+}
+
+/// What the render stage needs of the project to render one clip: its
+/// view, and its media's picture.
 #[derive(Clone)]
 struct Look {
+    /// The media, whose caps the renderer holds while its clips render.
+    media: MediaId,
     anim: ViewAnim,
     targets: Vec<Target>,
     output: Output,
-    /// The size each frame renders at: the output's, or `--draft`'s.
-    size: (u32, u32),
     blur: bool,
     opts: StillOptions,
-    yuv: YuvLayout,
-    pace: Option<Arc<Pace>>,
     /// A camera's pair's rig and gains; `None` for an equirect source.
     pair: Option<PairLook>,
     /// The media's stabilisation (M4.8, design 4.2): `S` at each held
@@ -253,25 +268,23 @@ impl PairLook {
     }
 }
 
-/// The whole export, on the job's thread: the decoder and the audio
-/// chosen, then the video with each of `encoders` in turn until one
-/// lasts past its first second (section 8.3), then the last pass and the
-/// checks.
+/// The whole export, on the job's thread: each media the plan shows set
+/// up once (m5-plan 4, D122), and the audio chosen, then the video with
+/// each of `encoders` in turn until one lasts past its first second
+/// (section 8.3), then the last pass and the checks.
 pub(crate) fn run(
     job: &ExportJob,
     preset: Preset,
-    plan: FramePlan,
+    plan: SequencePlan,
     node: &RenderNode,
     encoders: &Encoders,
     shared: &Shared,
     stop: &StopSource,
 ) -> Result<Report, ExportError> {
     let sequence = job.project.the_sequence();
-    let clip = job.project.the_clip();
-    let media = job
-        .project
-        .media_by_id(clip.media)
-        .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
+    // M2's shape, one clip at 0, exports as it did: its words name no
+    // clip, and its audio may be copied.
+    let single = job.project.single_clip("the export").is_ok();
     let folder = folder(&job.output, job.exact)?;
     // What an export or a frame killed in this folder left (D16).
     match sweep_temp_files(&folder, SWEEP_AGE) {
@@ -293,103 +306,61 @@ pub(crate) fn run(
     if stop.is_shut_down() {
         return Err(ExportError::Cancelled);
     }
-    // The file once, before any decoder opens: what every surface refuses
-    // is refused here too, for a library's caller (`source::refusal`), and
-    // a pair's decode path is chosen from its first lens's format.
-    let report = backend.probe(&media.path).map_err(|e| {
-        if stop.is_shut_down() {
-            return ExportError::Cancelled;
-        }
-        ExportError::failed(
-            Stage::Decode,
-            None,
-            format!("reading {}: {e}", media.path.display()),
-        )
-    })?;
-    if let Some(r) = source::refusal(media, &report) {
-        return Err(ExportError::Invalid(r.message(&media.path)));
-    }
-    // The media's caps, their PNGs read here on the export's own thread
-    // whoever started it (never in `prepare` nor before `Export::start`'s
-    // spawn), before any decoder opens: a patch that can't be drawn
-    // refuses the export as the media's refusals do.
-    let caps = caps_of(media)?;
-    // The media's stabilisation, before any decoder opens: what can't be
-    // applied is a warning, never a failed export (design 4.2).
-    let applied = crate::stabilize::applied(media);
-    if stop.is_shut_down() {
-        return Err(ExportError::Cancelled);
-    }
-    let pair = match &media.source {
-        MediaSource::DualFisheye(d) => Some(d.as_ref()),
-        _ => None,
-    };
-    // Lens k is the stream `tracks[k]` names, never stream k (amendment
-    // 12's R2); lens 0 is the media's video stream, whose timing the clip
-    // follows.
-    let streams: Vec<u32> = match pair {
-        Some(d) => d.tracks.to_vec(),
-        None => vec![media.video.stream],
-    };
-    // `frame --decoder auto`'s choice (amendment 2 item 25), or for a pair
-    // K1's (amendment 4).
-    let (decode, decode_skipped) = decode_choice(job, pair.is_some(), &report, streams[0], node);
-    if let Some(f) = &decode_skipped {
-        shared.decode_fell_back(f.clone());
-    }
-    let requests: Vec<VideoRequest> = streams
+    // Doctor's decode checks, run once for every camera's pair among the
+    // media when the job carries none and `auto` needs them.
+    let pairs = plan
+        .media()
         .iter()
-        .map(|&stream| video_request(job, stream, decode.clone(), stop))
-        .collect();
-    let open = |place: usize| {
-        #[cfg(test)]
-        fault::opened();
-        backend
-            .open_video(&media.path, &requests[place])
-            .map_err(|e| {
-                if stop.is_shut_down() {
-                    return ExportError::Cancelled;
-                }
-                // Before the rig, a lens is named by its track alone, as
-                // the window names it while it has no rig.
-                let what = match pair {
-                    Some(_) => format!("{} of {}", lens_label(None, place), media.path.display()),
-                    None => media.path.display().to_string(),
-                };
-                ExportError::failed(Stage::Decode, None, format!("opening {what}: {e}"))
-            })
+        .filter_map(|m| job.project.media_by_id(*m))
+        .filter(|m| matches!(m.source, MediaSource::DualFisheye(_)))
+        .count();
+    let checks = match &job.decode_checks {
+        None if pairs > 1 && job.decoder == Decoder::Auto => {
+            Some(doctor::decode_checks(&node.path).into())
+        }
+        c => c.clone(),
     };
-    // Both of a pair's decoders, together: after an encoder fails in its
-    // first second, both open again.
-    let open_all = || (0..streams.len()).map(open).collect::<Result<Vec<_>, _>>();
-    let first = open_all()?;
-    let infos: Vec<VideoStreamInfo> = first.iter().map(|d| d.info().clone()).collect();
-    let info = infos[0].clone();
-    let mut decs = Some(first);
-    let lenses = match pair {
-        Some(d) => Some(PairSetup::of(job, &backend, &media.path, d, &infos)?),
-        None => None,
-    };
-    // The pair ends where the player ends it: at the earlier of its lenses'
-    // ends (amendment 6), and its audio with it.
-    let (plan, trim) = match &lenses {
-        Some(l) => clamped(plan, clip.source, l.end, &l.labels)?,
-        None => (plan, clip.source),
-    };
+    // Each media the frames show, set up once, in the order they first
+    // show it: the first's decoders are kept for its first segment.
+    let mut setups: Vec<MediaSetup> = Vec::new();
+    let mut spare: Option<(MediaId, Vec<Box<dyn VideoDecode>>)> = None;
+    for id in plan.media() {
+        let clip = plan
+            .segments()
+            .iter()
+            .find(|s| s.shot.media() == Some(id))
+            .and_then(|s| s.shot.clip());
+        let media = job.project.media_by_id(id).ok_or_else(|| {
+            ExportError::Invalid(format!("the clip's media {id} isn't in the project"))
+        })?;
+        let named = (!single).then_some(clip).flatten();
+        let (setup, decs) =
+            MediaSetup::of(job, &backend, media, named, checks.clone(), node, stop)?;
+        if let Some(f) = &setup.decode_skipped {
+            shared.decode_fell_back(f.clone());
+        }
+        if spare.is_none() {
+            spare = Some((id, decs));
+        }
+        setups.push(setup);
+    }
+    // The pair ends where the player ends it: at the earlier of its
+    // lenses' ends (amendment 6), and its audio with it.
+    let plan = ended(job, plan, &setups, single)?;
     shared.set_total(plan.count());
-    let (placement, mut warnings) = match pair {
-        // Each lens is uploaded whole: a lens's picture has no placement on
-        // the sphere (`render_from`), so none of placement's warnings apply.
-        Some(_) => (Placement::FULL, Vec::new()),
-        None => placement(&info),
-    };
-    if let Some(l) = &lenses {
-        warnings.extend(l.short.clone());
+    let mut warnings = Vec::new();
+    for s in &setups {
+        warnings.extend(s.warnings.iter().cloned());
+        if let Some(l) = &s.pair {
+            warnings.extend(l.short.clone());
+        }
+        if let Some(w) = &s.applied.warning {
+            warnings.push(Warning::new(codes::NOT_STABILIZED, w.clone()));
+        }
     }
-    if let Some(w) = &applied.warning {
-        warnings.push(Warning::new(codes::NOT_STABILIZED, w.clone()));
-    }
-    let ten_bit = info.layout.bit_depth > 8 && !job.eight_bit;
+    // 10-bit only where every clip's media is deeper than 8 bits.
+    let ten_bit =
+        !setups.is_empty() && setups.iter().all(|s| s.info.layout.bit_depth > 8) && !job.eight_bit;
     let s = &job.settings;
     let size = if job.draft {
         preset.draft_size()
@@ -407,42 +378,13 @@ pub(crate) fn run(
             ),
         ));
     }
-    let look = Look {
-        anim: clip.view.clone(),
-        targets: job.project.targets().to_vec(),
-        output: sequence.output,
-        size,
-        blur: s.motion_blur,
-        opts: StillOptions {
-            filter: filter(&job.gpu),
-            placement,
-            ..StillOptions::default()
-        },
-        yuv: YuvLayout::I420,
-        pace: job.pace.clone(),
-        stab: applied.stab.clone(),
-        stab_fault: StabFault::of(&job.fault),
-        caps,
-        pair: lenses.as_ref().map(|l| PairLook {
-            rig: l.rig,
-            gains: l.gains.clone(),
-            fault_gains: job.fault.gains,
-            gains_at_output: job.fault.gains_at_output,
-            late: job.fault.late,
-        }),
-    };
-    let turns = audio::turns(&sequence.output, || applied.stab.is_some());
-    let (audio_plan, audio_warnings) =
-        audio::choose(&media.path, s.audio, &sequence.output, turns)?;
+    let looks = looks(job, &plan, &setups, size)?;
+    let (audio_plan, sources, audio_warnings) =
+        audio_of(job, &plan, &setups, &backend, single, stop)?;
     warnings.extend(audio_warnings);
     let needed = needed(job, preset, &plan, encoders.kinds[0], audio_plan.as_ref());
     warnings.extend(room(&folder, needed, free_space(&folder))?);
-    let origin = match &audio_plan {
-        None => None,
-        Some(_) => Some(info.origin().map_err(|e| {
-            ExportError::failed(Stage::Decode, None, format!("the video's first frame: {e}"))
-        })?),
-    };
+    let decoding: Vec<DecodeSetup> = setups.iter().map(|s| s.decode.clone()).collect();
 
     let mut fallback = encoders.skipped.clone();
     let mut kinds = encoders.kinds.iter().peekable();
@@ -459,27 +401,24 @@ pub(crate) fn run(
         // A new generation: the stop for this try's threads alone, while
         // a cancel stops them all.
         let token = stop.next();
-        let decs = match decs.take() {
-            Some(d) => d,
-            None => open_all()?,
-        };
-        let look = Look {
+        let looks = Looks {
             yuv: setup.yuv,
-            ..look.clone()
+            ..looks.clone()
         };
         let tried = once(Once {
             job,
             setup: &setup,
             node,
             size,
-            plan,
-            trim,
-            look,
-            decs,
-            labels: lenses.as_ref().map(|l| l.labels.clone()),
-            ends: infos.iter().map(|i| i.duration).collect(),
-            source: &media.path,
-            audio: audio_plan.as_ref().zip(origin),
+            plan: &plan,
+            looks,
+            decoding: Decoding {
+                media: decoding.clone(),
+                spare: spare.take(),
+                node: node.clone(),
+                named: !single,
+            },
+            audio: audio_plan.as_ref().zip(sources.as_ref()),
             token,
             shared,
             stop,
@@ -518,6 +457,7 @@ pub(crate) fn run(
         decode,
         busy,
     } = attempt;
+    let decode_skipped = setups.iter().find_map(|s| s.decode_skipped.clone());
     let decode = DecodeReport {
         path: decode.path,
         fallback: decode.fallback.or(decode_skipped),
@@ -628,12 +568,495 @@ pub(crate) fn run(
         }),
         bytes,
         blur_capped,
-        stabilize: applied.stab.as_ref().map(|s| s.info()),
+        stabilize: setups
+            .iter()
+            .find_map(|s| s.applied.stab.as_ref().map(|s| s.info())),
         warnings,
         checks,
         stages,
         elapsed: shared.elapsed(),
     })
+}
+
+/// What the export reads of one media, found once before any frame
+/// (m5-plan 4, D122): the probe and what every surface refuses of it,
+/// its caps, its stabilisation, its decode path, its decoders' infos, a
+/// camera's pair's rig and gains, and where its picture sits on the
+/// sphere.
+struct MediaSetup {
+    /// What the decode stage opens the media's decoders from.
+    decode: DecodeSetup,
+    /// Lens 0's decoder's info as it first opened.
+    info: VideoStreamInfo,
+    /// A camera's pair's rig, gains, labels and end; `None` for an
+    /// equirect source.
+    pair: Option<PairSetup>,
+    placement: Placement,
+    /// What placing the picture did that the project didn't say.
+    warnings: Vec<Warning>,
+    caps: Option<Arc<CapsSpec>>,
+    applied: crate::stabilize::Applied,
+    /// The hardware decode `auto` passed over for it.
+    decode_skipped: Option<Fallback>,
+}
+
+/// What the decode stage opens a media's decoders from: its file and a
+/// request for each lens, the decoders' labels and ends.
+#[derive(Debug, Clone)]
+struct DecodeSetup {
+    media: MediaId,
+    path: PathBuf,
+    /// By place in the source's tracks: an equirect source's one.
+    requests: Vec<VideoRequest>,
+    /// A camera's pair's lenses' labels, by place.
+    labels: Option<[String; 2]>,
+    /// Each decoder's container's end as it opened, by place.
+    ends: Vec<Option<Time>>,
+}
+
+impl DecodeSetup {
+    /// The media's decoders, opened on `backend`: an equirect source's
+    /// one, or a camera's pair's two, by place. A lens is named by its
+    /// track alone, as the window names it while it has no rig, and a
+    /// failure by `clip` where it is one.
+    fn open(
+        &self,
+        backend: &dyn MediaBackend,
+        clip: Option<ClipId>,
+    ) -> Result<Vec<Box<dyn VideoDecode>>, ExportError> {
+        let pair = self.requests.len() == 2;
+        (0..self.requests.len())
+            .map(|place| {
+                #[cfg(test)]
+                fault::opened();
+                backend
+                    .open_video(&self.path, &self.requests[place])
+                    .map_err(|e| {
+                        if self.requests[place].interrupt.load(Ordering::Acquire) {
+                            return ExportError::Cancelled;
+                        }
+                        let what = if pair {
+                            format!("{} of {}", lens_label(None, place), self.path.display())
+                        } else {
+                            self.path.display().to_string()
+                        };
+                        let said = match clip {
+                            Some(c) => format!("clip {c}: opening {what}: {e}"),
+                            None => format!("opening {what}: {e}"),
+                        };
+                        ExportError::failed(Stage::Decode, None, said)
+                    })
+            })
+            .collect()
+    }
+}
+
+impl MediaSetup {
+    /// `media` set up, and its decoders as they opened. `clip`, for a
+    /// sequence that isn't M2's one clip at 0, is the first clip that
+    /// shows it, which a refusal names.
+    fn of(
+        job: &ExportJob,
+        backend: &FfmpegBackend,
+        media: &Media,
+        clip: Option<ClipId>,
+        checks: Option<Arc<[Check]>>,
+        node: &RenderNode,
+        stop: &StopSource,
+    ) -> Result<(MediaSetup, Vec<Box<dyn VideoDecode>>), ExportError> {
+        let named = |m: String| match clip {
+            Some(c) => format!("clip {c}: {m}"),
+            None => m,
+        };
+        // The file once, before any decoder opens: what every surface
+        // refuses is refused here too, for a library's caller
+        // (`source::refusal`), and a pair's decode path is chosen from its
+        // first lens's format.
+        let report = backend.probe(&media.path).map_err(|e| {
+            if stop.is_shut_down() {
+                return ExportError::Cancelled;
+            }
+            ExportError::failed(
+                Stage::Decode,
+                None,
+                named(format!("reading {}: {e}", media.path.display())),
+            )
+        })?;
+        if let Some(r) = source::refusal(media, &report) {
+            return Err(ExportError::Invalid(named(r.message(&media.path))));
+        }
+        // The media's caps, their PNGs read here on the export's own
+        // thread whoever started it (never in `prepare` nor before
+        // `Export::start`'s spawn), before any decoder opens: a patch that
+        // can't be drawn refuses the export as the media's refusals do.
+        let caps = caps_of(media)?;
+        // The media's stabilisation, before any decoder opens: what can't
+        // be applied is a warning, never a failed export (design 4.2).
+        let applied = crate::stabilize::applied(media);
+        if stop.is_shut_down() {
+            return Err(ExportError::Cancelled);
+        }
+        let pair = match &media.source {
+            MediaSource::DualFisheye(d) => Some(d.as_ref()),
+            _ => None,
+        };
+        // Lens k is the stream `tracks[k]` names, never stream k
+        // (amendment 12's R2); lens 0 is the media's video stream, whose
+        // timing the clip follows.
+        let streams: Vec<u32> = match pair {
+            Some(d) => d.tracks.to_vec(),
+            None => vec![media.video.stream],
+        };
+        // `frame --decoder auto`'s choice (amendment 2 item 25), or for a
+        // pair K1's (amendment 4).
+        let (decode, decode_skipped) =
+            decode_choice(job, checks, pair.is_some(), &report, streams[0], node);
+        let mut decoding = DecodeSetup {
+            media: media.id,
+            path: media.path.clone(),
+            requests: streams
+                .iter()
+                .map(|&stream| video_request(job, stream, decode.clone(), stop))
+                .collect(),
+            labels: None,
+            ends: Vec::new(),
+        };
+        let decs = decoding.open(backend, clip)?;
+        let infos: Vec<VideoStreamInfo> = decs.iter().map(|d| d.info().clone()).collect();
+        let info = infos[0].clone();
+        let lenses = match pair {
+            Some(d) => Some(PairSetup::of(job, backend, &media.path, d, &infos)?),
+            None => None,
+        };
+        let (placement, warnings) = match pair {
+            // Each lens is uploaded whole: a lens's picture has no
+            // placement on the sphere (`render_from`), so none of
+            // placement's warnings apply.
+            Some(_) => (Placement::FULL, Vec::new()),
+            None => {
+                let (p, w) = placement(&info);
+                let w = w
+                    .into_iter()
+                    .map(|w| match clip {
+                        Some(_) => {
+                            Warning::new(w.code, format!("media {}: {}", media.id, w.message))
+                        }
+                        None => w,
+                    })
+                    .collect();
+                (p, w)
+            }
+        };
+        decoding.labels = lenses.as_ref().map(|l| l.labels.clone());
+        decoding.ends = infos.iter().map(|i| i.duration).collect();
+        Ok((
+            MediaSetup {
+                decode: decoding,
+                info,
+                pair: lenses,
+                placement,
+                warnings,
+                caps,
+                applied,
+                decode_skipped,
+            },
+            decs,
+        ))
+    }
+}
+
+/// `plan` again with each camera's pair's clips ended where the pair
+/// ends, where it ends before their trims (`plan::ended_at`'s rule,
+/// through [`SequencePlan::new`]): the frames end with the pair.
+fn ended(
+    job: &ExportJob,
+    plan: SequencePlan,
+    setups: &[MediaSetup],
+    single: bool,
+) -> Result<SequencePlan, ExportError> {
+    #[cfg(test)]
+    if switch::keeps_the_trim() {
+        return Ok(plan);
+    }
+    if plan::keeps_trims() {
+        return Ok(plan);
+    }
+    let end_of = |m: MediaId| {
+        setups
+            .iter()
+            .find(|s| s.decode.media == m)
+            .and_then(|s| s.pair.as_ref())
+            .and_then(|p| p.end.map(|(place, at)| (place, at, p.labels.clone())))
+    };
+    pair_ended(
+        job.project.the_sequence(),
+        plan,
+        job.range.is_some(),
+        single,
+        &end_of,
+    )
+}
+
+/// `plan`, of `sequence` (over a range of it where `ranged`), with each
+/// clip whose media's pair ends before its trim ended there: `end_of`
+/// gives a media's pair's end, with the place of the lens that ends it
+/// and the lenses' labels, `None` where it isn't a pair or its end isn't
+/// known. A clip whose pair ends at or before the first frame it shows
+/// is refused, naming the lens that ends it and both times (the M3.11
+/// review's R27), and unless `single` the clip; never as a trim whose
+/// end is the pair's.
+fn pair_ended(
+    sequence: &Sequence,
+    plan: SequencePlan,
+    ranged: bool,
+    single: bool,
+    end_of: &dyn Fn(MediaId) -> Option<(usize, Time, [String; 2])>,
+) -> Result<SequencePlan, ExportError> {
+    let mut clamps = false;
+    // Each clip at the first frame it shows: a later segment of it, past
+    // a clip above, may start past the pair's end and end there.
+    let mut seen: Vec<ClipId> = Vec::new();
+    for seg in plan.segments() {
+        let Shot::Clip { clip, media, .. } = seg.shot else {
+            continue;
+        };
+        if seen.contains(&clip) {
+            continue;
+        }
+        seen.push(clip);
+        let Some((place, at, labels)) = end_of(media) else {
+            continue;
+        };
+        let c = sequence
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .find(|c| c.id == clip);
+        let (Ok(Some(first)), Some(c)) = (plan.source_time(seg.first), c) else {
+            continue;
+        };
+        if at < c.source.end {
+            clamps = true;
+        }
+        if at <= first {
+            let lead = if single {
+                "the camera's pair".to_owned()
+            } else {
+                format!("clip {clip}'s camera's pair")
+            };
+            let start = if single {
+                "the trim's start"
+            } else {
+                "its first frame"
+            };
+            return Err(ExportError::Invalid(format!(
+                "{lead} ends at {:.3} s, where {} ends, at or before {start} at {:.3} s: it has \
+                 no frames to export",
+                at.to_secs_f64(),
+                labels[place],
+                first.to_secs_f64()
+            )));
+        }
+    }
+    if !clamps {
+        return Ok(plan);
+    }
+    let range = ranged.then(|| plan.span());
+    SequencePlan::new(sequence, range, &|c: &Clip| {
+        end_of(c.media).map(|(_, at, _)| at)
+    })
+}
+
+/// Each segment's look: its clip's view and its media's picture, one
+/// [`Look`] a clip, shared by its segments.
+fn looks(
+    job: &ExportJob,
+    plan: &SequencePlan,
+    setups: &[MediaSetup],
+    size: (u32, u32),
+) -> Result<Looks, ExportError> {
+    let sequence = job.project.the_sequence();
+    let mut made: Vec<(ClipId, Arc<Look>)> = Vec::new();
+    let mut shots = Vec::with_capacity(plan.segments().len());
+    for seg in plan.segments() {
+        let Shot::Clip { clip, media, .. } = seg.shot else {
+            shots.push(None);
+            continue;
+        };
+        if let Some((_, l)) = made.iter().find(|(c, _)| *c == clip) {
+            shots.push(Some(l.clone()));
+            continue;
+        }
+        let c = job
+            .project
+            .clip(clip)
+            .ok_or_else(|| ExportError::Internal(format!("clip {clip} went")))?;
+        let s = setups
+            .iter()
+            .find(|s| s.decode.media == media)
+            .ok_or_else(|| ExportError::Internal(format!("media {media} wasn't set up")))?;
+        let look = Arc::new(Look {
+            media,
+            anim: c.view.clone(),
+            targets: job.project.targets().to_vec(),
+            output: sequence.output,
+            blur: job.settings.motion_blur,
+            opts: StillOptions {
+                filter: filter(&job.gpu),
+                placement: s.placement,
+                ..StillOptions::default()
+            },
+            stab: s.applied.stab.clone(),
+            stab_fault: StabFault::of(&job.fault),
+            caps: s.caps.clone(),
+            pair: s.pair.as_ref().map(|l| PairLook {
+                rig: l.rig,
+                gains: l.gains.clone(),
+                fault_gains: job.fault.gains,
+                gains_at_output: job.fault.gains_at_output,
+                late: job.fault.late,
+            }),
+        });
+        made.push((clip, look.clone()));
+        shots.push(Some(look));
+    }
+    Ok(Looks {
+        shots,
+        size,
+        yuv: YuvLayout::I420,
+        pace: job.pace.clone(),
+    })
+}
+
+/// Where an export's audio comes from: M2's one clip over its trim
+/// (copied or encoded), or a sequence's clips mixed.
+enum AudioSources {
+    One {
+        path: PathBuf,
+        turn: Option<audio::Turn>,
+        /// The clip's trim, its end brought back to a camera's pair's
+        /// end: the audio's span.
+        trim: Range,
+        /// The video's first frame, which the audio is cut to.
+        origin: Time,
+    },
+    Mix {
+        parts: Vec<audio::Part>,
+        /// Samples in all: the export's span at 48 kHz.
+        total: u64,
+    },
+}
+
+/// The export's audio: its plan, where it comes from, and its warnings.
+/// M2's one clip at 0 is chosen as it always was (`audio::choose`, copy
+/// where it can); any other sequence mixes its heard clips
+/// (`audio::choose_mix`), each file's clip axis from its media's
+/// decoder (a media heard but never shown opens one for its info).
+#[expect(clippy::type_complexity, reason = "the three answers together")]
+fn audio_of(
+    job: &ExportJob,
+    plan: &SequencePlan,
+    setups: &[MediaSetup],
+    backend: &FfmpegBackend,
+    single: bool,
+    stop: &StopSource,
+) -> Result<(Option<audio::Plan>, Option<AudioSources>, Vec<Warning>), ExportError> {
+    let sequence = job.project.the_sequence();
+    let origin_failed = |e: spherecut_core::TimeError| {
+        ExportError::failed(Stage::Decode, None, format!("the video's first frame: {e}"))
+    };
+    if single {
+        let Some(s) = setups.first() else {
+            return Ok((None, None, Vec::new()));
+        };
+        let media = job
+            .project
+            .media_by_id(s.decode.media)
+            .ok_or_else(|| ExportError::Invalid("the clip's media isn't in the project".into()))?;
+        let turns = audio::turns(&sequence.output, || s.applied.stab.is_some());
+        let (plan_a, warnings) =
+            audio::choose(&media.path, job.settings.audio, &sequence.output, turns)?;
+        let Some(a) = plan_a else {
+            return Ok((None, None, warnings));
+        };
+        let span = plan.span();
+        let trim = match (plan.source_time(0), plan.shot(0)) {
+            (Ok(Some(start)), Some(shot)) => Range {
+                start,
+                end: shot
+                    .source_time(span.end)
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ExportError::Invalid("the trim's end doesn't fit".into()))?,
+            },
+            _ => return Err(ExportError::Internal("one clip with no frame".into())),
+        };
+        let sources = AudioSources::One {
+            path: media.path.clone(),
+            turn: audio::Turn::of(s.applied.stab.as_ref(), &sequence.output),
+            trim,
+            origin: s.info.origin().map_err(origin_failed)?,
+        };
+        return Ok((Some(a), Some(sources), warnings));
+    }
+    let (chosen, warnings) =
+        audio::choose_mix(&job.project, plan, job.settings.audio, &sequence.output)?;
+    let Some((a, heard)) = chosen else {
+        return Ok((None, None, warnings));
+    };
+    let mut origins: Vec<(MediaId, Time)> = setups
+        .iter()
+        .map(|s| s.info.origin().map(|o| (s.decode.media, o)))
+        .collect::<Result<_, _>>()
+        .map_err(origin_failed)?;
+    let mut parts = Vec::with_capacity(heard.len());
+    for h in heard {
+        let origin = match origins.iter().find(|(m, _)| *m == h.media) {
+            Some((_, o)) => *o,
+            None => {
+                let media = job.project.media_by_id(h.media).ok_or_else(|| {
+                    ExportError::Invalid(format!("media {} isn't in the project", h.media))
+                })?;
+                let req = video_request(job, media.video.stream, DecodeMode::Software, stop);
+                let dec = backend.open_video(&media.path, &req).map_err(|e| {
+                    ExportError::failed(
+                        Stage::Decode,
+                        None,
+                        format!("clip {}: opening {}: {e}", h.clip, media.path.display()),
+                    )
+                })?;
+                let o = dec.info().origin().map_err(origin_failed)?;
+                origins.push((h.media, o));
+                o
+            }
+        };
+        let turn = if a.ambix {
+            let stab = setups
+                .iter()
+                .find(|s| s.decode.media == h.media)
+                .and_then(|s| s.applied.stab.clone())
+                .or_else(|| {
+                    job.project
+                        .media_by_id(h.media)
+                        .and_then(|m| crate::stabilize::applied(m).stab)
+                });
+            audio::Turn::of(stab.as_ref(), &sequence.output)
+        } else {
+            None
+        };
+        parts.push(audio::Part {
+            heard: h,
+            origin,
+            turn,
+        });
+    }
+    let span = plan.span();
+    let length = span
+        .end
+        .checked_sub(span.start)
+        .map_err(|e| ExportError::Invalid(format!("the sequence's audio: {e}")))?;
+    let total = audio::samples_in(length)?;
+    Ok((Some(a), Some(AudioSources::Mix { parts, total }), warnings))
 }
 
 /// The widest picture VA-API encodes in H.264 on AMD's VCN 4, the
@@ -693,10 +1116,12 @@ const SINGLE_STREAM_FOLLOWS_K1: bool = false;
 /// Where the export decodes the media's `stream` (lens 0's, for a
 /// camera's pair), which `report` probed: [`pair_decode`]'s choice for
 /// a pair, [`stream_decode`]'s for a single stream. Doctor's decode
-/// checks are read only where the choice needs them: the job's, or, when
-/// it carries none (the CLI's and the agents' exports), run here once.
+/// checks are read only where the choice needs them: `checks` (the
+/// job's, or those `run` ran once for several pairs), or, when there are
+/// none (the CLI's and the agents' exports), run here once.
 fn decode_choice(
     job: &ExportJob,
+    checks: Option<Arc<[Check]>>,
     pair: bool,
     report: &ProbeReport,
     stream: u32,
@@ -709,19 +1134,13 @@ fn decode_choice(
         return decode_mode(job.decoder, node);
     }
     if pair {
-        return crate::analysis::pair_decode_mode(
-            job.decoder,
-            report,
-            stream,
-            job.decode_checks.clone(),
-            node,
-        );
+        return crate::analysis::pair_decode_mode(job.decoder, report, stream, checks, node);
     }
     if job.decoder != Decoder::Auto || !SINGLE_STREAM_FOLLOWS_K1 {
         return decode_mode(job.decoder, node);
     }
     let format = stream_format(report, stream);
-    let checks: Arc<[Check]> = match &job.decode_checks {
+    let checks: Arc<[Check]> = match &checks {
         Some(c) => c.clone(),
         None => {
             let since = Instant::now();
@@ -933,38 +1352,6 @@ fn lens_short(counts: [Option<u64>; 2]) -> Option<(usize, u64)> {
     }
 }
 
-/// `plan` and `trim` with the trim's end brought back to a pair's `end`,
-/// where it ends before (`plan::ended_at`): the frames and the audio both
-/// end with the pair. A pair that ends at or before the trim's start is
-/// refused naming the lens that ends it, `labels` by place, and both
-/// times (the M3.11 review's R27), never as a trim whose end is the
-/// pair's.
-fn clamped(
-    plan: FramePlan,
-    trim: Range,
-    end: Option<(usize, Time)>,
-    labels: &[String; 2],
-) -> Result<(FramePlan, Range), ExportError> {
-    #[cfg(test)]
-    if switch::keeps_the_trim() {
-        return Ok((plan, trim));
-    }
-    let ended = plan::ended_at(trim, end.map(|(_, t)| t));
-    if ended == trim {
-        return Ok((plan, trim));
-    }
-    match end {
-        Some((place, at)) if at <= trim.start => Err(ExportError::Invalid(format!(
-            "the camera's pair ends at {:.3} s, where {} ends, at or before the trim's start \
-             at {:.3} s: it has no frames to export",
-            at.to_secs_f64(),
-            labels[place],
-            trim.start.to_secs_f64()
-        ))),
-        _ => Ok((FramePlan::new(ended, plan.rate())?, ended)),
-    }
-}
-
 /// What the decode stage asks for of the source's video `stream`:
 /// decoded on `decode` with the job's VA-API drain, stopping for good at
 /// `stop`'s shutdown.
@@ -989,25 +1376,28 @@ struct Once<'a> {
     setup: &'a EncoderSetup,
     node: &'a RenderNode,
     size: (u32, u32),
-    plan: FramePlan,
-    /// The clip's trim, its end brought back to a camera's pair's end: the
-    /// audio's span.
-    trim: Range,
-    look: Look,
-    /// The source's decoders: an equirect source's one, or a camera's
-    /// pair's two, by their place in its tracks.
-    decs: Vec<Box<dyn VideoDecode>>,
-    /// A camera's pair's lenses' labels, by place.
-    labels: Option<[String; 2]>,
-    /// Each decoder's container's end as it opened, by place.
-    ends: Vec<Option<Time>>,
-    /// The clip's file.
-    source: &'a Path,
-    /// The audio's plan and the video's first frame, which it is cut to.
-    audio: Option<(&'a audio::Plan, Time)>,
+    plan: &'a SequencePlan,
+    looks: Looks,
+    decoding: Decoding,
+    /// The audio's plan and where it comes from.
+    audio: Option<(&'a audio::Plan, &'a AudioSources)>,
     token: StopToken,
     shared: &'a Shared,
     stop: &'a StopSource,
+}
+
+/// What the decode stage opens each clip's decoders from.
+struct Decoding {
+    /// Each media the frames show.
+    media: Vec<DecodeSetup>,
+    /// The decoders `run` opened for the first media, which its first
+    /// segment reads; `None` once a try took them.
+    spare: Option<(MediaId, Vec<Box<dyn VideoDecode>>)>,
+    /// Where the stage opens the rest.
+    node: RenderNode,
+    /// The stage's words name the clip: a sequence that isn't M2's one
+    /// clip at 0.
+    named: bool,
 }
 
 /// A try that muxed every frame: the writer, still to be finished, the
@@ -1110,26 +1500,13 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
         node,
         size,
         plan,
-        trim,
-        look,
-        decs,
-        labels,
-        ends,
-        source,
+        looks,
+        decoding,
         audio,
         token,
         shared,
         stop,
     } = o;
-    let lenses: Vec<Lens> = decs
-        .into_iter()
-        .enumerate()
-        .map(|(k, dec)| Lens {
-            dec,
-            label: labels.as_ref().map(|l| l[k].clone()),
-            end: ends.get(k).copied().flatten(),
-        })
-        .collect();
     let device = match setup.kind {
         EncoderKind::Software => None,
         EncoderKind::Vaapi => {
@@ -1151,19 +1528,38 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
     };
     let mut feed = match audio {
         None => None,
-        Some((a, origin)) => {
-            let turn = audio::Turn::of(look.stab.as_ref(), &look.output);
-            let opened = Feed::open(source, a, turn, trim, origin, stop.shutdown_flag(), &token);
+        Some((
+            a,
+            AudioSources::One {
+                path,
+                turn,
+                trim,
+                origin,
+            },
+        )) => {
+            let opened = Feed::open(
+                path,
+                a,
+                turn.clone(),
+                *trim,
+                *origin,
+                stop.shutdown_flag(),
+                &token,
+            );
             match opened {
                 Err(_) if stop.is_shut_down() => return Err(Tried::Late(ExportError::Cancelled)),
                 f => Some(f.map_err(Tried::Late)?),
             }
         }
+        Some((a, AudioSources::Mix { parts, total })) => {
+            Some(Feed::mix(a, parts.clone(), *total, stop.shutdown_flag()))
+        }
     };
+    let plan = Arc::new(plan.clone());
     let (held_tx, held_rx) = mpsc::sync_channel(DECODED_AHEAD);
     let (yuv_tx, yuv_rx) = mpsc::sync_channel(RENDERED_AHEAD);
     let busy = Arc::new(Busy::default());
-    let pace = look.pace.clone();
+    let pace = looks.pace.clone();
     let faults = DecodeFaults {
         lens_fails: job.fault.lens_fails,
         leak: job.fault.leak,
@@ -1171,18 +1567,26 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
     #[cfg(test)]
     let switches = switch::get();
     let decoding = spawn("export-decode", {
-        let (token, busy, pace) = (token.clone(), busy.clone(), pace.clone());
+        let (plan, token, busy, pace) = (plan.clone(), token.clone(), busy.clone(), pace.clone());
         move || {
             #[cfg(test)]
             switch::set(switches);
-            decode(lenses, plan, held_tx, token, &busy, pace.as_deref(), faults)
+            decode(
+                decoding,
+                &plan,
+                held_tx,
+                token,
+                &busy,
+                pace.as_deref(),
+                faults,
+            )
         }
     })
     .map_err(Tried::Late)?;
     let rendering = spawn("export-render", {
         let gpu = job.gpu.clone();
-        let (token, busy) = (token.clone(), busy.clone());
-        move || render(gpu, look, plan, held_rx, yuv_tx, token, &busy)
+        let (plan, token, busy) = (plan.clone(), token.clone(), busy.clone());
+        move || render(gpu, looks, &plan, held_rx, yuv_tx, token, &busy)
     })
     .map_err(Tried::Late)?;
     let encoded = encode(Encode {
@@ -1190,7 +1594,7 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
         setup,
         device,
         size,
-        plan,
+        plan: &plan,
         rx: yuv_rx,
         feed: feed.as_mut(),
         shared,
@@ -1240,7 +1644,7 @@ fn once(o: Once<'_>) -> Result<Attempt, Tried> {
 fn setup(
     job: &ExportJob,
     preset: Preset,
-    plan: &FramePlan,
+    plan: &SequencePlan,
     kind: EncoderKind,
     ten_bit: bool,
 ) -> EncoderSetup {
@@ -1261,7 +1665,7 @@ fn setup(
 pub(crate) fn expected(
     job: &ExportJob,
     preset: Preset,
-    plan: &FramePlan,
+    plan: &SequencePlan,
     audio: Option<&audio::Plan>,
 ) -> Expected {
     Expected {
@@ -1292,7 +1696,7 @@ pub(crate) fn expected(
 pub(crate) fn needed(
     job: &ExportJob,
     preset: Preset,
-    plan: &FramePlan,
+    plan: &SequencePlan,
     kind: EncoderKind,
     audio: Option<&audio::Plan>,
 ) -> u64 {
@@ -1511,10 +1915,42 @@ struct DecodeFaults {
     leak: bool,
 }
 
-/// The decode stage, and where its frames were decoded.
+/// How far past where the last clip of a media left its decoders a clip
+/// of the same media may start, in seconds, for the decode stage to
+/// decode on to it rather than seek (m5-plan 4): about what an exact
+/// seek decodes from its keyframe anyway.
+const DECODE_THROUGH_S: i64 = 2;
+
+/// One media's decoders, where the decode stage left them.
+struct Reading {
+    media: MediaId,
+    lenses: Vec<Lens>,
+    steps: Vec<Step>,
+    /// The clip time of the last frame held.
+    last: Time,
+}
+
+impl Reading {
+    /// Whether a clip of `media` whose first frame shows clip time
+    /// `first` decodes on from here: at or after the last frame held and
+    /// within [`DECODE_THROUGH_S`] of it.
+    fn goes_on_to(&self, media: MediaId, first: Time) -> bool {
+        self.media == media
+            && first >= self.last
+            && self
+                .last
+                .checked_add(Time::from_secs(DECODE_THROUGH_S))
+                .is_ok_and(|limit| first <= limit)
+    }
+}
+
+/// The decode stage, and where its frames were decoded: each segment
+/// of the plan in turn, a gap as nothing to show, a clip from its
+/// media's decoders, which stay open across a cut to a later part of the
+/// same media and are opened again for anything else.
 fn decode(
-    mut lenses: Vec<Lens>,
-    plan: FramePlan,
+    mut decoding: Decoding,
+    plan: &SequencePlan,
     tx: SyncSender<Held>,
     token: StopToken,
     busy: &Busy,
@@ -1522,18 +1958,63 @@ fn decode(
     faults: DecodeFaults,
 ) -> (Ended, Seen) {
     let mut seen = Seen::default();
-    let ended = decode_frames(
-        &mut lenses,
+    let backend = FfmpegBackend::on_node(decoding.node.clone());
+    let cut = Cut {
         plan,
-        tx,
-        token,
-        &mut seen,
+        tx: &tx,
+        token: &token,
         busy,
         pace,
-        faults.lens_fails,
-    );
+        lens_fails: faults.lens_fails,
+        named: decoding.named,
+    };
+    let mut reading: Option<Reading> = None;
+    // The decoders a cut replaced, kept only to be forgotten with the
+    // rest (`DecodeFaults::leak`).
+    let mut replaced: Vec<Vec<Lens>> = Vec::new();
+    let mut ended = Ended::Done;
+    for (i, seg) in plan.segments().iter().enumerate() {
+        ended = match seg.shot {
+            Shot::Gap => cut.gap(i, seg),
+            Shot::Clip { clip, media, .. } => {
+                let Ok(Some(first)) = plan.source_time(seg.first) else {
+                    ended = cut.fail(
+                        seg.first,
+                        "the clip's first frame's time doesn't fit".into(),
+                    );
+                    break;
+                };
+                let kept = match reading.take() {
+                    Some(r) if r.goes_on_to(media, first) => Some(r),
+                    Some(r) => {
+                        if faults.leak {
+                            replaced.push(r.lenses);
+                        }
+                        None
+                    }
+                    None => None,
+                };
+                let opened = match kept {
+                    Some(r) => Ok(r),
+                    None => cut.open(&mut decoding, &backend, seg, clip, media, first, &mut seen),
+                };
+                match opened {
+                    Ok(mut r) => {
+                        let e = cut.frames(i, seg, clip, &mut r, &mut seen);
+                        reading = Some(r);
+                        e
+                    }
+                    Err(e) => e,
+                }
+            }
+        };
+        if !matches!(ended, Ended::Done) {
+            break;
+        }
+    }
     if faults.leak {
-        std::mem::forget(lenses);
+        std::mem::forget(reading);
+        std::mem::forget(replaced);
     }
     (ended, seen)
 }
@@ -1563,205 +2044,314 @@ fn pace_lens(pace: Option<&Pace>, token: &StopToken, lens: usize, n: Option<u64>
     }
 }
 
-/// The source frames shown at each output frame's time, each lens's the
-/// last with a presentation time at or before it (frame hold), in
-/// order: one stream's, or a camera's pair's two at one clip time (the
-/// zip), stepped lens 0 then lens 1 on this one thread. A frame a lens's
-/// decoder can't give fails the export with its time, naming the lens.
-#[expect(clippy::too_many_arguments, reason = "the stage's own inputs")]
-fn decode_frames(
-    lenses: &mut [Lens],
-    plan: FramePlan,
-    tx: SyncSender<Held>,
-    token: StopToken,
-    seen: &mut Seen,
-    busy: &Busy,
-    pace: Option<&Pace>,
+/// What the decode stage reads for every segment.
+struct Cut<'a> {
+    plan: &'a SequencePlan,
+    tx: &'a SyncSender<Held>,
+    token: &'a StopToken,
+    busy: &'a Busy,
+    pace: Option<&'a Pace>,
     lens_fails: Option<(usize, u64)>,
-) -> Ended {
-    let fail = |n: u64, message: String| {
+    /// The stage's words name the clip.
+    named: bool,
+}
+
+impl Cut<'_> {
+    /// The export failing in its decode at output frame `n`.
+    fn fail(&self, n: u64, message: String) -> Ended {
         Ended::Failed(ExportError::failed(
             Stage::Decode,
-            plan.sequence_time(n).ok(),
+            self.plan.export_time(n).ok(),
             message,
         ))
-    };
-    let labels: Vec<Option<String>> = lenses.iter().map(|l| l.label.clone()).collect();
-    // Today's words for one stream; led by the lens's label for a pair's.
-    let said = |k: usize, what: String| match &labels[k] {
-        Some(l) => format!("{l}: {what}"),
-        None => what,
-    };
-    // A lens's decoder that can't go on, at output time `t`.
-    let cant = |k: usize, t: Time, why: String| match &labels[k] {
+    }
+
+    /// `what` about `clip`, led by the clip's id where the words name it.
+    fn of_clip(&self, clip: ClipId, what: String) -> String {
+        if self.named {
+            format!("clip {clip}: {what}")
+        } else {
+            what
+        }
+    }
+
+    /// Gap segment `i`: each of its frames, with nothing to show.
+    fn gap(&self, i: usize, seg: &Segment) -> Ended {
+        for n in seg.first..seg.end() {
+            if self.token.is_stopped() {
+                return Ended::Stopped;
+            }
+            let held = Held {
+                n,
+                seg: i,
+                frames: Frames::Gap,
+            };
+            if self.tx.send(held).is_err() {
+                return Ended::Downstream;
+            }
+        }
+        Ended::Done
+    }
+
+    /// `media`'s decoders for `clip`, whose segment `seg` shows clip time
+    /// `first` first: the ones `run` opened, or new ones, each lens
+    /// sought exactly to `first` (an exact seek decodes from the keyframe
+    /// before: the viewer's, too).
+    #[expect(clippy::too_many_arguments, reason = "the segment's own inputs")]
+    fn open(
+        &self,
+        decoding: &mut Decoding,
+        backend: &FfmpegBackend,
+        seg: &Segment,
+        clip: ClipId,
+        media: MediaId,
+        first: Time,
+        seen: &mut Seen,
+    ) -> Result<Reading, Ended> {
+        let setup = decoding
+            .media
+            .iter()
+            .find(|d| d.media == media)
+            .ok_or_else(|| {
+                Ended::Failed(ExportError::Internal(format!(
+                    "media {media} wasn't set up"
+                )))
+            })?;
+        let decs = match decoding.spare.take() {
+            Some((m, decs)) if m == media => decs,
+            _ => setup
+                .open(backend, self.named.then_some(clip))
+                .map_err(|e| match e {
+                    ExportError::Cancelled => Ended::Stopped,
+                    e => Ended::Failed(e),
+                })?,
+        };
+        let mut lenses: Vec<Lens> = decs
+            .into_iter()
+            .enumerate()
+            .map(|(k, dec)| Lens {
+                dec,
+                label: setup.labels.as_ref().map(|l| l[k].clone()),
+                end: setup.ends.get(k).copied().flatten(),
+            })
+            .collect();
+        let n = seg.first;
+        let token = self.token;
+        let mut steps: Vec<Step> = Vec::with_capacity(lenses.len());
+        for (k, lens) in lenses.iter_mut().enumerate() {
+            // Today's words for one stream; led by the lens's label for a
+            // pair's, and by the clip for a sequence's.
+            let said = |what: &str| {
+                let what = match &lens.label {
+                    Some(l) => format!("{l}: {what}"),
+                    None => what.to_owned(),
+                };
+                self.of_clip(clip, what)
+            };
+            pace_lens(self.pace, token, k, None);
+            let sought = Busy::time(&self.busy.decode, || {
+                lens.dec.seek(first, SeekMode::Exact, token)
+            });
+            let cur = match sought {
+                Ok(SeekOutcome::Stopped) => return Err(Ended::Stopped),
+                Ok(SeekOutcome::Frame {
+                    frame, exactness, ..
+                }) => match exactness {
+                    Exactness::Exact | Exactness::BeforeFirst => frame,
+                    Exactness::AfterLast => {
+                        return Err(
+                            self.fail(n, said("the trim starts after the clip's last frame"))
+                        );
+                    }
+                    Exactness::Truncated { .. } => {
+                        return Err(
+                            self.fail(n, said("the file is damaged before the trim's start"))
+                        );
+                    }
+                    Exactness::KeyframeOnly => {
+                        return Err(self.fail(n, said("an exact seek landed on a keyframe")));
+                    }
+                },
+                Err(e) if token.is_stopped() => {
+                    drop(e);
+                    return Err(Ended::Stopped);
+                }
+                Err(e) => {
+                    let why = cant(lens.label.as_deref(), first, e.to_string());
+                    return Err(self.fail(n, self.of_clip(clip, why)));
+                }
+            };
+            #[cfg(test)]
+            self.busy.track(&cur);
+            seen.saw(&cur, k, lens.label.as_deref());
+            steps.push(Step {
+                cur,
+                ahead: None,
+                ended: false,
+                held: false,
+            });
+        }
+        Ok(Reading {
+            media,
+            lenses,
+            steps,
+            last: first,
+        })
+    }
+
+    /// Clip segment `i`, `seg`: the source frames shown at each of its
+    /// output frames' times, each lens's the last with a presentation
+    /// time at or before it (frame hold), in order: one stream's, or a
+    /// camera's pair's two at one clip time (the zip), stepped lens 0
+    /// then lens 1 on this one thread. A frame a lens's decoder can't give
+    /// fails the export with its time, naming the lens, and for a
+    /// sequence the clip.
+    fn frames(
+        &self,
+        i: usize,
+        seg: &Segment,
+        clip: ClipId,
+        r: &mut Reading,
+        seen: &mut Seen,
+    ) -> Ended {
+        let token = self.token;
+        let labels: Vec<Option<String>> = r.lenses.iter().map(|l| l.label.clone()).collect();
+        // Today's words for one stream; led by the lens's label for a
+        // pair's, and by the clip for a sequence's.
+        let said = |k: usize, what: String| {
+            let what = match &labels[k] {
+                Some(l) => format!("{l}: {what}"),
+                None => what,
+            };
+            self.of_clip(clip, what)
+        };
+        #[cfg(test)]
+        let holds = switch::holds_on_failure();
+        for n in seg.first..seg.end() {
+            if token.is_stopped() {
+                return Ended::Stopped;
+            }
+            let Ok(Some(t)) = self.plan.source_time(n) else {
+                return self.fail(n, self.of_clip(clip, "the frame's time doesn't fit".into()));
+            };
+            for (k, (lens, step)) in r.lenses.iter_mut().zip(&mut r.steps).enumerate() {
+                if step.held {
+                    continue;
+                }
+                // A decoder that can't go on: `ExportFault::lens_fails`'s.
+                let mut failed = (self.lens_fails == Some((k, n)))
+                    .then(|| "an injected decoder failure (ExportFault::lens_fails)".to_owned());
+                while failed.is_none() {
+                    let next = match step.ahead.take() {
+                        Some(f) => f,
+                        None if step.ended => break,
+                        None => {
+                            pace_lens(self.pace, token, k, Some(n));
+                            match Busy::time(&self.busy.decode, || lens.dec.next_frame(token)) {
+                                Ok(NextFrame::Frame(f)) => {
+                                    #[cfg(test)]
+                                    self.busy.track(&f);
+                                    seen.saw(&f, k, labels[k].as_deref());
+                                    f
+                                }
+                                // The look-ahead past the lens's last
+                                // frame: whether that frame lasts to `t`
+                                // is the end check's.
+                                Ok(NextFrame::End) => {
+                                    step.ended = true;
+                                    break;
+                                }
+                                Ok(NextFrame::Stopped) => return Ended::Stopped,
+                                Err(_) if token.is_stopped() => return Ended::Stopped,
+                                Err(e) => {
+                                    failed = Some(e.to_string());
+                                    break;
+                                }
+                            }
+                        }
+                    };
+                    if next.time <= t {
+                        step.cur = next;
+                    } else {
+                        step.ahead = Some(next);
+                        break;
+                    }
+                }
+                if let Some(why) = failed {
+                    // The player's rule, a failed member held at its last
+                    // frame, which the export never follows (amendment 6).
+                    #[cfg(test)]
+                    if holds {
+                        step.held = true;
+                        continue;
+                    }
+                    let why = cant(labels[k].as_deref(), t, why);
+                    return self.fail(n, self.of_clip(clip, why));
+                }
+                if let Some(why) = damage(lens.dec.take_events()) {
+                    if token.is_stopped() {
+                        return Ended::Stopped;
+                    }
+                    return self.fail(n, said(k, why));
+                }
+                if step.cur.concealed {
+                    return self.fail(
+                        n,
+                        said(
+                            k,
+                            "the source frame is damaged (the decoder concealed errors)".into(),
+                        ),
+                    );
+                }
+                if step.ended
+                    && let Some(d) = step.cur.duration
+                    && let Ok(last) = step.cur.time.checked_add(d)
+                    && last <= t
+                {
+                    let why =
+                        past_the_end(said(k, String::new()), last, lens.end, labels[k].is_some());
+                    return self.fail(n, why);
+                }
+            }
+            let frames = match r.steps.as_slice() {
+                [one] => Frames::One(one.cur.clone()),
+                [a, b] => {
+                    let times = [a.cur.time, b.cur.time];
+                    #[cfg(test)]
+                    let zips = !(switch::skips_zip() || a.held || b.held);
+                    #[cfg(not(test))]
+                    let zips = true;
+                    if zips && times[0] != times[1] {
+                        return Ended::Failed(ExportError::LensesApart { n, times });
+                    }
+                    Frames::Pair([a.cur.clone(), b.cur.clone()])
+                }
+                other => {
+                    return Ended::Failed(ExportError::Internal(format!(
+                        "a decode stage of {} streams",
+                        other.len()
+                    )));
+                }
+            };
+            r.last = t;
+            if self.tx.send(Held { n, seg: i, frames }).is_err() {
+                return Ended::Downstream;
+            }
+        }
+        Ended::Done
+    }
+}
+
+/// Why a lens's decoder can't go on at output time `t`: for a pair's
+/// lens, led by its `label`, with the time; for one stream, `why` alone.
+fn cant(label: Option<&str>, t: Time, why: String) -> String {
+    match label {
         Some(l) => format!(
             "{l} can't decode the frame at {:.3} s: {why}",
             t.to_secs_f64()
         ),
         None => why,
-    };
-    // The plan checked that every frame's time fits.
-    let Ok(start) = plan.source_time(0) else {
-        return fail(0, "the trim's start doesn't fit".into());
-    };
-    let mut steps: Vec<Step> = Vec::with_capacity(lenses.len());
-    for (k, lens) in lenses.iter_mut().enumerate() {
-        // An exact seek decodes from the keyframe before: the viewer's, too.
-        pace_lens(pace, &token, k, None);
-        let sought = Busy::time(&busy.decode, || {
-            lens.dec.seek(start, SeekMode::Exact, &token)
-        });
-        let cur = match sought {
-            Ok(SeekOutcome::Stopped) => return Ended::Stopped,
-            Ok(SeekOutcome::Frame {
-                frame, exactness, ..
-            }) => match exactness {
-                Exactness::Exact | Exactness::BeforeFirst => frame,
-                Exactness::AfterLast => {
-                    return fail(
-                        0,
-                        said(k, "the trim starts after the clip's last frame".into()),
-                    );
-                }
-                Exactness::Truncated { .. } => {
-                    return fail(
-                        0,
-                        said(k, "the file is damaged before the trim's start".into()),
-                    );
-                }
-                Exactness::KeyframeOnly => {
-                    return fail(0, said(k, "an exact seek landed on a keyframe".into()));
-                }
-            },
-            Err(e) if token.is_stopped() => {
-                drop(e);
-                return Ended::Stopped;
-            }
-            Err(e) => return fail(0, cant(k, start, e.to_string())),
-        };
-        #[cfg(test)]
-        busy.track(&cur);
-        seen.saw(&cur, k, labels[k].as_deref());
-        steps.push(Step {
-            cur,
-            ahead: None,
-            ended: false,
-            held: false,
-        });
     }
-    #[cfg(test)]
-    let holds = switch::holds_on_failure();
-    for n in 0..plan.count() {
-        if token.is_stopped() {
-            return Ended::Stopped;
-        }
-        let Ok(t) = plan.source_time(n) else {
-            return fail(n, "the frame's time doesn't fit".into());
-        };
-        for (k, (lens, step)) in lenses.iter_mut().zip(&mut steps).enumerate() {
-            if step.held {
-                continue;
-            }
-            // A decoder that can't go on: `ExportFault::lens_fails`'s.
-            let mut failed = (lens_fails == Some((k, n)))
-                .then(|| "an injected decoder failure (ExportFault::lens_fails)".to_owned());
-            while failed.is_none() {
-                let next = match step.ahead.take() {
-                    Some(f) => f,
-                    None if step.ended => break,
-                    None => {
-                        pace_lens(pace, &token, k, Some(n));
-                        match Busy::time(&busy.decode, || lens.dec.next_frame(&token)) {
-                            Ok(NextFrame::Frame(f)) => {
-                                #[cfg(test)]
-                                busy.track(&f);
-                                seen.saw(&f, k, labels[k].as_deref());
-                                f
-                            }
-                            // The look-ahead past the lens's last frame:
-                            // whether that frame lasts to `t` is the end
-                            // check's.
-                            Ok(NextFrame::End) => {
-                                step.ended = true;
-                                break;
-                            }
-                            Ok(NextFrame::Stopped) => return Ended::Stopped,
-                            Err(_) if token.is_stopped() => return Ended::Stopped,
-                            Err(e) => {
-                                failed = Some(e.to_string());
-                                break;
-                            }
-                        }
-                    }
-                };
-                if next.time <= t {
-                    step.cur = next;
-                } else {
-                    step.ahead = Some(next);
-                    break;
-                }
-            }
-            if let Some(why) = failed {
-                // The player's rule, a failed member held at its last
-                // frame, which the export never follows (amendment 6).
-                #[cfg(test)]
-                if holds {
-                    step.held = true;
-                    continue;
-                }
-                return fail(n, cant(k, t, why));
-            }
-            if let Some(why) = damage(lens.dec.take_events()) {
-                if token.is_stopped() {
-                    return Ended::Stopped;
-                }
-                return fail(n, said(k, why));
-            }
-            if step.cur.concealed {
-                return fail(
-                    n,
-                    said(
-                        k,
-                        "the source frame is damaged (the decoder concealed errors)".into(),
-                    ),
-                );
-            }
-            if step.ended
-                && let Some(d) = step.cur.duration
-                && let Ok(last) = step.cur.time.checked_add(d)
-                && last <= t
-            {
-                return fail(
-                    n,
-                    past_the_end(said(k, String::new()), last, lens.end, labels[k].is_some()),
-                );
-            }
-        }
-        let frames = match steps.as_slice() {
-            [one] => Frames::One(one.cur.clone()),
-            [a, b] => {
-                let times = [a.cur.time, b.cur.time];
-                #[cfg(test)]
-                let zips = !(switch::skips_zip() || a.held || b.held);
-                #[cfg(not(test))]
-                let zips = true;
-                if zips && times[0] != times[1] {
-                    return Ended::Failed(ExportError::LensesApart { n, times });
-                }
-                Frames::Pair([a.cur.clone(), b.cur.clone()])
-            }
-            other => {
-                return Ended::Failed(ExportError::Internal(format!(
-                    "a decode stage of {} streams",
-                    other.len()
-                )));
-            }
-        };
-        if tx.send(Held { n, frames }).is_err() {
-            return Ended::Downstream;
-        }
-    }
-    Ended::Done
 }
 
 /// Why a lens has no frame at an output time past `last`, where its last
@@ -1817,12 +2407,12 @@ fn damage(events: Vec<DecoderEvent>) -> Option<String> {
     })
 }
 
-/// The render stage: each held frame through the frame's views, into
-/// the encoder's planes.
+/// The render stage: each held frame through its clip's views, into the
+/// encoder's planes, and a gap's frames black.
 fn render(
     gpu: Gpu,
-    look: Look,
-    plan: FramePlan,
+    looks: Looks,
+    plan: &SequencePlan,
     rx: Receiver<Held>,
     tx: SyncSender<Rendered>,
     token: StopToken,
@@ -1830,21 +2420,15 @@ fn render(
 ) -> Ended {
     // The app's export shares its device with the window: its frames go
     // up as the player's do (`StillRenderer::with_upload_path`).
-    let mut renderer = match &look.pace {
+    let mut renderer = match &looks.pace {
         Some(_) => StillRenderer::with_upload_path(&gpu, UploadPath::StagingBelt),
         None => StillRenderer::new(&gpu),
     };
-    // The media's caps, drawn by both arms below: an equirect's and a
-    // camera's pair's.
-    if let Err(e) = renderer.set_caps(&gpu, look.caps.as_deref()) {
-        return Ended::Failed(ExportError::failed(
-            Stage::Render,
-            None,
-            format!("the caps: {e}"),
-        ));
-    }
     let frame_s = plan.rate().frame_duration().to_secs_f64();
     let mut pass = 0;
+    // The media whose caps the renderer holds: they change at a cut to
+    // another media's clip, and only then.
+    let mut holding: Option<MediaId> = None;
     // A camera's pair's last pairs, for `ExportFault::late` alone.
     let mut memory: VecDeque<(u64, [Arc<VideoFrame>; 2])> = VecDeque::new();
     for held in rx {
@@ -1854,107 +2438,182 @@ fn render(
         // While the app's viewer plays, nothing; while a drag runs, a
         // frame a UI pass, its work in small submissions one after
         // another (odin's M2 run).
-        if let Some(p) = &look.pace {
+        if let Some(p) = &looks.pace {
             p.stand_aside(|| token.is_stopped());
             p.wait(&mut pass);
             renderer.share(p.held());
         }
         let since = Instant::now();
-        let out = plan.source_time(held.n);
-        let t = out.map_or(f64::NAN, Time::to_secs_f64);
-        let views = frame_views_at(
-            &look.anim,
-            &look.targets,
-            &look.output,
-            look.size,
-            t,
-            frame_s,
-            look.blur,
-        );
-        // The pair's frames each lens shows, `ExportFault::late`'s among
-        // them, before the views turn.
-        let shown = match (&held.frames, &look.pair) {
-            (Frames::Pair(pair), Some(p)) => Some(p.shown(held.n, pair, &mut memory)),
-            _ => None,
+        let failed = |e: String| {
+            Ended::Failed(ExportError::failed(
+                Stage::Render,
+                plan.export_time(held.n).ok(),
+                e,
+            ))
         };
-        // `S` at the held frame's clip time, the pair's as its gains read
-        // it (design 4.2): never the output frame's, and under a late lens
-        // still the held pair's, since one `rot` turns both lenses.
-        let held_at = match &held.frames {
-            Frames::One(f) => f.time,
-            Frames::Pair(p) => p[0].time,
-        };
-        let shown_at = shown.as_ref().map_or(held_at, |s| s[0].time);
-        let views = look.turned(views, held.n, held_at, shown_at, out.unwrap_or(held_at));
-        let rendered = match (&held.frames, &look.pair) {
-            (Frames::One(frame), _) => renderer.render_yuv(
-                &gpu,
-                frame.as_ref(),
-                &views.views,
-                views.size,
-                &look.opts,
-                look.yuv,
-            ),
-            (Frames::Pair(pair), Some(p)) => {
-                let Some(shown) = &shown else {
-                    return Ended::Failed(ExportError::Internal(
-                        "a pair's frames with none shown".into(),
-                    ));
-                };
-                // The held pair's clip time, as the viewer reads them at
-                // the shown frame's, never the output frame's.
-                let at = if p.gains_at_output {
-                    plan.source_time(held.n).unwrap_or(pair[0].time)
-                } else {
-                    pair[0].time
-                };
-                let gains = p.fault_gains.unwrap_or_else(|| p.gains.at(at));
-                let lenses = [0, 1].map(|k| LensFrame {
-                    frame: &*shown[k],
-                    from: PlaneSource::Bytes,
-                });
-                renderer.render_yuv(
-                    &gpu,
-                    SourceFrames::Pair {
-                        lenses,
-                        rig: &p.rig,
-                        gains,
-                    },
-                    &views.views,
-                    views.size,
-                    &look.opts,
-                    look.yuv,
-                )
+        let look = match (&held.frames, looks.shots.get(held.seg)) {
+            (Frames::Gap, _) => None,
+            (_, Some(Some(look))) => Some(look),
+            (_, _) => {
+                return Ended::Failed(ExportError::Internal(format!(
+                    "frame {}'s segment {} has no clip",
+                    held.n, held.seg
+                )));
             }
-            (Frames::Pair(_), None) => {
-                return Ended::Failed(ExportError::Internal(
-                    "a pair of frames with no rig to render them".into(),
-                ));
+        };
+        let (rendered, capped) = match look {
+            None => (
+                YuvImage::black(looks.yuv, looks.size).map_err(|e| e.to_string()),
+                false,
+            ),
+            Some(look) => {
+                // The media's caps, drawn by both arms below: an
+                // equirect's and a camera's pair's.
+                if holding != Some(look.media) {
+                    if let Err(e) = renderer.set_caps(&gpu, look.caps.as_deref()) {
+                        return Ended::Failed(ExportError::failed(
+                            Stage::Render,
+                            None,
+                            format!("the caps: {e}"),
+                        ));
+                    }
+                    holding = Some(look.media);
+                    memory.clear();
+                }
+                match render_one(
+                    &gpu,
+                    &mut renderer,
+                    &looks,
+                    look,
+                    plan,
+                    &held,
+                    frame_s,
+                    &mut memory,
+                ) {
+                    Ok((image, capped)) => (Ok(image), capped),
+                    Err(RenderFailed::Said(e)) => (Err(e), false),
+                    Err(RenderFailed::Ended(e)) => return e,
+                }
             }
         };
         let image = match rendered {
             Ok(i) => i,
-            Err(e) => {
-                return Ended::Failed(ExportError::failed(
-                    Stage::Render,
-                    plan.sequence_time(held.n).ok(),
-                    e.to_string(),
-                ));
-            }
+            Err(e) => return failed(e),
         };
-        let readback = renderer.last_readback();
+        let readback = if look.is_some() {
+            renderer.last_readback()
+        } else {
+            Duration::ZERO
+        };
         Busy::add(&busy.render, since.elapsed().saturating_sub(readback));
         Busy::add(&busy.readback, readback);
         let rendered = Rendered {
             n: held.n,
             image,
-            capped: views.capped,
+            capped,
         };
         if tx.send(rendered).is_err() {
             return Ended::Downstream;
         }
     }
     Ended::Done
+}
+
+/// How one frame's render failed: the renderer's words, or the stage's
+/// end.
+enum RenderFailed {
+    Said(String),
+    Ended(Ended),
+}
+
+/// Held frame `held` of a clip rendered through `look`'s views at its
+/// clip time, into the encoder's planes, and whether its blur was
+/// capped.
+#[expect(clippy::too_many_arguments, reason = "the stage's own state")]
+fn render_one(
+    gpu: &Gpu,
+    renderer: &mut StillRenderer,
+    looks: &Looks,
+    look: &Look,
+    plan: &SequencePlan,
+    held: &Held,
+    frame_s: f64,
+    memory: &mut VecDeque<(u64, [Arc<VideoFrame>; 2])>,
+) -> Result<(YuvImage, bool), RenderFailed> {
+    let internal = |m: &str| RenderFailed::Ended(Ended::Failed(ExportError::Internal(m.into())));
+    let out = plan.source_time(held.n).ok().flatten();
+    let t = out.map_or(f64::NAN, Time::to_secs_f64);
+    let views = frame_views_at(
+        &look.anim,
+        &look.targets,
+        &look.output,
+        looks.size,
+        t,
+        frame_s,
+        look.blur,
+    );
+    // The pair's frames each lens shows, `ExportFault::late`'s among
+    // them, before the views turn.
+    let shown = match (&held.frames, &look.pair) {
+        (Frames::Pair(pair), Some(p)) => Some(p.shown(held.n, pair, memory)),
+        _ => None,
+    };
+    // `S` at the held frame's clip time, the pair's as its gains read it
+    // (design 4.2): never the output frame's, and under a late lens still
+    // the held pair's, since one `rot` turns both lenses.
+    let held_at = match &held.frames {
+        Frames::One(f) => f.time,
+        Frames::Pair(p) => p[0].time,
+        Frames::Gap => return Err(internal("a gap rendered through a clip's look")),
+    };
+    let shown_at = shown.as_ref().map_or(held_at, |s| s[0].time);
+    let views = look.turned(views, held.n, held_at, shown_at, out.unwrap_or(held_at));
+    let rendered = match (&held.frames, &look.pair) {
+        (Frames::One(frame), _) => renderer.render_yuv(
+            gpu,
+            frame.as_ref(),
+            &views.views,
+            views.size,
+            &look.opts,
+            looks.yuv,
+        ),
+        (Frames::Pair(pair), Some(p)) => {
+            let Some(shown) = &shown else {
+                return Err(internal("a pair's frames with none shown"));
+            };
+            // The held pair's clip time, as the viewer reads them at the
+            // shown frame's, never the output frame's.
+            let at = if p.gains_at_output {
+                out.unwrap_or(pair[0].time)
+            } else {
+                pair[0].time
+            };
+            let gains = p.fault_gains.unwrap_or_else(|| p.gains.at(at));
+            let lenses = [0, 1].map(|k| LensFrame {
+                frame: &*shown[k],
+                from: PlaneSource::Bytes,
+            });
+            renderer.render_yuv(
+                gpu,
+                SourceFrames::Pair {
+                    lenses,
+                    rig: &p.rig,
+                    gains,
+                },
+                &views.views,
+                views.size,
+                &look.opts,
+                looks.yuv,
+            )
+        }
+        (Frames::Pair(_), None) => {
+            return Err(internal("a pair of frames with no rig to render them"));
+        }
+        (Frames::Gap, _) => return Err(internal("a gap rendered through a clip's look")),
+    };
+    rendered
+        .map(|image| (image, views.capped))
+        .map_err(|e| RenderFailed::Said(e.to_string()))
 }
 
 /// What the encode stage needs.
@@ -1964,7 +2623,7 @@ struct Encode<'a> {
     /// The hardware encoder's device.
     device: Option<Arc<HwDevice>>,
     size: (u32, u32),
-    plan: FramePlan,
+    plan: &'a SequencePlan,
     rx: Receiver<Rendered>,
     feed: Option<&'a mut Feed>,
     shared: &'a Shared,
@@ -2075,7 +2734,7 @@ fn encode(e: Encode<'_>) -> Result<(Mp4Writer, u64), Failed> {
             p.stand_aside(|| stop.is_shut_down());
             p.yield_to_viewer();
         }
-        let at = plan.sequence_time(r.n).ok();
+        let at = plan.export_time(r.n).ok();
         if r.n != next {
             return Err(ExportError::failed(
                 Stage::Encode,
@@ -2112,7 +2771,7 @@ fn encode(e: Encode<'_>) -> Result<(Mp4Writer, u64), Failed> {
         capped += u64::from(r.capped);
         next += 1;
         let end = plan
-            .sequence_time(next)
+            .export_time(next)
             .map_err(|e| ExportError::failed(Stage::Encode, at, e.to_string()))?;
         audio_to(&mut writer, Some(end))?;
         Busy::add(&busy.encode, since.elapsed());
@@ -2123,7 +2782,7 @@ fn encode(e: Encode<'_>) -> Result<(Mp4Writer, u64), Failed> {
         // left if none did.
         return Err(ExportError::failed(
             Stage::Encode,
-            plan.sequence_time(next).ok(),
+            plan.export_time(next).ok(),
             "the frames stopped coming",
         )
         .into());
@@ -2491,6 +3150,7 @@ mod tests {
 
     use super::*;
     use crate::job::Decoder;
+    use crate::plan::FramePlan;
 
     /// A test's own directory in the system's temp dir, removed when
     /// dropped.
@@ -2541,7 +3201,7 @@ mod tests {
     /// What the decode stage sends for `trim` at `rate`: each output
     /// frame's number and the time of the source frame held for it.
     fn held(path: &Path, trim: Range, rate: FrameRate) -> Result<Vec<(u64, Time)>, ExportError> {
-        let plan = FramePlan::new(trim, rate).unwrap();
+        let plan = SequencePlan::of_trim(trim, rate).unwrap();
         let (tx, rx) = mpsc::sync_channel(plan.count() as usize);
         let one = Lens {
             dec: open(path),
@@ -2549,8 +3209,8 @@ mod tests {
             end: None,
         };
         let (ended, seen) = decode(
-            vec![one],
-            plan,
+            decoding_of(vec![one]),
+            &plan,
             tx,
             StopToken::never(),
             &Busy::default(),
@@ -2562,7 +3222,7 @@ mod tests {
             .try_iter()
             .map(|h| match h.frames {
                 Frames::One(f) => (h.n, f.time),
-                Frames::Pair(_) => panic!("one stream held a pair"),
+                Frames::Pair(_) | Frames::Gap => panic!("one stream held a pair or a gap"),
             })
             .collect();
         match ended {
@@ -2777,7 +3437,7 @@ mod tests {
     ) -> (Result<Report, ExportError>, crate::job::Progress) {
         let sequence = job.project.the_sequence();
         let preset = Preset::of(&sequence.output).unwrap();
-        let plan = FramePlan::new(job.project.the_clip().source, sequence.rate).unwrap();
+        let plan = SequencePlan::new(sequence, job.range, &|_| None).unwrap();
         let node = RenderNode {
             path: job.output.with_file_name("no-render-node"),
             chosen: NodeChoice::Default,
@@ -3236,20 +3896,48 @@ mod tests {
     }
 
     /// The plan of `project`'s clip at its rate.
-    fn plan_of(project: &Project) -> FramePlan {
-        FramePlan::new(project.the_clip().source, project.the_sequence().rate).unwrap()
+    fn plan_of(project: &Project) -> SequencePlan {
+        SequencePlan::of_trim(project.the_clip().source, project.the_sequence().rate).unwrap()
+    }
+
+    /// The decode stage's input for one clip of media 0 read through
+    /// `lenses`, as `run` leaves it for its first segment.
+    fn decoding_of(lenses: Vec<Lens>) -> Decoding {
+        let labels = match lenses.as_slice() {
+            [Lens { label: Some(a), .. }, Lens { label: Some(b), .. }] => {
+                Some([a.clone(), b.clone()])
+            }
+            _ => None,
+        };
+        let ends = lenses.iter().map(|l| l.end).collect();
+        let decs = lenses.into_iter().map(|l| l.dec).collect();
+        Decoding {
+            media: vec![DecodeSetup {
+                media: MediaId(0),
+                path: PathBuf::new(),
+                requests: Vec::new(),
+                labels,
+                ends,
+            }],
+            spare: Some((MediaId(0), decs)),
+            node: RenderNode {
+                path: PathBuf::from("no-render-node"),
+                chosen: NodeChoice::Default,
+            },
+            named: false,
+        }
     }
 
     /// The decode stage over `lenses` and `plan`, on this thread: how it
     /// ended and what it sent.
     fn stage(
         lenses: Vec<Lens>,
-        plan: FramePlan,
+        plan: &SequencePlan,
         pace: Option<&Pace>,
     ) -> (Result<(), ExportError>, Vec<Held>) {
         let (tx, rx) = mpsc::sync_channel(plan.count() as usize + 1);
         let (ended, _) = decode(
-            lenses,
+            decoding_of(lenses),
             plan,
             tx,
             StopToken::never(),
@@ -3419,7 +4107,7 @@ mod tests {
             ..switch::Switches::default()
         };
         let (ended, sent) = switch::with(switches, || {
-            stage(pair_lenses(&cam, None), plan, Some(&pace))
+            stage(pair_lenses(&cam, None), &plan, Some(&pace))
         });
         ended.unwrap();
         assert_eq!(sent.len() as u64, plan.count());
@@ -3443,7 +4131,7 @@ mod tests {
             }
             _ => false,
         };
-        let (ended, _) = stage(pair_lenses(&cam, Some(moved)), plan, None);
+        let (ended, _) = stage(pair_lenses(&cam, Some(moved)), &plan, None);
         assert!(apart(&ended), "{ended:?}");
 
         let skipping = switch::Switches {
@@ -3451,7 +4139,7 @@ mod tests {
             ..switch::Switches::default()
         };
         let (unzipped, sent) = switch::with(skipping, || {
-            stage(pair_lenses(&cam, Some(moved)), plan, None)
+            stage(pair_lenses(&cam, Some(moved)), &plan, None)
         });
         assert_eq!(sent.len() as u64, plan.count(), "{unzipped:?}");
         must_fail("the zip without its time check", apart(&unzipped));
@@ -3463,7 +4151,7 @@ mod tests {
             ..switch::Switches::default()
         };
         switch::with(skipping, || {
-            stage(pair_lenses(&cam, None), plan, Some(&pace))
+            stage(pair_lenses(&cam, None), &plan, Some(&pace))
         })
         .0
         .unwrap();
@@ -3717,13 +4405,16 @@ mod tests {
     /// A camera's pair that ends at or before the trim's start is refused
     /// naming the lens that ends it, its end and the trim's start (the
     /// M3.11 review's R27); one that ends inside the trim ends the frames
-    /// there, and one that ends after it keeps them.
+    /// there, and one that ends after it keeps them. In a sequence the
+    /// refusal names the clip, and a clip's later part past the pair's end
+    /// shows what is under it.
     ///
     /// Control: the words before R27, the trim's end brought back to the
-    /// pair's and refused by `FramePlan::new`, which name no lens and give
-    /// the pair's end as the trim's.
+    /// pair's and refused by the plan, which name no lens and give the
+    /// pair's end as the trim's.
     #[test]
     fn a_pair_that_ends_before_the_trims_start_is_refused_naming_its_lens() {
+        use spherecut_core::project::{Track, TrackId, TrackKind as Kind};
         use spherecut_testkit::control::must_fail;
 
         let rate = FrameRate::FPS_30;
@@ -3731,9 +4422,61 @@ mod tests {
             start: secs(1, 2),
             end: secs(2, 1),
         };
-        let plan = FramePlan::new(trim, rate).unwrap();
+        let template = Project::untitled(
+            Media {
+                id: MediaId::NEW,
+                path: "/clips/pair.mp4".into(),
+                fingerprint: Fingerprint {
+                    bytes: 1,
+                    head: "0000000000000000".into(),
+                },
+                video: MediaVideo {
+                    stream: 0,
+                    width: 1024,
+                    height: 512,
+                    rate,
+                    duration: Time::from_secs(10),
+                },
+                source: Source::default(),
+                caps: Caps::default(),
+                stabilize: Stabilize::default(),
+            },
+            spherecut_core::project::INITIAL_VIEW,
+        )
+        .unwrap();
+        let clip = |id: u64, media: u64, source: Range, at: Time| Clip {
+            id: ClipId(id),
+            media: MediaId(media),
+            source,
+            at,
+            ..template.the_clip().clone()
+        };
+        let sequence = |tracks: Vec<Vec<Clip>>| Sequence {
+            tracks: tracks
+                .into_iter()
+                .enumerate()
+                .map(|(k, clips)| Track {
+                    id: TrackId(10 + k as u64),
+                    kind: Kind::Video,
+                    name: String::new(),
+                    muted: false,
+                    locked: false,
+                    clips,
+                })
+                .collect(),
+            rate,
+            ..template.the_sequence().clone()
+        };
+        let one = sequence(vec![vec![clip(2, 1, trim, Time::ZERO)]]);
+        let plan = SequencePlan::new(&one, None, &|_| None).unwrap();
         let labels = [0, 1].map(|place| lens_label(Some(place), place));
-        let names_it = |r: Result<(FramePlan, Range), ExportError>| match r {
+        let ended = |seq: &Sequence, single: bool, end: (usize, Time)| {
+            let plan = SequencePlan::new(seq, None, &|_| None).unwrap();
+            pair_ended(seq, plan, false, single, &|m| {
+                (m == MediaId(1)).then(|| (end.0, end.1, labels.clone()))
+            })
+        };
+        let names_it = |r: Result<SequencePlan, ExportError>| match r {
             Err(ExportError::Invalid(m))
                 if m == "the camera's pair ends at 0.400 s, where Lens B, track 1 ends, at or \
                           before the trim's start at 0.500 s: it has no frames to export" =>
@@ -3742,26 +4485,69 @@ mod tests {
             }
             other => Err(format!("{other:?}")),
         };
-        let words = names_it(clamped(plan, trim, Some((1, secs(2, 5))), &labels)).unwrap();
+        let words = names_it(ended(&one, true, (1, secs(2, 5)))).unwrap();
         eprintln!("refused: {words}");
         // At the trim's start too: no frame is left.
-        let at_start = clamped(plan, trim, Some((0, trim.start)), &labels).unwrap_err();
+        let at_start = ended(&one, true, (0, trim.start)).unwrap_err();
         assert!(
             at_start.to_string().contains("where Lens A, track 0 ends"),
             "{at_start}"
         );
         // Inside the trim, its frames end with the pair; after, they stay.
-        let (ended, range) = clamped(plan, trim, Some((1, secs(1, 1))), &labels).unwrap();
-        assert_eq!((ended.count(), range.end), (15, secs(1, 1)));
+        let inside = ended(&one, true, (1, secs(1, 1))).unwrap();
+        assert_eq!((inside.count(), inside.span().end), (15, secs(1, 2)));
+        assert_eq!(ended(&one, true, (0, secs(3, 1))).unwrap(), plan);
+
+        // In a sequence: the clip is named; a clip of another media above
+        // its middle leaves its later part, past the pair's end, to the
+        // gap under it, before a last clip above.
+        let refused = ended(&one, false, (1, secs(2, 5))).unwrap_err().to_string();
+        assert!(
+            refused.starts_with("clip 2's camera's pair ends at 0.400 s")
+                && refused.contains("at or before its first frame at 0.500 s"),
+            "{refused}"
+        );
+        let over = sequence(vec![
+            vec![clip(2, 1, trim, Time::ZERO)],
+            vec![
+                clip(
+                    3,
+                    4,
+                    Range {
+                        start: Time::ZERO,
+                        end: secs(1, 2),
+                    },
+                    secs(1, 2),
+                ),
+                clip(
+                    4,
+                    4,
+                    Range {
+                        start: Time::ZERO,
+                        end: secs(1, 4),
+                    },
+                    secs(5, 4),
+                ),
+            ],
+        ]);
+        // The pair ends 0.75 s into clip 2's trim, under clip 3.
+        let split = ended(&over, false, (1, secs(5, 4))).unwrap();
+        let shots: Vec<(Option<ClipId>, u64)> = split
+            .segments()
+            .iter()
+            .map(|s| (s.shot.clip(), s.count))
+            .collect();
         assert_eq!(
-            clamped(plan, trim, Some((0, secs(3, 1))), &labels).unwrap(),
-            (plan, trim)
+            shots,
+            [
+                (Some(ClipId(2)), 15),
+                (Some(ClipId(3)), 15),
+                (None, 8),
+                (Some(ClipId(4)), 7)
+            ]
         );
 
-        let before = |end: Time| {
-            let trim = Range { end, ..trim };
-            FramePlan::new(trim, rate).map(|p| (p, trim))
-        };
+        let before = |end: Time| SequencePlan::of_trim(Range { end, ..trim }, rate);
         let old = must_fail("the words before R27", names_it(before(secs(2, 5))));
         eprintln!("control, the words before R27: {old}");
     }
@@ -3779,7 +4565,7 @@ mod tests {
         let dir = TempDir::new("pair-fails");
         let mut job = pair_job(cam.project(), &dir.0, AudioChoice::None);
         job.fault.lens_fails = Some((1, 10));
-        let at = plan_of(&job.project).sequence_time(10).ok();
+        let at = plan_of(&job.project).export_time(10).ok();
         let fails = |r: &Result<Report, ExportError>| match r {
             Err(ExportError::Failed {
                 stage: Stage::Decode,
@@ -3834,8 +4620,8 @@ mod tests {
             last.to_secs_f64(),
             end.to_secs_f64()
         );
-        let at = plan.sequence_time(29).ok();
-        let names_both = |lenses: Vec<Lens>| match stage(lenses, plan, None).0 {
+        let at = plan.export_time(29).ok();
+        let names_both = |lenses: Vec<Lens>| match stage(lenses, &plan, None).0 {
             Err(ExportError::Failed {
                 stage: Stage::Decode,
                 at: a,
@@ -3886,7 +4672,7 @@ mod tests {
                 "the source frame is damaged (the decoder concealed errors)",
             ),
         ] {
-            let (ended, _) = stage(pair_lenses(&cam, Some(plant)), plan, None);
+            let (ended, _) = stage(pair_lenses(&cam, Some(plant)), &plan, None);
             assert!(names(&ended, what), "{ended:?}");
             eprintln!("{}", ended.unwrap_err());
             let one = Lens {
@@ -3894,7 +4680,7 @@ mod tests {
                 label: None,
                 end: None,
             };
-            let (today, _) = stage(vec![one], plan, None);
+            let (today, _) = stage(vec![one], &plan, None);
             assert!(today.is_err(), "{today:?}");
             must_fail("one stream's message", names(&today, what));
         }
@@ -4065,7 +4851,7 @@ mod tests {
             assert!(!job.output.exists());
             if fault == InsvFault::StartPtsDiffer {
                 eprintln!("{}", r.unwrap_err());
-                let (zipped, sent) = stage(pair_lenses(&cam, None), plan_of(&job.project), None);
+                let (zipped, sent) = stage(pair_lenses(&cam, None), &plan_of(&job.project), None);
                 assert_eq!(
                     sent.len() as u64,
                     plan_of(&job.project).count(),

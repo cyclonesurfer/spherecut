@@ -47,6 +47,12 @@ pub fn ended_at(trim: Range, end: Option<Time>) -> Range {
     }
 }
 
+/// Whether [`switch::keep_the_trim`] is on on this thread: the export's
+/// plan then keeps every clip's end too.
+pub(crate) fn keeps_trims() -> bool {
+    switch::keeps()
+}
+
 /// The controls' switch on [`ended_at`]: while a [`Keeping`] lives, this
 /// thread's trims keep their ends, as before the M3.11 review's R6, so
 /// that a test of a pair's end can show its check fails without the rule
@@ -447,6 +453,35 @@ impl SequencePlan {
         }
         seen
     }
+
+    /// The frames of one clip of media 0, trimmed to `trim`, at 0 in a
+    /// sequence at `rate`: the pipeline's tests' plan, which read a
+    /// source with no project.
+    #[cfg(test)]
+    pub(crate) fn of_trim(trim: Range, rate: FrameRate) -> Result<SequencePlan, ExportError> {
+        let frames = FramePlan::new(trim, rate)?;
+        let length = trim
+            .end
+            .checked_sub(trim.start)
+            .map_err(|e| ExportError::Invalid(e.to_string()))?;
+        Ok(SequencePlan {
+            start: Time::ZERO,
+            end: length,
+            rate,
+            count: frames.count(),
+            duration: frames.duration(),
+            segments: vec![Segment {
+                first: 0,
+                count: frames.count(),
+                shot: Shot::Clip {
+                    clip: ClipId(0),
+                    media: MediaId(0),
+                    at: Time::ZERO,
+                    start: trim.start,
+                },
+            }],
+        })
+    }
 }
 
 #[cfg(test)]
@@ -734,10 +769,14 @@ mod tests {
         ));
     }
 
+    /// Tracks, each muted or not with its clips' (gap before, length,
+    /// trim start) in 120ths of a second.
+    type Tracks = Vec<(bool, Vec<(i64, i64, i64)>)>;
+
     /// A random sequence: up to three video tracks (some muted) and an
     /// audio track, each clip at a time in 120ths of a second so that
     /// edges fall between frames at every rate, lengths likewise.
-    fn arb_sequence() -> impl Strategy<Value = (Vec<(bool, Vec<(i64, i64, i64)>)>, i64, usize)> {
+    fn arb_sequence() -> impl Strategy<Value = (Tracks, i64, usize)> {
         let track = (
             prop::bool::weighted(0.2),
             prop::collection::vec((0i64..40, 1i64..400, 0i64..200), 0..6),
