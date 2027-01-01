@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -113,13 +113,28 @@ pub fn install(render_state: &egui_wgpu::RenderState, gpu: &Gpu) {
         .insert(resources);
 }
 
+/// `path` as the command line gave it, with any `..` taken where the
+/// kernel takes it: the window names files lexically
+/// ([`crate::AppState::open`]), and after a linked folder the two differ.
+/// A path that can't be resolved is left for its open to report.
+fn as_the_shell_means(path: &Path) -> PathBuf {
+    if !path.components().any(|c| c == Component::ParentDir) {
+        return path.to_path_buf();
+    }
+    spherecut_core::fs::real_file(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// The GUI: open the device, then the window, and run until it closes.
 /// The player's threads are joined after the event loop, with a 2 s
 /// budget, and the jobs' (the doctor's checks, a listing, a probe) with
 /// 3 s; one still in a driver call is left behind, and logged.
-pub fn run(args: GuiArgs) -> Result<(), GuiError> {
+pub fn run(mut args: GuiArgs) -> Result<(), GuiError> {
     if !has_display(|k| std::env::var(k).ok()) {
         return Err(GuiError::NoDisplay);
+    }
+    // Before the UI thread is marked: this may read links.
+    for path in &mut args.files {
+        *path = as_the_shell_means(path);
     }
     spherecut_media::sync_ffmpeg_log_level();
     let choice = args
@@ -507,7 +522,32 @@ impl eframe::App for EframeApp {
 
 #[cfg(test)]
 mod tests {
+    use spherecut_core::project::file::lexical;
+    use spherecut_testkit::control::must_fail;
+
     use super::*;
+
+    /// A `..` after a linked folder names the file the shell means, and a
+    /// path without one is left alone. Control: the lexical path, which
+    /// the window would open, names no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_dotted_path_through_a_link_is_the_shells_file() {
+        let dir = std::env::temp_dir().join(format!("spherecut-run-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("disk/trip")).unwrap();
+        std::fs::write(dir.join("disk/clip.mp4"), b"a clip").unwrap();
+        std::os::unix::fs::symlink(dir.join("disk/trip"), dir.join("trip")).unwrap();
+        let given = dir.join("trip/../clip.mp4");
+        let there = |p: &Path| lexical(p).metadata().map(|_| ());
+        let named = there(&as_the_shell_means(&given));
+        let control = there(&given);
+        let plain = dir.join("trip/clip.mp4");
+        let same = as_the_shell_means(&plain) == plain;
+        std::fs::remove_dir_all(&dir).unwrap();
+        named.unwrap();
+        must_fail("the lexical path", control);
+        assert!(same);
+    }
 
     /// eframe's hidden passes reach the app's `logic`: without the
     /// forward, eframe's default does nothing and playback stops while

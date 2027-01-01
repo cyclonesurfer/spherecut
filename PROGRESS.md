@@ -8874,6 +8874,13 @@ amendment 22). Raw DJI waits for an `.OSV`.
   probed, made a project of, tagged by `set_source` and rendered by
   `look`. It found that an untagged 2:1 export with DJI's metadata was
   probed as "flat"; `detect` now reads its shape as any other file's.
+- **Review fixes.** An independent review's one major and four minor
+  findings, each fixed with a test: a file opened by a relative path
+  (the README's own example) stayed flat after the click, and by the
+  same comparison a camera's pair opened so was never shown stitched;
+  the notice offered "treat it as one" where the window doesn't; V1's
+  other projections went unsaid; a renamed DJI proxy was taken for an
+  export; and the test now compares the export's picture.
 
 ## Agent integration (track A): how it got here
 

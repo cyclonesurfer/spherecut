@@ -350,7 +350,9 @@ open contour across the bottom of the circle, its first point repeated) [2].
 - **Spherecut's M3 state (2027-01-01, M3.19 without samples).** A file with
   DJI's metadata, one picture and a name other than `.LRF` is taken as a
   stitched export: equirect by its tag, or by its 2:1 shape with a
-  `not_equirect` warning in a project. This is tested on a file made by
+  `not_equirect` warning in a project. An untagged one of the proxy's size,
+  2048×1024, may be an `.LRF` under another name (section 5), so its shape
+  isn't taken. This is tested on a file made by
   Spherecut with an empty `camd` box, not on a real export (Q6). One whose
   tag names another projection is put right by "Treat as equirect". A raw
   `.OSV` pair isn't stitched; it is named as one and shown as its lenses.

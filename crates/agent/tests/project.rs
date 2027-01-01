@@ -799,17 +799,18 @@ fn a_project_is_made_of_an_untagged_clip_with_a_warning() {
 /// picture, tagged or not, is probed as an equirect of DJI's; its project
 /// takes it as one, `set_source` tags it so, and look renders it. Only
 /// the untagged one warns. Controls: the same box on a 16:9 picture isn't
-/// an equirect, nor is the 2:1 one named as the camera's proxy (`.LRF`).
+/// an equirect, nor is the 2:1 one named as the camera's proxy (`.LRF`),
+/// nor an untagged one of the proxy's size, which may be one renamed.
 #[test]
 fn a_dji_export_is_an_equirect() {
     let _t = timed("a_dji_export_is_an_equirect");
     let dir = TempDir::new("dji-export");
     let tools = dir.tools();
-    let export = |name: &str, width: u32, spherical: bool, ext: &str| -> PathBuf {
+    let export = |name: &str, size: (u32, u32), spherical: bool, ext: &str| -> PathBuf {
         let spec = Spec {
             name: name.into(),
-            width,
-            height: 128,
+            width: size.0,
+            height: size.1,
             frames: 10,
             spherical,
             ..Spec::default()
@@ -829,7 +830,7 @@ fn a_dji_export_is_an_equirect() {
         Ok(())
     };
     for (name, spherical) in [("tagged", true), ("untagged", false)] {
-        let clip = export(name, 256, spherical, "mp4");
+        let clip = export(name, (256, 128), spherical, "mp4");
         equirect(&clip).unwrap();
         let p = dir.path(&format!("{name}.spherecut"));
         let r = ok(
@@ -857,11 +858,15 @@ fn a_dji_export_is_an_equirect() {
     }
     must_fail(
         "a 16:9 picture is an equirect",
-        equirect(&export("wide", 228, false, "mp4")),
+        equirect(&export("wide", (228, 128), false, "mp4")),
     );
     must_fail(
         "DJI's proxy is an equirect",
-        equirect(&export("proxy", 256, false, "LRF")),
+        equirect(&export("proxy", (256, 128), false, "LRF")),
+    );
+    must_fail(
+        "DJI's proxy renamed is an equirect",
+        equirect(&export("renamed", (2048, 1024), false, "mp4")),
     );
 }
 

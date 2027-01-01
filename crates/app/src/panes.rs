@@ -13,7 +13,7 @@ use spherecut_media::spherical::{Projection, StereoMode};
 
 use crate::app::{AppState, DoctorState};
 use crate::jobs::{Job, Poll, Threads};
-use crate::notices::{Notice, NoticeKind};
+use crate::notices::{Notice, NoticeAction, NoticeKind};
 
 /// The extensions the Files pane lists: MP4 and MOV, Matroska and WebM,
 /// and the Insta360 X5's own (`.insv`, and `.lrv` previews).
@@ -410,6 +410,30 @@ pub(crate) fn treated_notice(p: &Projection) -> Notice {
     ))
 }
 
+/// The notice of a file shown flat, its metadata naming projection `p`.
+pub(crate) fn flat_notice(p: &Projection) -> Notice {
+    Notice::new(
+        NoticeKind::NotEquirect,
+        Severity::Warning,
+        "Not an equirect source",
+    )
+    .impact(format!(
+        "its metadata says {}, so it is shown flat",
+        projection_words(p)
+    ))
+}
+
+/// [`flat_notice`] where the window can treat the file as equirect
+/// ([`AppState::mistagged`]), with the button that does.
+pub(crate) fn mistagged_notice(p: &Projection) -> Notice {
+    let n = flat_notice(p);
+    let impact = format!(
+        "{}; if it is really a 360 equirect picture, treat it as one",
+        n.impact
+    );
+    n.impact(impact).action(NoticeAction::TreatAsEquirect)
+}
+
 /// The notices a stream's info calls for (section 7.8).
 pub fn stream_notices(info: &VideoStreamInfo) -> Vec<Notice> {
     use NoticeKind as K;
@@ -417,15 +441,7 @@ pub fn stream_notices(info: &VideoStreamInfo) -> Vec<Notice> {
     let m = &info.mapping;
     match &m.projection {
         Some(Projection::Equirect { .. }) | None => {}
-        Some(p) => v.push(
-            Notice::new(K::NotEquirect, Severity::Warning, "Not an equirect source").impact(
-                format!(
-                    "its metadata says {}, so it is shown flat; if it is really a 360 equirect \
-                     picture, treat it as one",
-                    projection_words(p)
-                ),
-            ),
-        ),
+        Some(p) => v.push(flat_notice(p)),
     }
     if !matches!(m.stereo, StereoMode::Mono) {
         v.push(Notice::new(

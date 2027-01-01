@@ -26,9 +26,10 @@ use spherecut_app::panes::TREATED;
 use spherecut_app::source::TREAT_AS_EQUIRECT;
 use spherecut_app::viewer::{self, RawShown, ViewerResources};
 use spherecut_app::{AppState, SpherecutApp};
+use spherecut_core::cancel::StopToken;
 use spherecut_core::project::Source;
 use spherecut_core::{ManualClock, Rational, Time};
-use spherecut_media::backend::{FfmpegBackend, SeekMode};
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, SeekMode, VideoRequest};
 use spherecut_media::encode::MuxedAs;
 use spherecut_media::inject::{self, EntryEdit, TrackKind};
 use spherecut_media::spherical::{Projection, write};
@@ -463,6 +464,61 @@ fn same_pixels(a: &image::RgbaImage, b: &image::RgbaImage) -> Result<(), String>
     Ok(())
 }
 
+/// The window's whole export to `out`, and its first frame, flat, at 480 by 270.
+fn exported(h: &mut H, gpu: &spherecut_render::Gpu, out: &Path) -> Vec<u8> {
+    h.state_mut()
+        .state
+        .export_span(out.to_path_buf(), None, true);
+    common::step_until(h, Duration::from_secs(60), "the export", |a| {
+        !a.state.export.running() && a.state.export.last.is_some()
+    });
+    let last = &h.state().state.export.last;
+    assert!(matches!(last, Some(Ok(_))), "{last:?}");
+    first_frame(gpu, out)
+}
+
+/// The first frame of the file at `path`, flat, at 480 by 270.
+fn first_frame(gpu: &spherecut_render::Gpu, path: &Path) -> Vec<u8> {
+    let frame = std::thread::scope(|s| {
+        s.spawn(|| {
+            let mut d = FfmpegBackend::new()
+                .open_video(path, &VideoRequest::default())
+                .unwrap();
+            match d.next_frame(&StopToken::never()).unwrap() {
+                NextFrame::Frame(f) => f,
+                _ => panic!("{path:?} has no frame"),
+            }
+        })
+        .join()
+        .unwrap()
+    });
+    let options = StillOptions {
+        flat: true,
+        ..StillOptions::default()
+    };
+    let view = ViewParams::equirect(glam::DQuat::IDENTITY);
+    let still = render_still(gpu, &*frame, &view, (480, 270), options).unwrap();
+    let Pixels::Rgb8(rgb) = still.pixels else {
+        panic!("an 8-bit still")
+    };
+    rgb
+}
+
+/// Two encodes of one picture: a mean difference under 1 LSB.
+fn one_picture(a: &[u8], b: &[u8]) -> Result<(), String> {
+    assert_eq!(a.len(), b.len());
+    let sum: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| u64::from(a.abs_diff(*b)))
+        .sum();
+    let mean = sum as f64 / a.len() as f64;
+    if mean >= 1.0 {
+        return Err(format!("{mean} LSB apart on average"));
+    }
+    Ok(())
+}
+
 /// Shown flat for its tag: no project and none on its way, the raw view,
 /// one column, and the notice with its button.
 fn flat_for_its_tag(s: &AppState) -> Result<(), String> {
@@ -483,7 +539,9 @@ fn flat_for_its_tag(s: &AppState) -> Result<(), String> {
 fn treated(s: &AppState) -> Result<(), String> {
     let doc = s.reframe.doc.as_ref().ok_or("no project")?;
     let media = doc.media().ok_or("no media")?;
-    if media.source != (Source::Equirect {}) || media.path != mistagged_clip() {
+    if media.source != (Source::Equirect {})
+        || media.path.canonicalize().ok() != mistagged_clip().canonicalize().ok()
+    {
         return Err("another media".into());
     }
     if s.raw_view() {
@@ -527,7 +585,8 @@ fn until_treated(h: &mut H, rs: &egui_wgpu::RenderState) {
 /// equirect (docs/PROMPT.md's "let me tag a file as equirect when it
 /// isn't"; M3 plan 18.2): it opens flat with no project, and Edit ▸ Treat
 /// as equirect makes an untitled project of it, whose viewer is the
-/// rightly tagged file's byte for byte; the window exports it; saved and
+/// rightly tagged file's byte for byte, as its export is but for the
+/// encoder's noise; saved and
 /// opened again it is still treated so, and the file opened by itself is
 /// flat again, where the notice's button does what the menu does.
 /// Controls: the flat check on the treated file and the treated check on
@@ -549,11 +608,21 @@ fn a_wrongly_tagged_file_is_treated_as_equirect() {
         "a tagged equirect's Treat as equirect is enabled",
         treat_enabled(&mut h),
     );
+    let want_export = exported(&mut h, &gpu, &common::tmp().join("tagged-export.mp4"));
     drop(h);
 
     let rs = common::render_state(&gpu);
     let mut parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
-    parts.open = vec![mistagged_clip().to_path_buf()];
+    // By a relative path, as a shell gives it.
+    let up: PathBuf = std::env::current_dir()
+        .unwrap()
+        .components()
+        .skip(1)
+        .map(|_| "..")
+        .collect();
+    let relative = up.join(mistagged_clip().strip_prefix("/").unwrap());
+    assert!(relative.is_relative() && relative.exists(), "{relative:?}");
+    parts.open = vec![relative];
     let mut h: H = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
     until_flat(&mut h, &rs);
     must_fail("a flat file is treated", treated(&h.state().state));
@@ -571,18 +640,13 @@ fn a_wrongly_tagged_file_is_treated_as_equirect() {
     let got = viewer_pixels(&mut h);
     same_pixels(&got, &want).unwrap();
 
-    // The window's export of it.
-    let out = common::tmp().join("mistagged-export.mp4");
-    h.state_mut().state.export_span(out.clone(), None, true);
-    common::step_until(&mut h, Duration::from_secs(60), "the export", |a| {
-        !a.state.export.running() && a.state.export.last.is_some()
-    });
-    assert!(
-        matches!(h.state().state.export.last, Some(Ok(_))),
-        "{:?}",
-        h.state().state.export.last
+    // The window's export of it is the rightly tagged file's.
+    let got = exported(&mut h, &gpu, &common::tmp().join("mistagged-export.mp4"));
+    one_picture(&got, &want_export).unwrap();
+    must_fail(
+        "the flat picture is the export",
+        one_picture(&first_frame(&gpu, mistagged_clip()), &want_export),
     );
-    assert!(out.exists());
 
     // Saved, the file by itself, then the project.
     let project = common::tmp().join("mistagged.spherecut");

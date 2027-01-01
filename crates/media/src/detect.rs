@@ -65,6 +65,10 @@ impl CameraGuess {
     }
 }
 
+/// The size of the one picture in DJI's `.LRF` proxy (docs/formats/dji.md
+/// section 5).
+const DJI_PROXY: (u32, u32) = (2048, 1024);
+
 /// Insta360 files end with this ASCII marker after their metadata trailer.
 pub const INSTA360_TRAILER_MAGIC: &[u8; 32] = b"8db42d694ccc418790edff439fe026bf";
 
@@ -246,6 +250,8 @@ pub fn guess(
     // A file with DJI's metadata and one picture that isn't the camera's
     // proxy is a stitched export (docs/formats/dji.md section 6): what it
     // is, its own tags and shape say, as of any file.
+    // An untagged one of the proxy's size may be the proxy under another
+    // name, probably two fisheyes, so its shape says nothing.
     let dji_export = g.vendor.as_deref() == Some("DJI") && g.layout == Layout::Unknown;
     if g.vendor.is_none() || dji_export {
         // A stereo box alone (`st3d` without `sv3d`) is flat 3D.
@@ -262,6 +268,7 @@ pub fn guess(
             .first()
             .and_then(|s| s.video.as_ref())
             .filter(|v| v.width > 0 && v.width == 2 * v.height)
+            && !(dji_export && (v.width, v.height) == DJI_PROXY)
         {
             g.layout = Layout::EquirectLikely;
             g.evidence.push(format!(

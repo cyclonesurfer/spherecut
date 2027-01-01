@@ -2624,14 +2624,24 @@ fn mapping(s: &spherical::TrackSpherical) -> SourceMapping {
         m.stereo = v2.stereo.unwrap_or(StereoMode::Mono);
         m.pose_present = v2.pose_yaw != 0.0 || v2.pose_pitch != 0.0 || v2.pose_roll != 0.0;
     } else if let Some(v1) = &s.v1 {
-        if v1.projection_type.as_deref() == Some("equirectangular") {
-            m.projection = Some(Projection::Equirect {
-                top: 0,
-                bottom: 0,
-                left: 0,
-                right: 0,
-            });
-        }
+        m.projection =
+            v1.projection_type
+                .as_deref()
+                .map(|named| match named.to_ascii_lowercase().as_str() {
+                    "equirectangular" => Projection::Equirect {
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                    },
+                    "cubemap" => Projection::Cubemap {
+                        layout: 0,
+                        padding: 0,
+                    },
+                    _ => Projection::Other {
+                        fourcc: named.into(),
+                    },
+                });
         m.stereo = match v1.stereo_mode.as_deref() {
             Some("top-bottom") => StereoMode::TopBottom,
             Some("left-right") => StereoMode::LeftRight,
@@ -2725,6 +2735,42 @@ mod tests {
     use crate::backend::RearmSkip;
     use crate::encode::{ColorTags, Mp4Writer, PixelLayout, VideoSettings, YuvPlanes};
     use crate::ff::ffi::AVPixelFormat as P;
+
+    /// V1's `ProjectionType` maps as V2's box does, in any case of its
+    /// letters: another projection than equirect is named, never left out
+    /// as a file with no tag is.
+    #[test]
+    fn a_v1_projection_type_is_the_mappings() {
+        let named = |t: Option<&str>| {
+            mapping(&spherical::TrackSpherical {
+                v2: None,
+                v1: Some(spherical::SphericalV1 {
+                    spherical: true,
+                    stitched: true,
+                    projection_type: t.map(str::to_owned),
+                    stereo_mode: None,
+                    stitching_software: None,
+                    raw_xml: String::new(),
+                }),
+                spatial_audio: None,
+            })
+            .projection
+        };
+        for t in ["equirectangular", "Equirectangular"] {
+            assert!(matches!(named(Some(t)), Some(Projection::Equirect { .. })));
+        }
+        assert!(matches!(
+            named(Some("cubemap")),
+            Some(Projection::Cubemap { .. })
+        ));
+        assert_eq!(
+            named(Some("fisheye")),
+            Some(Projection::Other {
+                fourcc: "fisheye".into()
+            })
+        );
+        assert_eq!(named(None), None);
+    }
 
     /// Twelve 256x128 frames of H.264 at 30 fps, a keyframe every 6, as
     /// `clip.mp4` in a directory of the system's temp dir (unit tests get

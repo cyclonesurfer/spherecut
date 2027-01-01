@@ -528,8 +528,12 @@ pub fn frame_rect(size: (u32, u32), out: (u32, u32)) -> [f64; 4] {
 
 impl AppState {
     /// Open a video, which makes an untitled project of it, or a project
-    /// file, asking first if the open project has unsaved changes.
+    /// file, asking first if the open project has unsaved changes. The
+    /// path is made absolute and lexical first, as `Project::untitled`
+    /// makes a media's, so that the two are the same path wherever they
+    /// are compared; that reads the current folder's name and no file.
     pub fn open(&mut self, path: PathBuf) {
+        let path = file::lexical(&std::path::absolute(&path).unwrap_or(path));
         self.unless_unsaved(Pending::Open(path));
     }
 
@@ -1005,30 +1009,29 @@ impl AppState {
                 })
     }
 
-    /// The NotEquirect notice kept to what the window shows: the button
-    /// that treats the file as equirect while it is flat for its tag, and
-    /// what the project does with it once it is treated so.
+    /// The NotEquirect notice kept to what the window shows: with the
+    /// button that treats the file as equirect, and the words for it,
+    /// while it is flat for its tag alone, and with what the project does
+    /// with it once it is treated so.
     fn mistag_tick(&mut self) {
-        if self.notices.get(&NoticeKind::NotEquirect).is_none() {
+        let Some(up) = self.notices.get(&NoticeKind::NotEquirect) else {
             return;
-        }
-        if self.treated_as_equirect() {
-            let said = self
-                .notices
-                .get(&NoticeKind::NotEquirect)
-                .is_some_and(|n| n.what == crate::panes::TREATED);
-            if !said
-                && let Some(p) = self
-                    .streams
-                    .iter()
-                    .flatten()
-                    .find_map(|i| i.mapping.projection.clone())
-            {
-                self.notices.push(crate::panes::treated_notice(&p));
-            }
+        };
+        let Some(p) = self.streams.iter().flatten().find_map(|i| {
+            let p = i.mapping.projection.as_ref()?;
+            (!matches!(p, Projection::Equirect { .. })).then_some(p)
+        }) else {
+            return;
+        };
+        let due = if self.treated_as_equirect() {
+            crate::panes::treated_notice(p)
+        } else if self.mistagged() {
+            crate::panes::mistagged_notice(p)
         } else {
-            let action = self.mistagged().then_some(NoticeAction::TreatAsEquirect);
-            self.notices.set_action(&NoticeKind::NotEquirect, action);
+            crate::panes::flat_notice(p)
+        };
+        if (&up.what, &up.impact, up.action) != (&due.what, &due.impact, due.action) {
+            self.notices.push(due);
         }
     }
 

@@ -15218,7 +15218,16 @@ What:
   notice's button, never done by itself, and never for an LRV opened
   alone, whose picture is a camera's two lenses.
 - **DJI's export.** DJI's metadata with one picture, `.LRF` apart, is a
-  stitched export: its tag or its 2:1 shape gives its layout.
+  stitched export: its tag or its 2:1 shape gives its layout, but for an
+  untagged one of the proxy's 2048×1024, which may be an `.LRF` renamed.
+- **Tags of either kind.** Spherical Video V1's `ProjectionType` names a
+  projection as V2's box does; it was dropped when not equirect, and
+  such a file was projected without a word.
+- **One path for one file.** The window opens a file by its absolute,
+  lexical path, as a project records it, since what is shown goes by
+  the two being the same. Until then a file given by a relative path
+  (`spherecut clip.mp4`) never matched its project. A `..` on the
+  command line is taken where the kernel takes it, before the window is.
 
 Why: a project already records the source, so the choice is saved with
 no new field, and the window, the export and an agent's `look` can't
