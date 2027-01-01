@@ -8,7 +8,7 @@
 //!
 //! Times: `at` is the sequence's time, frames at its rate, as `add_clip`'s
 //! `at` is; `source` is the media's time, frames at its rate; `by` is a
-//! signed time at the sequence's rate ([`signed`]).
+//! signed time at the sequence's rate (`signed`).
 
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
