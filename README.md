@@ -811,6 +811,9 @@ For development and the tests:
   the GUI runs' documents go). `SPHERECUT_RENDER_NODE` names the render
   node they test. A Tier 2c test needs only `SPHERECUT_SAMPLES`
   (Development).
+- `SPHERECUT_NOT_RUN_OUT`: the file hw-test names for Tier 1, where a
+  test adds a line for what it left out on this machine (the report's
+  "Returned early here").
 - `SPHERECUT_BENCH_RUNS`, `SPHERECUT_BENCH_OUT` and
   `SPHERECUT_PLAYBACK_TIMELINE`: how often a benchmark repeats, where
   its numbers go, and a folder for the playback benchmarks' timelines

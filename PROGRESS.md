@@ -8898,11 +8898,18 @@ next, huginn's stays by prompt, and take 16's rows wait for the take.
 - **Exports that decode on the GPU, one after another.**
   `tier2_teardown`: the twin of `teardown` for VA-API and Vulkan Video
   decoders; three rounds leave no more threads, devices or files, and a
-  job held past its end does.
+  job held past its end does, its decoder's own GPU files among them.
 - **What a Tier 1 test leaves out** (F056, F065). `testkit::not_run_here`
   says so from each test that returned early or skipped a part unseen (a
-  render node there, no `clear_refs`, wgpu's debug variables), and
-  hw-test lists it under "Returned early here".
+  render node there, no `clear_refs`, wgpu's debug variables, no tmpfs of
+  one's own), and hw-test lists it under "Returned early here".
+- Review (fresh, by reading): four major, four minor, all in the new
+  tests. `tier2_teardown` would have stopped at its second export (the
+  file was there), asked a hardware decoder for threads it need not
+  have, and its control didn't show that a held decoder's device is
+  counted; a case that fell back passed as read. `smoke_exposure` could
+  fail on one pass past the pace's 100 ms, which one here then took (102
+  ms, under load).
 
 ## Agent integration (track A): how it got here
 
@@ -11665,9 +11672,10 @@ each slice's merge sweeps the list.
   picks under `Decoder::Auto`, is untested in Tier 1 and on odin alike.
   `tier2_teardown.rs`'s `repeated_hardware_exports_leave_nothing_behind`
   (M3.17, 2027-01-01) is the Tier 2h row for the decoders, pending odin;
-  a VA-API encoder's stays unread, those of AMD being off (D81). It reads no memory, and gets no
-  resident-memory reading now: a leak that holds memory without a
-  thread, device or file passes. (as of 2026-12-01)
+  a VA-API encoder's stays unread, those of AMD being off (D81). Neither
+  reads memory, and gets no resident-memory reading now: a leak that
+  holds memory without a thread, device or file passes. (as of
+  2027-01-01)
 - Free's correction rotation reaches a half turn where a key leaves near
   its spin cap far off the chord (R2's seed: 6.36 of 6.83 rad/s, 72°
   off), which M2.2's short-way log flipped: a 0.01° drag turned the view

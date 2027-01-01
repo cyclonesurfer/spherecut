@@ -666,8 +666,16 @@ fn judge_analysis(doc: &Value, plain: Option<u64>) -> Vec<String> {
         }
     }
     if let Some(n) = a["decoded"].as_u64().filter(|n| *n > MAX_ANALYSIS_DECODED) {
+        // It goes on after 100 ms without a pass (the pace's `AT_MOST`).
+        let late = doc["result"]["late"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|l| l["interval_ms"].as_f64())
+            .fold(0.0, f64::max);
         why.push(format!(
-            "the analysis decoded {n} frames while the run played, over {MAX_ANALYSIS_DECODED}"
+            "the analysis decoded {n} frames while the run played, over {MAX_ANALYSIS_DECODED} \
+             (the longest late pass after the first second: {late:.0} ms)"
         ));
     }
     match (settled_dropped(doc), plain) {

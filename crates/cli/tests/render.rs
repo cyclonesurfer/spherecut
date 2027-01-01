@@ -805,9 +805,9 @@ fn a_disk_that_fills_during_the_render_fails_it_and_leaves_nothing() {
     let disk = dir.join("disk");
     std::fs::create_dir(&disk).unwrap();
     if !own_tmpfs(&disk) {
-        eprintln!(
-            "skipped: this box doesn't let a user mount a tmpfs of their own; the export's \
-             tests fill a fake disk instead"
+        spherecut_testkit::not_run_here(
+            "all of it: no user may mount a tmpfs of their own; the export's tests fill a fake \
+             disk instead",
         );
         return;
     }

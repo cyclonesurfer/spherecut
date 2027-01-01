@@ -2219,9 +2219,6 @@ fn bench_text_of(tier2: &Option<Tier2>, bench_out: &Path) -> String {
     }
 }
 
-/// Whether the samples directory is there. Its path need not be UTF-8:
-/// it reaches the tests byte for byte, and they open samples from the
-/// path's bytes.
 /// "### Returned early here": what Tier 1's tests said they left out on
 /// this machine (`testkit::not_run_here`), each line once, since a pass
 /// alone doesn't show it.
@@ -2239,6 +2236,9 @@ fn returned_early(text: &str) -> String {
     r
 }
 
+/// Whether the samples directory is there. Its path need not be UTF-8:
+/// it reaches the tests byte for byte, and they open samples from the
+/// path's bytes.
 fn samples_status(samples: &Path) -> &'static str {
     if samples.is_dir() {
         "present"

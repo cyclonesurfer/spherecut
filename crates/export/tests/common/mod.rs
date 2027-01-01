@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use spherecut_core::cancel::StopToken;
 use spherecut_core::project::file::head_hash;
@@ -724,5 +724,20 @@ pub fn nothing_left(before: Held, after: Held) -> Result<(), String> {
         Ok(())
     } else {
         Err(more.join(", "))
+    }
+}
+
+/// [`nothing_left`] of what the process holds now on `gpu`'s instance,
+/// read again for up to a second while it holds more: the kernel takes a
+/// joined thread out of `/proc/self/task` a moment after its join
+/// returns. What a job leaves for good is there at the end of it.
+pub fn left_behind(gpu: &Gpu, before: Held) -> Result<(), String> {
+    let began = Instant::now();
+    loop {
+        let r = nothing_left(before, process_holds(gpu));
+        if r.is_ok() || began.elapsed() > Duration::from_secs(1) {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }

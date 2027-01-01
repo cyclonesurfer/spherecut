@@ -10,10 +10,15 @@
 
 mod common;
 
-use common::{Scratch, grid, nothing_left, process_holds, project, run, secs};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use common::{Scratch, grid, left_behind, nothing_left, process_holds, project, run, secs};
 use spherecut_core::project::{Aspect, Codec, Edit, EncoderChoice, Output, Project, Range};
 use spherecut_core::time::Time;
 use spherecut_export::{Decoder, ExportFault, ExportJob};
+use spherecut_media::doctor::{self, Check, CheckResult};
+use spherecut_media::hw::{self, GpuIds};
 use spherecut_render::{AdapterChoice, Gpu, RenderError};
 use spherecut_synth::insv::InsvSpec;
 use spherecut_synth::media as synth;
@@ -28,30 +33,69 @@ fn say(line: &str) {
     bench::note(line);
 }
 
-/// `project` exported on a device beside `gpu`, decoded by `decoder`,
-/// its job and handle gone when this returns: the decode path its report
-/// names, and why it isn't the one asked for, if it isn't.
-fn export(
-    gpu: &Gpu,
-    project: &Project,
-    decoder: Decoder,
-    scratch: &Scratch,
-    name: &str,
-    leak: bool,
-) -> (String, Option<String>) {
-    let out = scratch.0.join(format!("{name}.mp4"));
-    let mut job = ExportJob::new(project.clone(), out, gpu.beside("exporting").unwrap());
-    job.decoder = decoder;
-    job.draft = true;
-    job.fault = ExportFault {
-        leak,
-        ..ExportFault::default()
+/// The render node `gpu` decodes on, as an export finds it.
+fn node_of(gpu: &Gpu) -> PathBuf {
+    let info = &gpu.caps.info;
+    let ids = GpuIds {
+        pci_bus_id: info.device_pci_bus_id.clone(),
+        vendor: info.vendor,
+        device: info.device,
     };
-    let r = run(job).unwrap_or_else(|e| panic!("{name}: {e}"));
-    (
-        r.decode.path.to_string(),
-        r.decode.fallback.map(|f| f.reason),
-    )
+    hw::render_node(Some(&ids), None).path
+}
+
+/// The process's open files that are a GPU's: `/proc/self/fd`'s links
+/// into `/dev/dri`. A VA-API device holds one, and a Vulkan device of
+/// FFmpeg's has an instance of its own, which opens the GPU's again.
+fn gpu_files() -> usize {
+    std::fs::read_dir("/proc/self/fd")
+        .unwrap()
+        .filter_map(|e| std::fs::read_link(e.ok()?.path()).ok())
+        .filter(|to| to.starts_with("/dev/dri"))
+        .count()
+}
+
+/// One export the test repeats, and the path it must decode on.
+struct Case<'a> {
+    name: &'static str,
+    project: &'a Project,
+    decoder: Decoder,
+    path: &'static str,
+}
+
+/// What every export here shares.
+struct Exports<'a> {
+    gpu: &'a Gpu,
+    checks: Arc<[Check]>,
+    scratch: &'a Scratch,
+}
+
+impl Exports<'_> {
+    /// `case` exported on a device beside the test's, its job and handle
+    /// gone when this returns unless it is to `leak`. It decodes where
+    /// the case says, every lens: a fallback of either fails here.
+    fn run(&self, case: &Case, leak: bool) {
+        let name = case.name;
+        let out = self.scratch.0.join("out.mp4");
+        let device = self.gpu.beside("exporting").unwrap();
+        let mut job = ExportJob::new(case.project.clone(), out, device);
+        job.overwrite = true;
+        job.decoder = case.decoder;
+        job.decode_checks = Some(self.checks.clone());
+        job.draft = true;
+        job.fault = ExportFault {
+            leak,
+            ..ExportFault::default()
+        };
+        let d = run(job).unwrap_or_else(|e| panic!("{name}: {e}")).decode;
+        assert!(
+            d.path == case.path && d.fallback.is_none(),
+            "{name}: decoded on {}, not {}: {:?}",
+            d.path,
+            case.path,
+            d.fallback
+        );
+    }
 }
 
 /// Exports one after another that decode on the GPU each end their
@@ -62,11 +106,16 @@ fn export(
 /// since AMD's VA-API encoders are off (D81). After two of each, which
 /// start what the drivers keep for the process, three rounds more of
 /// each leave no more threads, wgpu devices or open files than before
-/// them. A path this machine decodes in software is noted as not read,
-/// and with none on the GPU the test skips.
+/// them. A case whose format doctor's checks say its device doesn't
+/// decode here is noted as not read, and with none left the test skips;
+/// where they say it does, decoding in software fails.
 ///
-/// Control: each again with its job held past its end
-/// (`ExportFault::leak`) leaves more behind.
+/// Controls: each again with its job held past its end
+/// (`ExportFault::leak`) leaves more wgpu devices and open files behind,
+/// and more of the GPU's files open than the same clip decoded in
+/// software and held so, whose only device is wgpu's: the decoder's own
+/// is among what the rounds read. How many threads a held decoder keeps
+/// is the driver's affair, and is noted, not judged.
 #[test]
 #[ignore = "tier2: needs a GPU that decodes with VA-API or Vulkan Video"]
 fn repeated_hardware_exports_leave_nothing_behind() {
@@ -80,6 +129,7 @@ fn repeated_hardware_exports_leave_nothing_behind() {
         }
         Err(e) => panic!("{choice} won't open a device: {e}"),
     };
+    let checks: Arc<[Check]> = doctor::decode_checks(&node_of(&gpu)).into();
     let scratch = Scratch::new("hw-teardown");
     let flat = Output::Flat {
         aspect: Aspect::Square,
@@ -108,57 +158,119 @@ fn repeated_hardware_exports_leave_nothing_behind() {
     .unwrap();
     common::with_encoder(&mut pair, EncoderChoice::Software);
 
-    let mut read = Vec::new();
-    for (name, p, decoder) in [
-        ("a clip on Auto", &clip, Decoder::Auto),
-        ("a clip on Vulkan Video", &clip, Decoder::Vulkan),
-        ("a pair on Auto", &pair, Decoder::Auto),
+    // The first of `paths` that doctor's checks say decodes `format`
+    // here, or what they say of each.
+    let on = |format: &str, paths: &[&'static str]| -> Result<&'static str, String> {
+        let mut why = Vec::new();
+        for path in paths {
+            match checks
+                .iter()
+                .find(|c| c.format == format && c.path == *path)
+            {
+                Some(c) if c.result == CheckResult::Works => return Ok(path),
+                Some(c) => why.push(format!("{path}: {}", c.reason.as_deref().unwrap_or("-"))),
+                None => panic!("doctor has no check of {format} on {path}"),
+            }
+        }
+        Err(format!("{format} decodes on none of: {}", why.join("; ")))
+    };
+    let mut cases = Vec::new();
+    for (name, project, decoder, path) in [
+        (
+            "a clip on Auto",
+            &clip,
+            Decoder::Auto,
+            on("H.264 High", &["vaapi"]),
+        ),
+        (
+            "a clip on Vulkan Video",
+            &clip,
+            Decoder::Vulkan,
+            on("H.264 High", &["vulkan"]),
+        ),
+        (
+            "a pair on Auto",
+            &pair,
+            Decoder::Auto,
+            on("HEVC Main", &["vulkan", "vaapi"]),
+        ),
     ] {
-        let file = name.replace(' ', "-");
-        let (path, why) = export(&gpu, p, decoder, &scratch, &file, false);
-        export(&gpu, p, decoder, &scratch, &file, false);
-        if path == "software" {
-            let why = why.unwrap_or_else(|| "no reason given".into());
-            say(&format!("hardware teardown, {name}: not read: {why}"));
-        } else {
-            read.push((name, file, p, decoder, path));
+        match path {
+            Ok(path) => cases.push(Case {
+                name,
+                project,
+                decoder,
+                path,
+            }),
+            Err(why) => say(&format!("hardware teardown, {name}: not read: {why}")),
         }
     }
-    if read.is_empty() {
+    if cases.is_empty() {
         tier2::skip("no export here decodes on the GPU");
     }
+    let exports = Exports {
+        gpu: &gpu,
+        checks: checks.clone(),
+        scratch: &scratch,
+    };
 
+    for case in cases.iter().chain(&cases) {
+        exports.run(case, false);
+    }
     let before = process_holds(&gpu);
     let mut left = Vec::new();
     for round in 0..3 {
-        for (name, file, p, decoder, path) in &read {
-            let (now, why) = export(&gpu, p, *decoder, &scratch, file, false);
-            assert_eq!(&now, path, "{name}, round {round}: {why:?}");
-            if let Err(e) = nothing_left(before, process_holds(&gpu)) {
-                left.push(format!("after {name}, round {round}: {e}"));
+        for case in &cases {
+            exports.run(case, false);
+            if let Err(e) = left_behind(&gpu, before) {
+                left.push(format!("after {}, round {round}: {e}", case.name));
             }
         }
     }
-    for (name, _, _, _, path) in &read {
+    let after = process_holds(&gpu);
+    for case in &cases {
         say(&format!(
-            "hardware teardown, {name}: decoded on {path}; {before:?} before, {:?} after",
-            process_holds(&gpu)
+            "hardware teardown, {}: decoded on {}; {before:?} before, {after:?} after",
+            case.name, case.path
         ));
     }
     assert!(left.is_empty(), "{}", left.join("\n"));
 
-    for (name, file, p, decoder, _) in &read {
-        let was = process_holds(&gpu);
-        export(&gpu, p, *decoder, &scratch, file, true);
+    let held = |case: &Case| {
+        let (was, was_gpu) = (process_holds(&gpu), gpu_files());
+        exports.run(case, true);
         let more = must_fail(
-            &format!("{name}'s job held past its end"),
+            &format!("{}'s job held past its end", case.name),
             nothing_left(was, process_holds(&gpu)),
         );
+        let gpu_more = gpu_files().saturating_sub(was_gpu);
         say(&format!(
-            "hardware teardown, {name} held past its end: {more}"
+            "hardware teardown, {} held past its end: {more}; {gpu_more} more of the GPU's files",
+            case.name
         ));
-        for what in ["threads", "devices", "open files"] {
-            assert!(more.contains(&format!("more {what}")), "{name}: {more}");
+        for what in ["devices", "open files"] {
+            assert!(
+                more.contains(&format!("more {what}")),
+                "{}: {more}",
+                case.name
+            );
         }
+        gpu_more
+    };
+    let wgpus = held(&Case {
+        name: "a clip in software",
+        project: &clip,
+        decoder: Decoder::Software,
+        path: "software",
+    });
+    for case in &cases {
+        let n = held(case);
+        assert!(
+            n > wgpus,
+            "{}: a held {} decoder keeps no file of the GPU's open ({n}, and {wgpus} decoding in \
+             software): the rounds wouldn't see one left behind",
+            case.name,
+            case.path
+        );
     }
 }

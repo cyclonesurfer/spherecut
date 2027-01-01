@@ -20,7 +20,7 @@ mod common;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use common::{Scratch, gpu, grid, nothing_left, process_holds, project, run, secs};
+use common::{Scratch, gpu, grid, left_behind, nothing_left, process_holds, project, run, secs};
 use spherecut_core::project::{Aspect, Codec, Edit, Output, Project, Range};
 use spherecut_core::time::Time;
 use spherecut_export::{Decoder, ExportFault, ExportJob};
@@ -156,9 +156,8 @@ fn repeated_exports_leave_nothing_behind() {
                 &format!("{name}-{round}.mp4"),
                 ExportFault::default(),
             );
-            let after = process_holds(gpu());
-            eprintln!("after {name} {round}: {after:?}");
-            nothing_left(before, after).unwrap();
+            left_behind(gpu(), before).unwrap();
+            eprintln!("after {name} {round}: {:?}", process_holds(gpu()));
         }
     }
 
