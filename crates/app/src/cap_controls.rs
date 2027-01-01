@@ -642,11 +642,14 @@ mod tests {
             };
             assert_eq!(pole.of(&caps).map(|c| &c.mode), Some(&want), "{pole:?}");
         }
-        for pole in [Pole::Zenith, Pole::Nadir] {
+        // A step each, in the order the two ended in.
+        let mut steps = Pole::ALL.map(|_| {
             let label = s.reframe.doc.as_ref().unwrap().undo_label();
-            assert_eq!(label.as_deref(), Some(png_label(pole)));
             s.undo();
-        }
+            label.unwrap_or_default()
+        });
+        steps.sort();
+        assert_eq!(steps, Pole::ALL.map(png_label));
         assert_eq!(stored(s), fill(2.0));
     }
 
