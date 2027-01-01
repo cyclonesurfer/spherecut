@@ -23,14 +23,14 @@ is the one that is built:
   for a recording in two files: nothing pairs a `_00_` with its `_10_`, or stitches them.
 - **Which track is which lens** comes from the model's row in Spherecut's own table (the X5's
   alone so far), and a model with no row gets the X5's, track 0 = block 1, with "geometry assumed
-  from the X5" said. Fields 131 and 80 (§3.5) are read and compared with nothing, so a file from
+  from the X5" said. Fields 131 and 80 (§2.6) are read and compared with nothing, so a file from
   another model whose 131 is 3 would be stitched with its lenses exchanged. "Swap lenses" in the
   window and `set_source` put it right.
 - **Trailers without record footers are refused whole** (§3.2): an Antigravity A1's file opens as
   its lenses, unstitched, with a `bad_trailer` warning. So does one whose index isn't at the end.
 - **The IMU is parsed** by Spherecut's own reader since M4.1 (D107), record 3 with fields 28, 29,
   62 and 65.
-- **Record 2** (the preview) is read by nothing.
+- **Record 2** (the preview) is read by the `rig-fit` tool alone, to compare a fit with it.
 
 ## Pat's X5 samples
 

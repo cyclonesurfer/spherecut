@@ -779,7 +779,7 @@ instead:
 | Export | `render`, then `job` |
 | The Info and Files panes | `probe` |
 | The Doctor pane | `doctor` |
-| The window's edits of a camera's media (M3.10): "Stitch it" (the notice's button), "Treat as equirect" (the Edit menu), and in the Stitch pane Swap lenses, the table's geometry (its button, or the notice's "Use it"), Advanced's switches (the canvas map, the stored angles' Euler axes, order, signs and roll offset, the turn axis, the translation, upright, the generation and the V6 reading; its binding is Swap lenses), a lens's numbers, the seam width and the distance | `edit` with `set_source`: `{"kind": "camera"}` for Stitch it, `{"kind": "equirect"}` for Treat as equirect, and the `dual_fisheye` source sent whole with its `geometry` changed for Swap lenses (the other `binding`), the table's geometry and each of Advanced's switches (that one convention changed; for Swap lenses and Advanced's switches the window also sets the geometry's `status` to `user` and an `evidence` that names the change, "… in the Stitch pane, over the geometry stored before (…)"); `set_stitch` with the whole `tune` for a lens's numbers, the seam width (twice `feather_deg`) and the distance (`q_per_m`, 1 over the metres) |
+| The window's edits of a camera's media (M3.10): "Stitch it" (the notice's button), "Treat as equirect" (the Edit menu), and in the Stitch pane Swap lenses, the table's geometry (its button, or the notice's "Use it"), Advanced's switches (the canvas map, the stored angles' Euler axes, order, signs and roll offset, the turn axis, the translation, upright, the generation and the V6 reading; its binding is Swap lenses), a lens's numbers, the seam width and the distance | `edit` with `set_source`: `{"kind": "camera"}` for Stitch it, `{"kind": "equirect"}` for Treat as equirect, and the `dual_fisheye` source sent whole with its `geometry` changed for Swap lenses (the other `binding`, and a stored exposure match turned with it, since `gains` are kept by lens of the calibration: `fixed`'s two `rgb` exchanged, every number of `auto`'s `log_ratio` negated), the table's geometry and each of Advanced's switches (that one convention changed; for Swap lenses and Advanced's switches the window also sets the geometry's `status` to `user` and an `evidence` that names the change, "… in the Stitch pane, over the geometry stored before (…)"); `set_stitch` with the whole `tune` for a lens's numbers, the seam width (twice `feather_deg`) and the distance (`q_per_m`, 1 over the metres) |
 | "Treat as equirect" (the Edit menu or the notice's button) on a file of one picture whose metadata names another projection (M3.19) | `project` with `create`, which takes such a file as an equirect with a `not_equirect` warning |
 | Alt-drag in the viewer near the seam, which turns lens B (M3.13) | `edit` with `set_stitch` and the whole `tune`, lens B's `ypr_deg` (`lenses[1]`) changed |
 | Shift+Alt with a vertical drag near the seam, which changes the distance | `set_stitch` with the whole `tune`, its `q_per_m` changed |
@@ -1040,7 +1040,8 @@ test; a test checks that each is listed here.
 The tools' arguments and results are schema version 1, which
 `spherecut call` names `spherecut.call/1`. Within a version, fields are
 only added, never renamed or given a new meaning, and a code keeps its
-name and meaning (D27). A change that breaks that is a new version.
+name and meaning (D27). A change that breaks that is a new version, with
+the one exception the table's row of 2027-01-01 names.
 
 | Version | Date | Change |
 |---|---|---|

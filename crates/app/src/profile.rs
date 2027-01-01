@@ -255,9 +255,10 @@ struct SaveWindow {
 /// or applied, and for an apply the reference it wrote, by which it is
 /// current only while the media's source still names it (the M3.16
 /// review's P5: an undone apply isn't current). A save writes nothing to
-/// the project, so it is current while the source names what it named as
-/// the save began, or nothing; one another writer applied since, an
-/// agent's among them, is the line's own (M3.21's review).
+/// the project, so it is current while the source names the saved one, or
+/// what it named as the save began, or nothing; any other profile, put on
+/// since by another writer, an agent's among them, is the line's own
+/// (M3.21's review).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Current {
     name: String,
@@ -267,8 +268,11 @@ struct Current {
 /// What made a stitch profile the session's current one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum By {
-    /// A save, over a source that named this.
-    Saved { over: Option<ProfileRef> },
+    /// A save, which wrote `own` while the source named `over`.
+    Saved {
+        own: ProfileRef,
+        over: Option<ProfileRef>,
+    },
     /// An apply (the default's among them), which wrote this reference.
     Applied(ProfileRef),
 }
@@ -277,7 +281,9 @@ impl By {
     /// Whether it still holds for a source that names `reference`.
     fn holds(&self, reference: Option<&ProfileRef>) -> bool {
         match self {
-            By::Saved { over } => reference.is_none() || over.as_ref() == reference,
+            By::Saved { own, over } => {
+                reference.is_none() || Some(own) == reference || over.as_ref() == reference
+            }
             By::Applied(wrote) => Some(wrote) == reference,
         }
     }
@@ -399,13 +405,16 @@ impl Profiles {
         answer: Result<SaveAnswer, ProfileError>,
     ) -> Option<Notice> {
         match answer {
-            Ok(SaveAnswer::Saved(_)) => {
+            Ok(SaveAnswer::Saved(saved)) => {
                 self.close_window(&at);
                 self.current.insert(
                     at.path,
                     Current {
                         name,
-                        by: By::Saved { over },
+                        by: By::Saved {
+                            own: saved.reference,
+                            over,
+                        },
                     },
                 );
                 None
@@ -1291,7 +1300,10 @@ mod tests {
                 clip.clone(),
                 Current {
                     name: "earlier".to_owned(),
-                    by: By::Saved { over: None },
+                    by: By::Saved {
+                        own: saved.reference.clone(),
+                        over: None,
+                    },
                 },
             );
             p.listing = Some(Asked {
@@ -1422,6 +1434,11 @@ mod tests {
             media: MediaId(1),
             path: clip.clone(),
         };
+        let named = |name: &str, hash: &str| ProfileRef {
+            name: name.to_owned(),
+            hash: hash.to_owned(),
+        };
+        let own = named("saved", "fedcba9876543210");
         let mut p = Profiles {
             saving: Some(Asked {
                 at: at.clone(),
@@ -1430,7 +1447,7 @@ mod tests {
                     over: Some(mine.reference.clone()),
                     job: Job::done(Ok(SaveAnswer::Saved(Saved {
                         path: PathBuf::from("/profiles/saved.json"),
-                        reference: mine.reference.clone(),
+                        reference: own.clone(),
                     }))),
                 },
             }),
@@ -1442,14 +1459,12 @@ mod tests {
             Some("saved"),
             "a save's answer taken"
         );
-        // While the source names what it named as the save began, and not
-        // once it names another: an agent's apply since, with the project
-        // closed, say.
-        let theirs = ProfileRef {
-            name: "theirs".to_owned(),
-            hash: "0123456789abcdef".to_owned(),
-        };
+        // While the source names what it named as the save began, or the
+        // saved one itself, and not once it names another: an agent's
+        // apply since, with the project closed, say.
+        let theirs = named("theirs", "0123456789abcdef");
         assert_eq!(p.current(&clip, Some(&mine.reference)), Some("saved"));
+        assert_eq!(p.current(&clip, Some(&own)), Some("saved"), "its own");
         assert_eq!(p.current(&clip, Some(&theirs)), None, "another's apply");
 
         // An apply from the menu, on the fixture's project.
@@ -1636,7 +1651,13 @@ mod tests {
             path,
             Current {
                 name: "mine".to_owned(),
-                by: By::Saved { over: None },
+                by: By::Saved {
+                    own: ProfileRef {
+                        name: "mine".to_owned(),
+                        hash: "0123456789abcdef".to_owned(),
+                    },
+                    over: None,
+                },
             },
         );
         must_fail(

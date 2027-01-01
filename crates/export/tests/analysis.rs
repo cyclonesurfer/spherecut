@@ -65,6 +65,7 @@ use spherecut_synth::insv::{
 };
 use spherecut_synth::project::gained_spec;
 use spherecut_testkit::control::{at_most, must_fail};
+use spherecut_testkit::not_run_here;
 
 /// The binary's budget, in seconds: the largest of its runs alone at
 /// 9e360fa, where unit (a) wrote it, plus 20 %. There three runs took
@@ -1058,74 +1059,178 @@ fn sample_at(bytes: &[u8], track: usize, n: usize) -> (usize, usize) {
     panic!("track {track} has no sample {n}");
 }
 
+/// The bytes of the first slice of `track`'s sample `n` in the MP4
+/// `bytes`, past its NAL unit's header: NAL units with 4-byte lengths,
+/// HEVC's with a 2-byte header and a type under 32, H.264's with a 1-byte
+/// header and a type of 1 to 5.
+fn slice_at(bytes: &[u8], track: usize, n: usize, hevc: bool) -> std::ops::Range<usize> {
+    let (mut at, size) = sample_at(bytes, track, n);
+    let end = at + size;
+    while at + 4 < end {
+        let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        let first = bytes[at + 4];
+        let header = if hevc { 2 } else { 1 };
+        if (hevc && (first >> 1) & 0x3f < 32) || (!hevc && (1..=5).contains(&(first & 0x1f))) {
+            return at + 4 + header..at + 4 + len;
+        }
+        at += 4 + len;
+    }
+    panic!("sample {n} of track {track} has no slice");
+}
+
 /// A damaged file's samples are held, not measured, from the damage to
-/// the next keyframe (M3.21's review): the 2 × 384² twin of 60 frames at
-/// 29.97 with an IDR every 30, whose track 1 has frame 12's slice header
-/// zeroed. FFmpeg 6.1 decodes the rest of that GOP from a grey stand-in,
-/// and later ones drop it. The samples of frames 14, 21 and 28 are held,
-/// and so may be the two before them, which a decoder of 16 threads hands
-/// out after it has met the damage; the second GOP's are measured, and the
-/// track reads the planted gain. Control: where the decoder hands such
-/// frames out, measuring them as any other (`damage_kept`) reads another
-/// gain.
+/// the next keyframe (M3.21's review), on the 2 × 384² twin of 60 frames
+/// at 29.97 with an IDR every 30, and its LRV. The first GOP's damaged
+/// samples are held, the second's are measured, and the track reads the
+/// planted gain.
+///
+/// - The LRV (H.264), frame 0's slice data broken: the decoder conceals
+///   it, flags that one picture, and predicts the rest of the GOP from
+///   it, so the samples of frames 0 to 28 are held. (An IDR, since
+///   concealment copies the picture before into any other, and the twin is
+///   still.)
+/// - The master (HEVC), frame 12's slice header zeroed on track 1, between
+///   two samples: FFmpeg 6.1 says so and decodes the rest of the GOP from
+///   a grey stand-in, and 8.0 and later drop it. The samples of frames 14,
+///   21 and 28 are held, and so may be the two before them, which a
+///   decoder of 16 threads hands out after it has met the damage. 7.1 says
+///   nothing of it (D29's limits), so this half isn't run there.
+///
+/// Control: where the decoder hands such frames out, measuring them as
+/// any other (`damage_kept`) reads another gain.
 #[test]
 fn a_damaged_gop_is_held_and_the_next_is_measured() {
     let _t = timed("a_damaged_gop_is_held_and_the_next_is_measured");
     let mut spec = gained_spec(384, 60, FrameRate::FPS_29_97, G);
     spec.keyint = Some(30);
-    let t = Twin::write(
-        &spec,
-        "damaged",
-        "gained_spec(384, 60, 29.97), an IDR every 30",
-    );
-    let whole = analysis::analyse(t.request(&t.source)).unwrap();
-    assert!(whole.lost.is_empty(), "the whole twin: {:?}", whole.lost);
-    reads(&whole.gains, 1.0).unwrap();
+    spec.lrv = Some(LrvSpec {
+        side: 192,
+        quality: Quality::Lossless,
+    });
+    let what = "gained_spec(384, 60, 29.97), an IDR every 30, with its LRV";
+    let t = Twin::write(&spec, "damaged", what);
+    let run = |prefer_lrv: bool, damage_kept: bool| {
+        let mut r = t.request(&t.source);
+        r.prefer_lrv = prefer_lrv;
+        r.fault.damage_kept = damage_kept;
+        analysis::analyse(r).unwrap()
+    };
+    for (what, lrv) in [("the LRV", true), ("the master", false)] {
+        let path = if lrv {
+            t.lrv.as_deref().unwrap()
+        } else {
+            &t.master
+        };
+        let tol = if lrv { lrv_tol() } else { [1.01_f64.ln(); 3] };
+        let whole = run(lrv, false);
+        assert!(whole.lost.is_empty(), "{what}, whole: {:?}", whole.lost);
+        reads_within(&whole.gains, 1.0, tol).unwrap();
 
-    // The first slice of the sample: NAL units with 4-byte lengths and
-    // 2-byte headers, types under 32 slices.
-    let mut bytes = std::fs::read(&t.master).unwrap();
-    let (mut at, size) = sample_at(&bytes, 1, 12);
-    let end = at + size;
-    loop {
-        assert!(at + 4 < end, "frame 12 has no slice");
-        let len = u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
-        if (bytes[at + 4] >> 1) & 0x3f < 32 {
-            bytes[at + 6..at + 12].fill(0);
-            break;
+        let mut bytes = std::fs::read(path).unwrap();
+        let slice = slice_at(&bytes, usize::from(!lrv), if lrv { 0 } else { 12 }, !lrv);
+        if lrv {
+            let third = slice.len() / 3;
+            bytes[slice.start + third..slice.end - third].fill(0x55);
+        } else {
+            bytes[slice.start..slice.start + 6].fill(0);
         }
-        at += 4 + len;
-    }
-    std::fs::write(&t.master, &bytes).unwrap();
+        std::fs::write(path, &bytes).unwrap();
+        if !lrv && silent_on_lost_hevc() {
+            not_run_here("the master's damaged GOP: this FFmpeg's HEVC decoder says nothing of it");
+            continue;
+        }
 
-    let out = analysis::analyse(t.request(&t.source)).unwrap();
-    eprintln!("held: {:?}, of {} samples", out.lost, out.raw.len());
-    for s in [2, 3, 4] {
-        assert!(out.lost.contains(&s), "{:?}", out.lost);
-    }
-    assert!(out.lost.iter().all(|&s| s < 5), "{:?}", out.lost);
-    assert!(out.lost.iter().all(|&s| out.raw[s] == [None; 3]));
-    assert_eq!(out.raw[5..], whole.raw[5..]);
-    reads(&out.gains, 1.0).unwrap();
-
-    // Control: the same frames measured.
-    let mut r = t.request(&t.source);
-    r.fault.damage_kept = true;
-    let kept = analysis::analyse(r).unwrap();
-    eprintln!(
-        "control, damage kept: held {:?}, raw {:?}",
-        kept.lost,
-        &kept.raw[..5]
-    );
-    if [2, 3, 4].iter().all(|s| kept.lost.contains(s)) {
-        eprintln!("this FFmpeg drops the damaged pictures: nothing to measure by mistake");
-    } else {
-        must_fail(
-            "damaged frames measured as any other",
-            reads(&kept.gains, 1.0),
+        let out = run(lrv, false);
+        assert_eq!(out.lrv_passed_over, None, "{what}");
+        eprintln!("{what}: held {:?}, of {} samples", out.lost, out.raw.len());
+        let first = if lrv { 0 } else { 2 };
+        assert!(
+            (first..5).all(|s| out.lost.contains(&s)),
+            "{what}: {:?}",
+            out.lost
         );
+        assert!(out.lost.iter().all(|&s| s < 5), "{what}: {:?}", out.lost);
+        assert!(out.lost.iter().all(|&s| out.raw[s] == [None; 3]), "{what}");
+        assert_eq!(out.raw[5..], whole.raw[5..], "{what}");
+        reads_within(&out.gains, 1.0, tol).unwrap();
+
+        // Control: the same frames measured.
+        let kept = run(lrv, true);
+        eprintln!(
+            "control, {what}'s damage kept: held {:?}, raw {:.3?}",
+            kept.lost,
+            &kept.raw[..5]
+        );
+        if (first..5).all(|s| kept.lost.contains(&s)) {
+            eprintln!("this FFmpeg drops the damaged pictures: nothing to measure by mistake");
+        } else {
+            let name = format!("{what}'s damaged frames measured as any other");
+            must_fail(&name, reads_within(&kept.gains, 1.0, tol));
+        }
     }
     std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
+/// Above 30 fps, where the walk sees the target frames alone, a hold ends
+/// at the file's keyframe all the same, though no target falls on one: the
+/// 2 × 384² twin of 90 frames at 50 fps with an IDR every 40, its targets
+/// every 13 frames, damaged on track 1 in frame 18. The samples of frames
+/// 26 and 39 are held, and the one of frame 13 may be; those of frames 52
+/// to 78 are measured. Control: a hold that ends only at a target that is
+/// a keyframe would hold them too, none being one.
+#[test]
+fn above_30_fps_a_hold_ends_at_a_keyframe_no_target_falls_on() {
+    let _t = timed("above_30_fps_a_hold_ends_at_a_keyframe_no_target_falls_on");
+    if silent_on_lost_hevc() {
+        not_run_here("a hold above 30 fps: this FFmpeg's HEVC decoder says nothing of the damage");
+        return;
+    }
+    let mut spec = gained_spec(384, 90, FrameRate::FPS_50, G);
+    spec.keyint = Some(40);
+    let t = Twin::write(
+        &spec,
+        "damaged-50",
+        "gained_spec(384, 90, 50), an IDR every 40",
+    );
+    let whole = analysis::analyse(t.request(&t.source)).unwrap();
+    assert_eq!((whole.raw.len(), whole.lost.len()), (7, 0));
+    let Gains::Auto { input, .. } = &whole.gains else {
+        panic!("{:?}", whole.gains);
+    };
+    assert_eq!(input.frames, Sampling::Every { n: 13 });
+    must_fail(
+        "a target of frames 52 to 78 on a keyframe",
+        [52, 65, 78].iter().any(|m| m % 40 == 0),
+    );
+
+    let mut bytes = std::fs::read(&t.master).unwrap();
+    let slice = slice_at(&bytes, 1, 18, true);
+    bytes[slice.start..slice.start + 6].fill(0);
+    std::fs::write(&t.master, &bytes).unwrap();
+    let out = analysis::analyse(t.request(&t.source)).unwrap();
+    eprintln!("held {:?}, of {} samples", out.lost, out.raw.len());
+    assert!(
+        out.lost.contains(&2) && out.lost.contains(&3),
+        "{:?}",
+        out.lost
+    );
+    assert!(
+        out.lost.iter().all(|s| (1..4).contains(s)),
+        "{:?}",
+        out.lost
+    );
+    assert_eq!(out.raw[4..], whole.raw[4..]);
+    std::fs::remove_dir_all(&t.dir).unwrap();
+}
+
+/// Whether FFmpeg's HEVC decoder skips a picture whose slice header is
+/// broken without an error or a flag on the pictures after it: from 7.1
+/// (libavcodec 61.19) to before 8.0 (62.11), as synth's seek test has it.
+fn silent_on_lost_hevc() -> bool {
+    spherecut_media::lib_versions()
+        .iter()
+        .find(|v| v.0 == "libavcodec")
+        .is_some_and(|&(_, major, minor, _)| ((61, 19)..(62, 11)).contains(&(major, minor)))
 }
 
 /// M3 plan 16's "on the LRV when verified": the 384² twin's LRV (2 ×

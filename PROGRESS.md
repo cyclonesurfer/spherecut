@@ -8924,10 +8924,15 @@ Plan amendment 24 lists what it settled.
   seam. The gains swap with them now (`Gains::swapped`), as they do under
   a table geometry or a geometry profile of the other binding.
 - **Damaged frames.** The exposure analysis measured frames that the
-  export refuses as damaged; it holds their samples now.
+  export refuses as damaged; it holds their samples now, up to the next
+  keyframe.
+- **The fixes' own review** (one more, by reading): no major, seven
+  minor, all fixed: a concealed picture's followers were still measured,
+  a hold above 30 fps waited for a sample that fell on a keyframe, and
+  five words or tests.
 - **The window.** A capped equirect's pipeline is built at the start, not
-  in the pass that first draws it; "Use for this camera" can no longer
-  mark a profile other than the one the line names.
+  in the pass that first draws it; "Use for this camera" no longer marks
+  an older save once an agent has put another profile on.
 - **What agents are told.** `probe`'s summary no longer gives the
   camera's serial number, which PLAN's A1 promises to leave out unless it
   is asked for (`detail: "full"` has it); `add_clip` and `remove_clip`

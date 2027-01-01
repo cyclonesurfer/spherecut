@@ -764,14 +764,14 @@ struct Lens {
     ahead: Option<Arc<VideoFrame>>,
     /// Its stream ended.
     ended: bool,
-    /// The last frame known good before damage whose end hasn't been
-    /// seen: no frame is measured until a keyframe more than
-    /// [`READ_AHEAD`] frames after it, since one before that may be
-    /// predicted from a damaged picture. The export refuses such frames,
-    /// so their samples are held (M3.21's review).
-    good: Option<u64>,
-    /// What it last handed out is such a frame, or one whose errors the
-    /// decoder concealed.
+    /// How far the damage met so far may reach: the last frame whose
+    /// errors the decoder concealed, or [`READ_AHEAD`] past the last one
+    /// known good before a `Damaged` event. Every frame from there to the
+    /// file's next keyframe may be predicted from a damaged picture. The
+    /// export stops at such a file, so their samples are held (M3.21's
+    /// review).
+    hurt: Option<u64>,
+    /// What it last handed out is such a frame.
     damaged: bool,
 }
 
@@ -796,6 +796,8 @@ enum Rule {
 struct Walker<'w, 'a> {
     request: &'w Request<'a>,
     rate: FrameRate,
+    /// The file's keyframes ([`Read::sync`]).
+    sync: &'w [u64],
     rule: Rule,
     stop: StopToken,
     seen: pipeline::Seen,
@@ -900,7 +902,7 @@ impl Walker<'_, '_> {
             started: false,
             ahead: None,
             ended: false,
-            good: None,
+            hurt: None,
             damaged: false,
         };
         self.counted(&mut lens);
@@ -919,6 +921,7 @@ impl Walker<'_, '_> {
     ) -> Result<u64, AnalysisError> {
         let i = self.index(k, frame)?;
         let tick = lens.dec.info().time_base;
+        let mut hurt = frame.concealed.then_some(i);
         for e in lens.dec.take_events() {
             if let DecoderEvent::Damaged { last_good_pts, .. } = e {
                 // Counted back from this frame: its index less the time
@@ -931,13 +934,14 @@ impl Walker<'_, '_> {
                         .and_then(|b| u64::try_from(b).ok());
                     i.saturating_sub(back.unwrap_or(i))
                 });
-                lens.good = Some(lens.good.map_or(good, |g| g.max(good)));
+                hurt = hurt.max(Some(good + READ_AHEAD));
             }
         }
-        if frame.key && lens.good.is_some_and(|g| i > g + READ_AHEAD) {
-            lens.good = None;
-        }
-        lens.damaged = frame.concealed || lens.good.is_some();
+        // The damage before it ends at a keyframe, which the walk may
+        // have passed over: the file's table says where they are.
+        let ended = |h: u64| self.sync.iter().any(|&key| h < key && key <= i);
+        lens.hurt = lens.hurt.filter(|&h| !ended(h)).max(hurt);
+        lens.damaged = lens.hurt.is_some_and(|h| !ended(h));
         at(self.request, Point::Decoded { lens: k, frame: i });
         self.seen.saw(frame, k, self.labels[k].as_deref());
         Ok(i)
@@ -1106,6 +1110,7 @@ fn walk_from(
     let mut w = Walker {
         request,
         rate: read.rate,
+        sync: &read.sync,
         rule,
         stop: StopToken::never(),
         seen: pipeline::Seen::default(),

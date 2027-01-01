@@ -2589,6 +2589,13 @@ thread has to be free to raise FFmpeg's interrupt flag there. Why
 call that doesn't return) must still die on the second, as the user
 expects.
 
+*2027-01-01, one exception (M3.21):* `serial` was taken out of
+`camera_detail` in the agents' `probe` summary (`spherecut.call/1`)
+without a new version. PLAN's A1 promised that serial numbers are left
+out unless the call asks for them, so the field was a fault in the
+version from M3.2 on and not a part of it. A `full` report, and the CLI's,
+give it as before.
+
 Revisit if: a caller needs codes on doctor's issues or one document per
 file of a long run; or A1's schemas want another time or error shape, in
 which case that is a version 2 of these schemas, never a silent change.
@@ -15078,9 +15085,12 @@ analyses": it doesn't.
 
 *2027-01-01, M3.21's review:* the analysis holds the samples of frames an
 export refuses as damaged, where it had measured them: a frame whose
-errors the decoder concealed, and every frame from a `Damaged` event to
-the first keyframe surely past it. They count among the samples "held
-over a frame that never came or is damaged". The export of such a file
+errors the decoder concealed or a `Damaged` event tells of, and every
+one after it up to the file's next keyframe. They count among the
+samples "held over a frame that never came or is damaged". Damage that a
+decoder says nothing of (D29's limits), and a concealed picture among the
+frames a catch-up above 30 fps passes over, whose flag nobody sees, are
+still measured. The export of such a file
 still stops at the damage (D52), so this matters to the window's picture
 and to a trim around it. The raw numbers of a whole file are as before.
 
@@ -15285,9 +15295,10 @@ amendment 24). And two windows that save one new name within the same few
 milliseconds both find it free, and the later save wins unasked; no file
 is torn. An agent's `apply_profile` on a project a window holds is
 refused with `project_locked` as every edit is, its dry run too. "Use for
-this camera" marks the profile the line names: a name saved here stays
-current only while the source names it, or named it at the save, where
-an agent's profile put on since had left the button on the older name.
+this camera" marks the profile last saved here, or else the one the line
+names. A save stays current while the source names the saved one, what it
+named as the save began, or nothing: an agent's other profile put on
+since had left the button on the older save.
 
 ## D75. DJI without samples: a stitched export by its tag or shape, and a wrong tag put right by the project
 
