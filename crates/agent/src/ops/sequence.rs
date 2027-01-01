@@ -523,6 +523,26 @@ impl Frames {
                 ..self
             });
         }
+        // The export's refusal of a clip whose pair ends before the first
+        // frame it shows, by the export's rule.
+        if let Some(short) = self.plan.pair_too_short(end) {
+            return Err(ToolError::new(
+                codes::OUT_OF_RANGE,
+                format!(
+                    "clip {}'s camera's pair ends at {} s, at or before its first frame at {} \
+                     s, so it has no frames to show, and the export refuses it",
+                    short.clip,
+                    still::seconds(short.end),
+                    still::seconds(short.first)
+                ),
+            )
+            .at(arg)
+            .valid(format!(
+                "a sequence whose clip {} shows a frame before {} s of its media",
+                short.clip,
+                still::seconds(short.end)
+            )));
+        }
         let plan = SequencePlan::new(&self.sequence, self.range, &ended)
             .map_err(|e| ToolError::new(codes::OUT_OF_RANGE, e.to_string()).at(arg))?;
         Ok(Frames { plan, ..self })
@@ -654,6 +674,41 @@ impl<'g> Renderers<'g> {
             open.push((id, Renderer::open(file, arg, gpu, stop, warnings)?));
         }
         Ok(Renderers { open })
+    }
+
+    /// `frames` ended where each camera's pair ends ([`Frames::ended`],
+    /// at `arg`), with every media they then show open: past a pair's end
+    /// the frames show what lies under its clip, whose media may be one
+    /// no frame showed before (and a pair that ends early in turn), so the
+    /// media are opened (at `open_arg`) and the pairs ended again until
+    /// every media shown is open, as the export sets them up.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ended(
+        &mut self,
+        frames: Frames,
+        loaded: &Loaded,
+        open_arg: &str,
+        arg: &str,
+        gpu: &'g Gpu,
+        stop: &still::Stop,
+        warnings: &mut Vec<Warning>,
+    ) -> Result<Frames, Unopened> {
+        let mut frames = frames;
+        loop {
+            frames = frames
+                .ended(&|m| self.end(m), arg)
+                .map_err(Unopened::Refused)?;
+            let missing: Vec<MediaId> = frames
+                .media()
+                .into_iter()
+                .filter(|m| !self.open.iter().any(|(o, _)| o == m))
+                .collect();
+            if missing.is_empty() {
+                return Ok(frames);
+            }
+            let more = Renderers::open(loaded, &missing, open_arg, gpu, stop, warnings)?;
+            self.open.extend(more.open);
+        }
     }
 
     /// Where media `id`'s camera's pair ends ([`Renderer::end`]).

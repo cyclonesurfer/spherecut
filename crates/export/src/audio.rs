@@ -1109,3 +1109,104 @@ impl Mixed {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use spherecut_core::FrameRate;
+    use spherecut_core::project::{
+        Caps, Fingerprint, INITIAL_VIEW, Media, MediaVideo, Source, Stabilize, timeline,
+    };
+
+    use super::*;
+
+    /// Each heard clip's samples start where its cut falls in the
+    /// export, rounded once from the cut's exact time, and end where the
+    /// next begins (the M5.2 review's eighth finding: the export's test of
+    /// the mix at cuts can't tell this from rounding each clip's length):
+    /// a 29.97 fps file with sound, cut by the razor at each of its first
+    /// 20 frames into 21 clips, whose frames last 1,601.6 samples at 48
+    /// kHz. Control: the starts found by adding each clip's length rounded
+    /// alone, given to the same check, drift from the 2nd cut on (8
+    /// samples by the 20th).
+    #[test]
+    fn each_clips_sound_starts_at_its_cut_rounded_once() {
+        let dir = std::env::temp_dir().join(format!("sc-mix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = FrameRate::FPS_29_97;
+        let path = spherecut_synth::media::write(
+            &spherecut_synth::media::Spec {
+                name: "cuts".into(),
+                rate,
+                frames: 30,
+                audio: spherecut_synth::media::Audio::Stereo,
+                ..spherecut_synth::media::Spec::default()
+            },
+            &dir,
+        )
+        .unwrap();
+        let frame = |n: i64| rate.frame_to_time(n).unwrap();
+        let media = Media {
+            id: MediaId::NEW,
+            path: path.clone(),
+            fingerprint: Fingerprint {
+                bytes: std::fs::metadata(&path).unwrap().len(),
+                head: "0000000000000000".into(),
+            },
+            video: MediaVideo {
+                stream: 0,
+                width: 256,
+                height: 128,
+                rate,
+                duration: frame(30),
+            },
+            source: Source::default(),
+            caps: Caps::default(),
+            stabilize: Stabilize::default(),
+        };
+        let mut p = Project::untitled(media, INITIAL_VIEW).unwrap();
+        let track = p.the_sequence().tracks[0].id;
+        for n in 1..=20 {
+            let cut = timeline::razor(&p, frame(n), &[track]).unwrap();
+            p.apply(&cut.edits).unwrap();
+        }
+        assert_eq!(p.the_sequence().tracks[0].clips.len(), 21);
+        let plan = SequencePlan::new(p.the_sequence(), None, &|_| None).unwrap();
+        let (mix, _) = choose_mix(&p, &plan, AudioChoice::Aac, &Output::DEFAULT).unwrap();
+        let (_, heard) = mix.unwrap();
+        assert_eq!(heard.len(), 21);
+        let exact = |n: i64| u64::try_from(sample(frame(n), RATE).unwrap()).unwrap();
+        let starts_at_cuts = |starts: &[u64]| -> Result<(), String> {
+            for (n, &s) in starts.iter().enumerate() {
+                if s != exact(n as i64) {
+                    return Err(format!(
+                        "clip {n} starts at sample {s}, its cut at {}",
+                        exact(n as i64)
+                    ));
+                }
+            }
+            Ok(())
+        };
+        let starts: Vec<u64> = heard.iter().map(|h| h.first).collect();
+        starts_at_cuts(&starts).unwrap();
+        for w in heard.windows(2) {
+            assert_eq!(w[0].first + w[0].count, w[1].first, "{:?}", w[0].clip);
+        }
+        let last = heard.last().unwrap();
+        assert_eq!(
+            last.first + last.count,
+            samples_in(plan.duration()).unwrap()
+        );
+
+        // Control: each clip's length rounded alone, the starts added up.
+        let one = samples_in(frame(1)).unwrap();
+        let added: Vec<u64> = (0..21).map(|n| n * one).collect();
+        let drift = spherecut_testkit::control::must_fail(
+            "the starts of lengths rounded alone",
+            starts_at_cuts(&added),
+        );
+        eprintln!("control: {drift}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

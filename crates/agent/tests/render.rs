@@ -1033,6 +1033,11 @@ fn sequence_project(dir: &TempDir, name: &str, b_from: i64) -> (PathBuf, Project
     (path, loaded)
 }
 
+/// The floors a range's frames meet against the same frames of the
+/// whole render, each encoded apart at the high preset: luma PSNR, then
+/// SSIM, of the worst frame.
+const RANGE_FLOORS: (f64, f64) = (40.0, 0.98);
+
 /// An agent's render of a sequence (M5.2): three clips of two files and
 /// a gap, added through `edit` and saved, rendered through `render` and
 /// `job` to 17 frames, its check passed, the library's export of the same
@@ -1079,6 +1084,24 @@ fn an_agents_render_of_a_sequence_is_the_librarys_export() {
     assert_eq!(r["frames"], 7, "{r}");
     let part = ok(&tools, "job", json!({"job": r["job"], "wait": 40}));
     assert_eq!(part["state"], "done", "{part}");
+    // Its frames are the whole render's 8 to 14 (the M5.2 review's eighth
+    // finding: a count alone didn't say which), each encoded apart, so
+    // within an encode's loss; a frame later they miss.
+    let (whole, got) = (file_luma(&out), file_luma(&dir.path("part.mp4")));
+    assert_eq!(got.len(), 7);
+    let worst_from = |first: usize| {
+        got.iter()
+            .enumerate()
+            .map(|(k, a)| luma_psnr_ssim(a, &whole[first + k]))
+            .fold((f64::INFINITY, 1.0f64), |w, m| (w.0.min(m.0), w.1.min(m.1)))
+    };
+    let same = |w: (f64, f64)| w.0 >= RANGE_FLOORS.0 && w.1 >= RANGE_FLOORS.1;
+    let at_8 = worst_from(8);
+    eprintln!("the range against the whole's frames 8 to 14: worst {at_8:?}");
+    assert!(same(at_8), "{at_8:?}");
+    let at_9 = worst_from(9);
+    eprintln!("control, against frames 9 to 15: worst {at_9:?}");
+    must_fail("the range's frames as the whole's from frame 9", same(at_9));
     let e = refused(
         &tools,
         "render",

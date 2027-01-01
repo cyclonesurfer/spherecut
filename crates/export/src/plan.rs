@@ -239,6 +239,45 @@ impl Segment {
     }
 }
 
+/// The media `sequence`'s frames show, once each, in the order they
+/// first show them, every pair's clip kept to its trim: the media whose
+/// pictures an export sets up, and so refuses, but for one that shows
+/// only past a camera's pair's early end, which the export sets up (or
+/// refuses) when it reaches it. A file used only for its sound, or whose
+/// clips are covered, is none of them. With no plan (no frame), the media
+/// of every unmuted video clip.
+pub fn shown_media(sequence: &Sequence) -> Vec<MediaId> {
+    match SequencePlan::new(sequence, None, &|_| None) {
+        Ok(plan) => plan.media(),
+        Err(_) => {
+            let mut media = Vec::new();
+            for c in sequence
+                .tracks
+                .iter()
+                .filter(|t| t.kind == TrackKind::Video && !t.muted)
+                .flat_map(|t| &t.clips)
+            {
+                if !media.contains(&c.media) {
+                    media.push(c.media);
+                }
+            }
+            media
+        }
+    }
+}
+
+/// A clip whose camera's pair ends at or before the first frame it
+/// shows ([`SequencePlan::pair_too_short`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooShort {
+    pub clip: ClipId,
+    pub media: MediaId,
+    /// Where the pair ends, in its media's time.
+    pub end: Time,
+    /// The media time of the first frame the clip shows.
+    pub first: Time,
+}
+
 /// The frames of the export of a sequence (m5-plan 4, D122): output
 /// frame `n` is at sequence time `start + n / rate`, and there is one for
 /// every `n` with `start + n / rate < end`, counted exactly, each showing
@@ -438,6 +477,39 @@ impl SequencePlan {
             None => Ok(None),
             Some(shot) => shot.source_time(self.sequence_time(n)?),
         }
+    }
+
+    /// The first clip here whose camera's pair ends at or before the
+    /// first frame the clip shows (the M3.11 review's R27), `end` giving
+    /// a media's pair's end, `None` where it isn't a pair or its end isn't
+    /// known. Such a clip has no frames of its own to show, and the
+    /// export refuses it rather than show what lies under it; so do
+    /// agents' `look` and `compare`, by this one rule.
+    pub fn pair_too_short(&self, end: &dyn Fn(MediaId) -> Option<Time>) -> Option<TooShort> {
+        let mut seen: Vec<ClipId> = Vec::new();
+        for seg in &self.segments {
+            let Shot::Clip { clip, media, .. } = seg.shot else {
+                continue;
+            };
+            // Each clip at the first frame it shows: a later segment of
+            // it, past a clip above, may start past the pair's end.
+            if seen.contains(&clip) {
+                continue;
+            }
+            seen.push(clip);
+            let (Some(at), Ok(Some(first))) = (end(media), self.source_time(seg.first)) else {
+                continue;
+            };
+            if at <= first {
+                return Some(TooShort {
+                    clip,
+                    media,
+                    end: at,
+                    first,
+                });
+            }
+        }
+        None
     }
 
     /// Each media a frame shows, once, in the order the frames first
@@ -729,6 +801,82 @@ mod tests {
                 (90, 60, None),
                 (150, 30, Some(ClipId(3))),
             ]
+        );
+    }
+
+    /// A clip whose pair ends at or before the first frame it shows is
+    /// the one [`SequencePlan::pair_too_short`] names, with its first
+    /// frame's source time: here media 1's clip at 0 from source 1 s,
+    /// covered by clip 3 above until 3 s, first shows source 4 s, past a
+    /// pair that ends at 3.5 s. Controls: the pair ending at 4.5 s, past
+    /// that frame, and clip 3 taken away (clip 1 then first shows source
+    /// 1 s), name none.
+    #[test]
+    fn a_pair_that_ends_before_its_clips_first_frame_is_named() {
+        let rate = FrameRate::FPS_30;
+        let p = template(rate);
+        let s = |x: i64| Time::from_secs(x);
+        let pair = clip_of(&p, 1, 1, Time::ZERO, s(1), s(5));
+        let above = clip_of(&p, 3, 2, Time::ZERO, Time::ZERO, s(3));
+        let seq = sequence_of(
+            &p,
+            vec![
+                (TrackKind::Video, false, vec![pair.clone()]),
+                (TrackKind::Video, false, vec![above]),
+            ],
+        );
+        let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+        let ends_at = |at: Time| move |m: MediaId| (m == MediaId(1)).then_some(at);
+        let short = plan.pair_too_short(&ends_at(secs(7, 2)));
+        assert_eq!(
+            short,
+            Some(TooShort {
+                clip: ClipId(1),
+                media: MediaId(1),
+                end: secs(7, 2),
+                first: s(4),
+            })
+        );
+        spherecut_testkit::control::must_fail(
+            "a pair that ends past the clip's first frame, named",
+            plan.pair_too_short(&ends_at(secs(9, 2))).is_some(),
+        );
+        let alone = sequence_of(&p, vec![(TrackKind::Video, false, vec![pair])]);
+        let plan = SequencePlan::new(&alone, None, &|_| None).unwrap();
+        assert_eq!(plan.pair_too_short(&ends_at(secs(7, 2))), None);
+    }
+
+    /// The media a sequence shows are those of the clips its frames
+    /// show, in order: not a clip covered whole by one above, not an
+    /// audio track's, not a muted track's. Control: with the top track
+    /// taken away, the covered clip's media is shown.
+    #[test]
+    fn the_media_shown_are_those_the_frames_show() {
+        let p = template(FrameRate::FPS_30);
+        let s = |x: i64| Time::from_secs(x);
+        let covered = clip_of(&p, 1, 1, s(1), Time::ZERO, s(1));
+        let top = clip_of(&p, 2, 2, Time::ZERO, Time::ZERO, s(3));
+        let heard = clip_of(&p, 3, 3, Time::ZERO, Time::ZERO, s(3));
+        let muted = clip_of(&p, 4, 4, s(3), Time::ZERO, s(1));
+        let later = clip_of(&p, 5, 5, s(4), Time::ZERO, s(1));
+        let seq = sequence_of(
+            &p,
+            vec![
+                (
+                    TrackKind::Video,
+                    false,
+                    vec![covered.clone(), later.clone()],
+                ),
+                (TrackKind::Video, true, vec![muted]),
+                (TrackKind::Video, false, vec![top]),
+                (TrackKind::Audio, false, vec![heard]),
+            ],
+        );
+        assert_eq!(shown_media(&seq), vec![MediaId(2), MediaId(5)]);
+        let uncovered = sequence_of(&p, vec![(TrackKind::Video, false, vec![covered, later])]);
+        spherecut_testkit::control::must_fail(
+            "the covered clip's media left out once uncovered",
+            !shown_media(&uncovered).contains(&MediaId(1)),
         );
     }
 

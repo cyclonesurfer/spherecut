@@ -3187,6 +3187,223 @@ fn a_short_lenss_pair_ends_where_the_export_ends_it_in_look() {
     }
 }
 
+/// A camera's pair whose lens 1 is a frame short, on a track above a
+/// clip it covers whole, ends where the pair does in look and render, and
+/// the frame past its end shows the clip under it (m5-plan amendment 2;
+/// the M5.2 review's first finding): that clip's media, which no frame
+/// showed until the pair was ended, is opened then, never refused as not
+/// open. `InsvSpec::small()` of 8 frames at 29.97 with `LensOneFrameShort`
+/// (lens 1 has 7), made a project by `project create`, over a 2:1 file's
+/// clip from its frame 20 for the pair's span on a track below. look at
+/// "7f" renders, its tile from the lower clip (source frame 20 or later:
+/// the pair has 8); the sheet's last tile is frame 7; render's job makes
+/// all 8 frames.
+///
+/// Control: the same check of the tile at "6f", the pair's last frame,
+/// fails: the check tells the pair from the clip under it.
+#[test]
+fn a_pair_that_ends_early_shows_the_clip_under_it_in_look_and_render() {
+    let _t = timed("a_pair_that_ends_early_shows_the_clip_under_it_in_look_and_render");
+    let dir = TempDir::new("revealed");
+    let tools = dir.tools();
+    let spec = InsvSpec {
+        fault: Some(InsvFault::LensOneFrameShort),
+        frames: 8,
+        ..InsvSpec::small()
+    };
+    let file = write_insv(&spec, &dir.path("short")).unwrap().master;
+    let p = dir.path("revealed.spherecut");
+    ok(
+        &tools,
+        "project",
+        json!({"file": p, "create": {"media": file}}),
+    );
+    let under = media::write(
+        &Spec {
+            name: "under".into(),
+            width: 256,
+            height: 128,
+            frames: 40,
+            spherical: true,
+            ..Spec::default()
+        },
+        &dir.path("under"),
+    )
+    .unwrap();
+    ok(
+        &tools,
+        "edit",
+        edit(&p, json!([{"op": "add_media", "path": under}])),
+    );
+    let mut project = load(&p);
+    let sequence = project.the_sequence().id;
+    let pair = project.the_clip().clone();
+    let media = project.media().iter().find(|m| m.path == under).unwrap().id;
+    project
+        .apply(&[Edit::AddTrack {
+            sequence,
+            track: spherecut_core::project::Track {
+                id: spherecut_core::project::TrackId::NEW,
+                kind: spherecut_core::project::TrackKind::Video,
+                clips: Vec::new(),
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: Some(0),
+        }])
+        .unwrap();
+    let below = project.the_sequence().tracks[0].id;
+    let mut view = pair.view.clone();
+    for k in &mut view.orientation.keys {
+        k.id = spherecut_core::project::KeyId::NEW;
+    }
+    for k in &mut view.fov.keys {
+        k.id = spherecut_core::project::KeyId::NEW;
+    }
+    for k in &mut view.projection.keys {
+        k.id = spherecut_core::project::KeyId::NEW;
+    }
+    let start = spherecut_core::FrameRate::FPS_30.frame_to_time(20).unwrap();
+    project
+        .apply(&[Edit::AddClip {
+            track: below,
+            clip: spherecut_core::project::Clip {
+                id: spherecut_core::project::ClipId::NEW,
+                media,
+                source: spherecut_core::project::Range {
+                    start,
+                    end: start.checked_add(pair.duration()).unwrap(),
+                },
+                at: Time::ZERO,
+                markers: Vec::new(),
+                view,
+                link: None,
+            },
+        }])
+        .unwrap();
+    file::save(&project, &p).unwrap();
+
+    let look_at = |times: Value| {
+        call(
+            &tools,
+            "look",
+            json!({"project": p, "times": times, "size": 256, "format": "png"}),
+        )
+    };
+    // The tile's source frame: the lower clip's from frame 20 on.
+    let from_under = |r: &Result<Value, ToolError>| -> Result<(), String> {
+        let r = r.as_ref().map_err(|e| format!("{e:?}"))?;
+        match r["tiles"][0]["source"]["frame"].as_u64() {
+            Some(f) if f >= 20 => Ok(()),
+            _ => Err(format!("{r}")),
+        }
+    };
+    let seven = look_at(json!(["7f"]));
+    from_under(&seven).unwrap();
+    let seven = seven.unwrap();
+    assert_eq!(seven["frames"], 8, "{seven}");
+    let sheet = call(
+        &tools,
+        "look",
+        json!({"project": p, "mode": "sheet", "format": "png", "output": dir.path("sheet.png")}),
+    )
+    .unwrap();
+    let last = sheet["tiles"].as_array().and_then(|t| t.last()).unwrap();
+    assert_eq!(last["time"]["frame"], 7, "{sheet}");
+    let render = ok(
+        &tools,
+        "render",
+        json!({"project": p, "output": dir.path("out.mp4"), "draft": true}),
+    );
+    let done = ok(&tools, "job", json!({"job": render["job"], "wait": 40}));
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["report"]["frames"], 8, "{done}");
+
+    // Control: the pair's last frame isn't the clip under it.
+    let six = must_fail(
+        "the pair's last frame as the clip under it",
+        from_under(&look_at(json!(["6f"]))),
+    );
+    eprintln!("control, 6f: {six}");
+
+    // The lower clip moved to a track above, over the pair's first 7
+    // frames: the pair first shows at 7f, where it ends, so it has no
+    // frames of its own, and look refuses it as the export does, naming
+    // it, where before it showed a gap quietly (the review's second
+    // finding).
+    let mut covered = load(&p);
+    let under_clip = covered.the_sequence().tracks[0].clips[0].id;
+    covered
+        .apply(&[Edit::AddTrack {
+            sequence,
+            track: spherecut_core::project::Track {
+                id: spherecut_core::project::TrackId::NEW,
+                kind: spherecut_core::project::TrackKind::Video,
+                clips: Vec::new(),
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: None,
+        }])
+        .unwrap();
+    let top = covered.the_sequence().tracks[2].id;
+    let seven_frames = pair
+        .duration()
+        .checked_sub(spherecut_core::FrameRate::FPS_29_97.frame_duration())
+        .unwrap();
+    covered
+        .apply(&[Edit::SetClip {
+            clip: under_clip,
+            at: None,
+            start: None,
+            end: Some(start.checked_add(seven_frames).unwrap()),
+            track: Some(top),
+        }])
+        .unwrap();
+    let q = dir.path("covered.spherecut");
+    file::save(&covered, &q).unwrap();
+    let refused = call(
+        &tools,
+        "look",
+        json!({"project": q, "times": ["0f"], "size": 256, "format": "png"}),
+    );
+    let names_the_pair = |r: &Result<Value, ToolError>| -> Result<(), String> {
+        match r {
+            Err(e)
+                if e.code == codes::OUT_OF_RANGE
+                    && e.argument.as_deref() == Some("project")
+                    && e.message
+                        .contains(&format!("clip {}'s camera's pair", pair.id)) =>
+            {
+                Ok(())
+            }
+            other => Err(format!("{other:?}")),
+        }
+    };
+    names_the_pair(&refused).unwrap();
+    let render = ok(
+        &tools,
+        "render",
+        json!({"project": q, "output": dir.path("covered.mp4"), "draft": true}),
+    );
+    let failed = ok(&tools, "job", json!({"job": render["job"], "wait": 40}));
+    assert_eq!(failed["state"], "failed", "{failed}");
+    assert!(
+        failed
+            .to_string()
+            .contains(&format!("clip {}'s camera's pair", pair.id)),
+        "{failed}"
+    );
+    // Control: the first project, whose pair shows from 0f, isn't so
+    // refused.
+    must_fail(
+        "the project whose pair shows, refused as the covered one",
+        names_the_pair(&look_at(json!(["0f"]))),
+    );
+}
+
 /// A camera's pair whose lenses the frame lock refuses is refused by the
 /// lock's field in every agent renderer (M3.11's fix round, R1), as the
 /// export refuses it and the window shows it, as its lenses: `InsvSpec::small()`'s

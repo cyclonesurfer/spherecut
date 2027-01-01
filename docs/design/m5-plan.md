@@ -77,6 +77,13 @@ and what it replaces, as m3-plan.md's section 0 does.
   `from` are the clip's media time for one clip at 0, as before, and the sequence's
   time otherwise, and render.json and compare.json say so in fewer bytes (tools/list
   12,282 of 12,288). `look`'s `seam` mode stays one clip.
+- **After the review.** The media an export sets up, and refuses for their picture, are
+  those its frames show (`plan::shown_media`, and past a pair's early end whatever that
+  reveals, set up as it is reached), never a file heard only; `check`'s 10-bit
+  prediction reads the same. `look` and `compare` refuse a pair clip with no frame of
+  its own as the export does (`SequencePlan::pair_too_short`). A clip on a muted track
+  is never M2's one clip: `single_clip` refuses it, and it renders as a sequence,
+  black and silent.
 
 ## 1. Summary
 

@@ -101,6 +101,20 @@ fn a_schema_4_sequence_is_single_clip_and_more_is_refused_by_name() {
     let e = p2.single_clip("export").unwrap_err();
     assert_eq!(e.code, Code::Limit);
     assert!(e.message.contains("export"), "{}", e.message);
+    // One clip on a muted track is left out of what is seen and heard,
+    // so it isn't M2's shape: the surfaces that read a sequence take it.
+    let mut muted = p.clone();
+    muted
+        .apply(&[Edit::SetTrack {
+            track: V1,
+            name: None,
+            muted: Some(true),
+            locked: None,
+        }])
+        .unwrap();
+    let e = muted.single_clip("export").unwrap_err();
+    assert_eq!(e.code, Code::Limit);
+    assert!(e.message.contains("muted track 3"), "{}", e.message);
 }
 
 #[test]

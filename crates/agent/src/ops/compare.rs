@@ -167,7 +167,7 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 )
                 .valid("a project whose output has file's shape"));
             }
-            let renderers = sequence::Renderers::open(
+            let mut renderers = sequence::Renderers::open(
                 &loaded,
                 &frames.media(),
                 "against_project",
@@ -186,7 +186,20 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
             } else {
                 "against_project"
             };
-            let frames = frames.ended(&|m| renderers.end(m), at)?;
+            let frames = renderers
+                .ended(
+                    frames,
+                    &loaded,
+                    "against_project",
+                    at,
+                    &gpu,
+                    &stop,
+                    &mut warnings,
+                )
+                .map_err(|u| match u {
+                    sequence::Unopened::Refused(e) => e,
+                    sequence::Unopened::Failed(f) => failed(cx, &f, "against_project"),
+                })?;
             Against::Project {
                 path: p.clone(),
                 loaded,

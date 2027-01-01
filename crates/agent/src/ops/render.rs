@@ -56,9 +56,12 @@ pub struct Range {
 pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     cx.call.check()?;
     let loaded = sequence::load(cx, "project", &req.project)?;
-    // What the export refuses of each file, refused by name before any
-    // job: one probe more of every rendered file (M3 plan 14's Q2).
-    for file in &loaded.media {
+    // What the export refuses of each file whose picture it shows,
+    // refused by name before any job: one probe more of every such file
+    // (M3 plan 14's Q2). A file heard only is never refused for its
+    // picture.
+    let shown = spherecut_export::plan::shown_media(loaded.project.the_sequence());
+    for file in loaded.media.iter().filter(|f| shown.contains(&f.media.id)) {
         let report = super::check::media_report(file, cx)?;
         sequence::refuse("project", &file.media, &report)?;
         sequence::refuse_lock("project", file, &report, cx)?;

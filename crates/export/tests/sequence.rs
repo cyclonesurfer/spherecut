@@ -273,6 +273,90 @@ fn three_clips_of_two_files_and_a_gap_export_each_from_its_own_clip() {
     must_fail("a clip's frame as the gap's", black(&got[9]));
 }
 
+/// A cut to a later part of the same file, within 2 s of where its
+/// decoder is, decodes on from there rather than seeking (m5-plan
+/// amendment 2), and shows the frames the cut asks for (the M5.2 review's
+/// eighth finding: no test reached that branch): the grid file's clip over
+/// frames 0 to 11 cut by the razor at frame 5, its second half then
+/// starting at the file's frame 7, so that the decoder reads on past
+/// frames 5 and 6; 10 frames, each its one-clip project's reference
+/// (frames 0 to 4, then 7 to 11) within the draft's floors.
+///
+/// Control: the second clip's frames against the references of frames 5
+/// to 9, what a decoder that read on without skipping would give, miss.
+#[test]
+fn a_cut_to_later_in_the_same_file_decodes_on_to_the_right_frame() {
+    let grid = source(
+        "seq-on",
+        Pattern::Grid,
+        1024,
+        FrameRate::FPS_30,
+        30,
+        Audio::None,
+    );
+    let r = FrameRate::FPS_30;
+    let trim = Range {
+        start: Time::ZERO,
+        end: at(r, 12),
+    };
+    let one = project(&grid, trim, FLAT_1080, Codec::H264, 0.0);
+    let mut p = one.clone();
+    let track = p.the_sequence().tracks[0].id;
+    let cut = spherecut_core::project::timeline::razor(&p, at(r, 5), &[track]).unwrap();
+    p.apply(&cut.edits).unwrap();
+    let second = p.the_sequence().tracks[0].clips[1].id;
+    p.apply(&[Edit::SetClip {
+        clip: second,
+        at: None,
+        start: Some(at(r, 7)),
+        end: None,
+        track: None,
+    }])
+    .unwrap();
+    assert_eq!(p.the_sequence().end(), at(r, 10));
+    let scratch = Scratch::new("sequence-on");
+    let out = scratch.0.join("on.mp4");
+    let mut job = ExportJob::new(p, &out, gpu().clone());
+    job.draft = true;
+    job.decoder = Decoder::Software;
+    let report = run(job).unwrap();
+    assert_eq!(report.frames, 10);
+    let got = frames(&out);
+    assert_eq!(got.len(), 10);
+    let src = frames(&common::media_path(&one));
+    let which: Vec<u64> = vec![0, 1, 2, 3, 4, 7, 8, 9, 10, 11];
+    let want = references_at(gpu(), &one, &src, YuvLayout::I420, &which, report.size);
+    let floors = |m: &[(f64, f64)]| {
+        let (psnr, ssim) = worst(m);
+        psnr >= DRAFT_FLOORS.0 && ssim >= DRAFT_FLOORS.1
+    };
+    let m = measure(
+        got.iter()
+            .map(|g| g.as_ref())
+            .zip(want.iter().map(Vec::as_slice)),
+    );
+    eprintln!("decoded on across the cut: worst {:?}", worst(&m));
+    assert!(floors(&m), "{:?}", worst(&m));
+
+    // Control: read on without skipping frames 5 and 6.
+    let unskipped = references_at(
+        gpu(),
+        &one,
+        &src,
+        YuvLayout::I420,
+        &[5, 6, 7, 8, 9],
+        report.size,
+    );
+    let late = measure(
+        got[5..10]
+            .iter()
+            .map(|g| g.as_ref())
+            .zip(unskipped.iter().map(Vec::as_slice)),
+    );
+    eprintln!("control, frames 5 to 9: worst {:?}", worst(&late));
+    must_fail("the second clip read on without skipping", floors(&late));
+}
+
 /// Every channel of `path`'s audio from its start, planar, stereo at 48
 /// kHz, clip time 0 being the video's first frame.
 fn decoded_audio(path: &Path) -> Vec<Vec<f32>> {

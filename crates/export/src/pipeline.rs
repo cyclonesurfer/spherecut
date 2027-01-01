@@ -307,9 +307,21 @@ pub(crate) fn run(
         return Err(ExportError::Cancelled);
     }
     // Doctor's decode checks, run once for every camera's pair among the
-    // media when the job carries none and `auto` needs them.
-    let pairs = plan
-        .media()
+    // media when the job carries none and `auto` needs them: the media of
+    // every unmuted video clip, since a pair that ends early shows what
+    // lies under it, which the plan's first frames may not.
+    let mut candidates: Vec<MediaId> = plan.media();
+    for c in sequence
+        .tracks
+        .iter()
+        .filter(|t| t.kind == spherecut_core::project::TrackKind::Video && !t.muted)
+        .flat_map(|t| &t.clips)
+    {
+        if !candidates.contains(&c.media) {
+            candidates.push(c.media);
+        }
+    }
+    let pairs = candidates
         .iter()
         .filter_map(|m| job.project.media_by_id(*m))
         .filter(|m| matches!(m.source, MediaSource::DualFisheye(_)))
@@ -321,32 +333,48 @@ pub(crate) fn run(
         c => c.clone(),
     };
     // Each media the frames show, set up once, in the order they first
-    // show it: the first's decoders are kept for its first segment.
+    // show it: the first's decoders are kept for its first segment. The
+    // pair ends where the player ends it: at the earlier of its lenses'
+    // ends (amendment 6), and its audio with it; past it the frames show
+    // what lies under its clip, whose media may be one no frame showed
+    // before (and a pair that ends early in turn), so the media are set
+    // up and the pairs ended again until every media shown is set up.
     let mut setups: Vec<MediaSetup> = Vec::new();
     let mut spare: Option<(MediaId, Vec<Box<dyn VideoDecode>>)> = None;
-    for id in plan.media() {
-        let clip = plan
-            .segments()
+    let mut plan = plan;
+    loop {
+        for id in plan.media() {
+            if setups.iter().any(|s| s.decode.media == id) {
+                continue;
+            }
+            let clip = plan
+                .segments()
+                .iter()
+                .find(|s| s.shot.media() == Some(id))
+                .and_then(|s| s.shot.clip());
+            let media = job.project.media_by_id(id).ok_or_else(|| {
+                ExportError::Invalid(format!("the clip's media {id} isn't in the project"))
+            })?;
+            let named = (!single).then_some(clip).flatten();
+            let (setup, decs) =
+                MediaSetup::of(job, &backend, media, named, checks.clone(), node, stop)?;
+            if let Some(f) = &setup.decode_skipped {
+                shared.decode_fell_back(f.clone());
+            }
+            if spare.is_none() {
+                spare = Some((id, decs));
+            }
+            setups.push(setup);
+        }
+        plan = ended(job, plan, &setups, single)?;
+        if plan
+            .media()
             .iter()
-            .find(|s| s.shot.media() == Some(id))
-            .and_then(|s| s.shot.clip());
-        let media = job.project.media_by_id(id).ok_or_else(|| {
-            ExportError::Invalid(format!("the clip's media {id} isn't in the project"))
-        })?;
-        let named = (!single).then_some(clip).flatten();
-        let (setup, decs) =
-            MediaSetup::of(job, &backend, media, named, checks.clone(), node, stop)?;
-        if let Some(f) = &setup.decode_skipped {
-            shared.decode_fell_back(f.clone());
+            .all(|m| setups.iter().any(|s| s.decode.media == *m))
+        {
+            break;
         }
-        if spare.is_none() {
-            spare = Some((id, decs));
-        }
-        setups.push(setup);
     }
-    // The pair ends where the player ends it: at the earlier of its
-    // lenses' ends (amendment 6), and its audio with it.
-    let plan = ended(job, plan, &setups, single)?;
     shared.set_total(plan.count());
     let mut warnings = Vec::new();
     for s in &setups {
@@ -725,7 +753,12 @@ impl MediaSetup {
         let infos: Vec<VideoStreamInfo> = decs.iter().map(|d| d.info().clone()).collect();
         let info = infos[0].clone();
         let lenses = match pair {
-            Some(d) => Some(PairSetup::of(job, backend, &media.path, d, &infos)?),
+            Some(d) => Some(PairSetup::of(job, backend, &media.path, d, &infos).map_err(
+                |e| match e {
+                    ExportError::Invalid(m) => ExportError::Invalid(named(m)),
+                    e => e,
+                },
+            )?),
             None => None,
         };
         let (placement, warnings) = match pair {
@@ -812,59 +845,46 @@ fn pair_ended(
     single: bool,
     end_of: &dyn Fn(MediaId) -> Option<(usize, Time, [String; 2])>,
 ) -> Result<SequencePlan, ExportError> {
-    let mut clamps = false;
-    // Each clip at the first frame it shows: a later segment of it, past
-    // a clip above, may start past the pair's end and end there.
-    let mut seen: Vec<ClipId> = Vec::new();
-    for seg in plan.segments() {
-        let Shot::Clip { clip, media, .. } = seg.shot else {
-            continue;
+    let end = |m: MediaId| end_of(m).map(|(_, at, _)| at);
+    if let Some(short) = plan.pair_too_short(&end) {
+        let (place, _, labels) = end_of(short.media).ok_or_else(|| {
+            ExportError::Internal(format!("media {}'s pair has no end", short.media))
+        })?;
+        let lead = if single {
+            "the camera's pair".to_owned()
+        } else {
+            format!("clip {}'s camera's pair", short.clip)
         };
-        if seen.contains(&clip) {
-            continue;
-        }
-        seen.push(clip);
-        let Some((place, at, labels)) = end_of(media) else {
-            continue;
+        let start = if single {
+            "the trim's start"
+        } else {
+            "its first frame"
         };
-        let c = sequence
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .find(|c| c.id == clip);
-        let (Ok(Some(first)), Some(c)) = (plan.source_time(seg.first), c) else {
-            continue;
-        };
-        if at < c.source.end {
-            clamps = true;
-        }
-        if at <= first {
-            let lead = if single {
-                "the camera's pair".to_owned()
-            } else {
-                format!("clip {clip}'s camera's pair")
-            };
-            let start = if single {
-                "the trim's start"
-            } else {
-                "its first frame"
-            };
-            return Err(ExportError::Invalid(format!(
-                "{lead} ends at {:.3} s, where {} ends, at or before {start} at {:.3} s: it has \
-                 no frames to export",
-                at.to_secs_f64(),
-                labels[place],
-                first.to_secs_f64()
-            )));
-        }
+        return Err(ExportError::Invalid(format!(
+            "{lead} ends at {:.3} s, where {} ends, at or before {start} at {:.3} s: it has no \
+             frames to export",
+            short.end.to_secs_f64(),
+            labels[place],
+            short.first.to_secs_f64()
+        )));
     }
+    let clamps = plan
+        .segments()
+        .iter()
+        .filter_map(|s| s.shot.clip())
+        .filter_map(|id| {
+            sequence
+                .tracks
+                .iter()
+                .flat_map(|t| &t.clips)
+                .find(|c| c.id == id)
+        })
+        .any(|c| end(c.media).is_some_and(|at| at < c.source.end));
     if !clamps {
         return Ok(plan);
     }
     let range = ranged.then(|| plan.span());
-    SequencePlan::new(sequence, range, &|c: &Clip| {
-        end_of(c.media).map(|(_, at, _)| at)
-    })
+    SequencePlan::new(sequence, range, &|c: &Clip| end(c.media))
 }
 
 /// Each segment's look: its clip's view and its media's picture, one

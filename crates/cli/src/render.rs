@@ -266,19 +266,23 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
         .iter()
         .map(|m| m.id)
         .collect();
+    let shown = spherecut_export::plan::shown_media(project.the_sequence());
     for &id in &used {
         let Some(m) = project.media_by_id(id) else {
             continue;
         };
-        // The export's refusal of each clip's file, before the run
-        // starts, in its words and naming the media, as frame's is. A file
-        // that doesn't probe goes on to the export, which says why.
-        match probe(&m.path) {
-            Ok(report) => {
-                refuse(m, &report)?;
-                refuse_lock(m, &report)?;
+        // The export's refusal of each file whose picture it shows,
+        // before the run starts, in its words and naming the media, as
+        // frame's is; a file heard only is never refused for its picture.
+        // A file that doesn't probe goes on to the export, which says why.
+        if shown.contains(&id) {
+            match probe(&m.path) {
+                Ok(report) => {
+                    refuse(m, &report)?;
+                    refuse_lock(m, &report)?;
+                }
+                Err(e) => tracing::debug!("{} didn't probe: {e}", m.path.display()),
             }
-            Err(e) => tracing::debug!("{} didn't probe: {e}", m.path.display()),
         }
         // The caps' patches, by the media rule; the export reads them
         // again on its own thread.

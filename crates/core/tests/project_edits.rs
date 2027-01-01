@@ -135,7 +135,12 @@ fn clips_go_where_no_clip_is() {
         Code::NotFound,
     );
     let id = clip(&p);
-    refused(&mut p, vec![Edit::RemoveClip { clip: id }], 0, Code::Invalid);
+    refused(
+        &mut p,
+        vec![Edit::RemoveClip { clip: id }],
+        0,
+        Code::Invalid,
+    );
     // After the first clip's end, it goes in; then either may go.
     c.at = p.the_clip().end();
     let applied = p
@@ -1063,9 +1068,7 @@ fn every_op_is_named_as_serde_writes_it() {
             },
             index: None,
         },
-        Edit::RemoveTrack {
-            track: TrackId(3),
-        },
+        Edit::RemoveTrack { track: TrackId(3) },
         Edit::SetTrack {
             track: TrackId(3),
             name: Some("x".into()),

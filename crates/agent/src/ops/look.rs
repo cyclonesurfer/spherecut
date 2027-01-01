@@ -1578,7 +1578,20 @@ fn run_project(
     })?;
     // A camera's pair's frames end where the pair does, as the export's
     // (the M3.11 review's R6): its times are resolved on those.
-    let frames = frames.ended(&|m| renderers.end(m), "project")?;
+    let frames = renderers
+        .ended(
+            frames,
+            &loaded,
+            "project",
+            "project",
+            &gpu,
+            &stop,
+            &mut warnings,
+        )
+        .map_err(|u| match u {
+            sequence::Unopened::Refused(e) => e,
+            sequence::Unopened::Failed(f) => failed(&f),
+        })?;
     let ns = render_frames(&plan.times, &frames)?;
     let mut canvas = Canvas::new(layout.size.0, layout.size.1);
     let mut entries: Vec<Option<Value>> = vec![None; ns.len()];

@@ -1244,11 +1244,14 @@ const RENDER_NAME: &str = "render.mp4";
 /// render. A render's own check, once `job` has it done, is the proof.
 fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, ToolError> {
     let loaded = sequence::load(cx, "project", path)?;
-    // Each media the render reads, refused as the export refuses it, and
-    // its depth: 10-bit only where every one is deeper than 8 bits.
+    // Each media whose picture the render shows, refused as the export
+    // refuses it, and its depth: 10-bit only where every one is deeper
+    // than 8 bits, as the export's frames decide it (a file heard only,
+    // or covered, counts for neither).
+    let shown = spherecut_export::plan::shown_media(loaded.project.the_sequence());
     let mut geometry = Vec::new();
-    let mut deep = !loaded.media.is_empty();
-    for file in &loaded.media {
+    let mut deep = loaded.media.iter().any(|f| shown.contains(&f.media.id));
+    for file in loaded.media.iter().filter(|f| shown.contains(&f.media.id)) {
         geometry.extend(geometry_advice(file.media.id, &file.media.source));
         let media = media_report(file, cx)?;
         sequence::refuse("project", &file.media, &media)?;

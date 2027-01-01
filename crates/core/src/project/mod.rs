@@ -593,9 +593,11 @@ impl Project {
     }
 
     /// `Ok` with the clip when the sequence is M2's shape, one video
-    /// clip at 0 and nothing else; otherwise `Code::Limit`, naming
-    /// `surface`, for the surfaces that don't yet read a sequence of
-    /// clips.
+    /// clip at 0 on an unmuted track and nothing else; otherwise
+    /// `Code::Limit`, naming `surface`, for the surfaces that don't yet
+    /// read a sequence of clips. A muted track's clip isn't M2's shape:
+    /// it is left out of what is seen and heard, so the surfaces that
+    /// read a sequence show nothing there.
     pub fn single_clip(&self, surface: &str) -> Result<&Clip, Problem> {
         let s = self.the_sequence();
         let clips: usize = s.tracks.iter().map(|t| t.clips.len()).sum();
@@ -603,9 +605,18 @@ impl Project {
             .tracks
             .iter()
             .filter(|t| t.kind == TrackKind::Video)
-            .find_map(|t| t.clips.first());
+            .find_map(|t| t.clips.first().map(|c| (t, c)));
         match first {
-            Some(c) if clips == 1 && c.at == Time::ZERO => Ok(c),
+            Some((t, c)) if clips == 1 && c.at == Time::ZERO && !t.muted => Ok(c),
+            Some((t, c)) if clips == 1 && c.at == Time::ZERO && t.muted => Err(Problem::new(
+                Code::Limit,
+                format!(
+                    "{surface} handles one video clip at the sequence's start on a track that \
+                     isn't muted, and this sequence's one clip is on muted track {}, which this \
+                     version of {surface} can't show yet; unmute the track (set_track)",
+                    t.id
+                ),
+            )),
             _ => Err(Problem::new(
                 Code::Limit,
                 format!(
