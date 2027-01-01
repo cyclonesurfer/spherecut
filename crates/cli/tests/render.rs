@@ -39,10 +39,10 @@ use spherecut_core::FrameRate;
 use spherecut_core::StopToken;
 use spherecut_core::project::file::{self, head_hash};
 use spherecut_core::project::{
-    AnyKeys, AnyValue, Aspect, AudioChoice, Camera, Caps, Codec, EacLayout, EacPair, Ease, Edit,
-    EncoderChoice, ExportSettings, Fingerprint, InitialView, Key, KeyId, Media, MediaId,
-    MediaVideo, Orient, Orientation, Origin, Output, Project, Quality, Source, Stabilize,
-    StabilizeMode,
+    AnyKeys, AnyValue, Aspect, AudioChoice, Camera, Caps, Clip, ClipId, Codec, EacLayout, EacPair,
+    Ease, Edit, EncoderChoice, ExportSettings, Fingerprint, InitialView, Key, KeyId, Media,
+    MediaId, MediaVideo, Orient, Orientation, Origin, Output, Project, Quality, Range, Source,
+    Stabilize, StabilizeMode,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_core::video::VideoPlanes;
@@ -2613,4 +2613,222 @@ fn frame_project_and_render_agree_under_lock() {
         psnr - control < 12.0,
     );
     eprintln!("at Off: fails, {control:.2} dB");
+}
+
+// ---------------------------------------------------------------------
+// A sequence of clips (M5.2)
+
+/// A sequence saved at `dir/name`, at 30 fps, flat 1080 × 1080 at the
+/// high preset: `a`'s frames 0 to 4 at 0, `b`'s 10 to 14 at frame 5,
+/// a gap of 3 frames, then `a`'s 20 to 23 at frame 13; 17 frames. Each
+/// clip pans right at 100° a second, 10° down, from its own yaw (0°, 40°
+/// and 80°), so that each frame differs from the one before. With
+/// `late`, `b`'s clip starts a frame later in its file (11 to 15).
+fn sequence_project(dir: &Path, a: &Path, b: &Path, name: &str, late: bool) -> PathBuf {
+    let r = FrameRate::FPS_30;
+    let at = |n: i64| r.frame_to_time(n).unwrap();
+    let path = dir.join(name);
+    saved(media(a), &path);
+    let mut p = file::load(&path).unwrap();
+    let (sequence, track, first) = (
+        p.the_sequence().id,
+        p.the_sequence().tracks[0].id,
+        p.the_clip().clone(),
+    );
+    let export = p.the_sequence().export;
+    p.apply(&[
+        Edit::AddMedia { media: media(b) },
+        Edit::SetOutput {
+            sequence,
+            output: Output::Flat {
+                aspect: Aspect::Square,
+                short_side: 1080,
+            },
+        },
+        Edit::SetExport {
+            sequence,
+            export: ExportSettings {
+                quality: Quality::High,
+                ..export
+            },
+        },
+    ])
+    .unwrap();
+    let b_media = p.media().iter().find(|m| m.path == b).unwrap().id;
+    // The first clip's view, its keys new to the project.
+    let mut view = first.view.clone();
+    for k in &mut view.orientation.keys {
+        k.id = KeyId::NEW;
+    }
+    for k in &mut view.fov.keys {
+        k.id = KeyId::NEW;
+    }
+    for k in &mut view.projection.keys {
+        k.id = KeyId::NEW;
+    }
+    let clip = |media, from: i64, frames: i64, start: i64| Clip {
+        id: ClipId::NEW,
+        media,
+        source: Range {
+            start: at(from),
+            end: at(from + frames),
+        },
+        at: at(start),
+        markers: Vec::new(),
+        view: view.clone(),
+        link: None,
+    };
+    let b_from = if late { 11 } else { 10 };
+    p.apply(&[
+        Edit::SetClip {
+            clip: first.id,
+            track: None,
+            at: None,
+            start: None,
+            end: Some(at(5)),
+        },
+        Edit::AddClip {
+            track,
+            clip: clip(b_media, b_from, 5, 5),
+        },
+        Edit::AddClip {
+            track,
+            clip: clip(first.media, 20, 4, 13),
+        },
+    ])
+    .unwrap();
+    let clips: Vec<ClipId> = p.the_sequence().tracks[0]
+        .clips
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    let key = |ms: i64, yaw0: f64| Key {
+        id: KeyId::NEW,
+        at: Time::seconds(Rational::new(ms, 1000).unwrap()),
+        value: Orient::View(
+            Orientation::from_ypr(Ypr::from_degrees(yaw0 + ms as f64 / 10.0, -10.0, 0.0)).unwrap(),
+        ),
+        ease: Ease::LINEAR,
+        spin: 0,
+    };
+    let keys: Vec<Edit> = clips
+        .iter()
+        .zip([0.0, 40.0, 80.0])
+        .map(|(&clip, yaw0)| Edit::SetKeys {
+            clip,
+            keys: AnyKeys::Orientation(vec![key(0, yaw0), key(400, yaw0)]),
+        })
+        .collect();
+    p.apply(&keys).unwrap();
+    file::save(&p, &path).unwrap();
+    path
+}
+
+/// Whether every luma sample is black's code, 16 in 8 bits, within 2.
+fn all_black(luma: &(usize, usize, Vec<f64>)) -> bool {
+    luma.2.iter().all(|v| (v * 255.0 - 16.0).abs() <= 2.0)
+}
+
+/// A sequence of three clips of two files and a gap through `spherecut
+/// render`: 17 frames, the sequence's, each frame `frame --project`'s
+/// still of the same frame within the parity sample's floors (48.5 dB,
+/// 0.994, as [`frame_project_is_the_exports_frame_before_its_encode`]),
+/// the gap's frames black in both with `frame --project`'s frame, view,
+/// decode, color and source null; and the render's file the library's
+/// export of the same project, its luma byte for byte
+/// ([`matches_library`]).
+///
+/// Controls: the render of the project with the second clip a frame late
+/// in its file, each of its frames against the stills of the project as
+/// made, misses the floors; a clip's still given to the gap's check
+/// isn't black.
+///
+/// In xtask's heavy set by its name (`xtask/src/heavy.rs`): 17 stills,
+/// two renders and the library's export, 22 s here.
+#[test]
+fn a_sequences_render_is_frame_projects_stills_and_the_librarys_file() {
+    let began = Instant::now();
+    let dir = TempDir::new("sequence");
+    let a = clip(&dir, "a", Pattern::Grid, 30);
+    let b = synth::write(
+        &Spec {
+            name: "b".into(),
+            pattern: Pattern::Grid,
+            width: 768,
+            height: 384,
+            frames: 30,
+            spherical: true,
+            ..Spec::default()
+        },
+        &dir,
+    )
+    .unwrap();
+    let p = sequence_project(&dir, &a, &b, "seq.spherecut", false);
+    let out = dir.join("seq.mp4");
+    let result = run(&p, &out, &["--json"]).ok().clone();
+    assert_eq!(result["frames"], 17, "{result}");
+    let exported = video_luma(&out);
+    assert_eq!(exported.len(), 17);
+
+    let gap = 10..13;
+    let mut stills = Vec::new();
+    for n in 0..17usize {
+        let png = dir.join(format!("f{n}.png"));
+        let r = still_of(&p, &png, &["--frame", &n.to_string()]);
+        assert_eq!(r["sequence"]["frame"]["frame"], n, "{r}");
+        assert_eq!(r["size"], json!({"width": 1080, "height": 1080}), "{r}");
+        let still = png_luma(&png);
+        if gap.contains(&n) {
+            for field in ["frame", "view", "decode", "color", "source"] {
+                assert_eq!(r[field], Value::Null, "frame {n}'s {field}: {r}");
+            }
+            assert_eq!(
+                (&r["filter"], &r["renderer"]),
+                (&json!("none"), &json!("none"))
+            );
+            assert!(all_black(&still), "frame {n}'s still isn't black");
+            assert!(
+                all_black(&exported[n]),
+                "the render's frame {n} isn't black"
+            );
+        } else {
+            let (psnr, ssim) = measure(&still, &exported[n]);
+            eprintln!("frame {n}: {psnr:.2} dB, SSIM {ssim:.5}");
+            assert!(
+                psnr >= 48.5 && ssim >= 0.994,
+                "frame {n}: {psnr:.2} dB, SSIM {ssim:.5}"
+            );
+        }
+        stills.push(still);
+    }
+    must_fail("a clip's still as the gap's", all_black(&stills[9]));
+
+    // The library's export of the project the render read.
+    let library = dir.join("seq-library.mp4");
+    library_export(&file::load(&p).unwrap(), &library);
+    matches_library(
+        "spherecut render's sequence",
+        &out,
+        &library,
+        (f64::INFINITY, 1.0),
+    )
+    .unwrap();
+
+    // Control: the second clip a frame late in its file.
+    let late = sequence_project(&dir, &a, &b, "late.spherecut", true);
+    let late_out = dir.join("late.mp4");
+    run(&late, &late_out, &["--json"]).ok();
+    let late_frames = video_luma(&late_out);
+    let worst = (5..10)
+        .map(|n| measure(&stills[n], &late_frames[n]))
+        .fold((f64::INFINITY, 1.0f64), |w, m| (w.0.min(m.0), w.1.min(m.1)));
+    eprintln!("control, the second clip a frame late: worst {worst:?}");
+    must_fail(
+        "the second clip a frame late",
+        worst.0 >= 48.5 && worst.1 >= 0.994,
+    );
+    eprintln!(
+        "a_sequences_render_is_frame_projects_stills_and_the_librarys_file: {:.3} s",
+        began.elapsed().as_secs_f64()
+    );
 }

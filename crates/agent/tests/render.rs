@@ -23,11 +23,11 @@ use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
 use spherecut_core::project::{
-    AnyValue, Aspect, AudioChoice, Codec, Edit, EncoderChoice, ExportSettings, Orient, Orientation,
-    Output, Project, Quality, file,
+    AnyValue, Aspect, AudioChoice, Clip, ClipId, Codec, Edit, EncoderChoice, ExportSettings, KeyId,
+    Orient, Orientation, Output, Project, Quality, Range, file,
 };
 use spherecut_core::video::VideoPlanes;
-use spherecut_core::{StopToken, Time};
+use spherecut_core::{FrameRate, StopToken, Time};
 use spherecut_export::{Decoder, Export, ExportJob};
 use spherecut_media::backend::{
     FfmpegBackend, MediaBackend, NextFrame, SeekMode, SeekOutcome, VideoRequest,
@@ -946,6 +946,164 @@ fn rung4_from_an_agents_render_matches_the_library_export() {
         "rung4_from_an_agents_render_matches_the_library_export: {:.3} s against M3 plan 19.6's \
          \"export parity and controls ≤ 15 s (M3.11)\", of unit (d)'s {RUNG4_SHARE_S} s for the \
          CLI's and agents' rung 4 tests together",
+        began.elapsed().as_secs_f64()
+    );
+}
+
+/// The project at `dir/name`: `trip.spherecut`'s with `b.mp4` added, made
+/// a sequence of three clips of two files and a gap at 30 fps, flat
+/// 1080 × 1080 at the high preset in software without audio: the clip's
+/// frames 0 to 4 at 0, `b.mp4`'s from `b_from` for 5 frames at frame 5, a
+/// gap of 3 frames, then the clip's 20 to 23 at frame 13; 17 frames.
+fn sequence_project(dir: &TempDir, name: &str, b_from: i64) -> (PathBuf, Project) {
+    let r = FrameRate::FPS_30;
+    let at = |n: i64| r.frame_to_time(n).unwrap();
+    let mut p = file::load(&dir.project()).unwrap();
+    let (sequence, track, first) = (
+        p.the_sequence().id,
+        p.the_sequence().tracks[0].id,
+        p.the_clip().clone(),
+    );
+    let b = p
+        .media()
+        .iter()
+        .find(|m| m.path == dir.path("b.mp4"))
+        .unwrap()
+        .id;
+    let mut view = first.view.clone();
+    for k in &mut view.orientation.keys {
+        k.id = KeyId::NEW;
+    }
+    for k in &mut view.fov.keys {
+        k.id = KeyId::NEW;
+    }
+    for k in &mut view.projection.keys {
+        k.id = KeyId::NEW;
+    }
+    let clip = |media, from: i64, frames: i64, start: i64| Clip {
+        id: ClipId::NEW,
+        media,
+        source: Range {
+            start: at(from),
+            end: at(from + frames),
+        },
+        at: at(start),
+        markers: Vec::new(),
+        view: view.clone(),
+        link: None,
+    };
+    p.apply(&[
+        Edit::SetOutput {
+            sequence,
+            output: Output::Flat {
+                aspect: Aspect::Square,
+                short_side: 1080,
+            },
+        },
+        Edit::SetExport {
+            sequence,
+            export: ExportSettings {
+                codec: Codec::H264,
+                quality: Quality::High,
+                encoder: EncoderChoice::Software,
+                audio: AudioChoice::None,
+                motion_blur: false,
+            },
+        },
+        Edit::SetClip {
+            clip: first.id,
+            track: None,
+            at: None,
+            start: None,
+            end: Some(at(5)),
+        },
+        Edit::AddClip {
+            track,
+            clip: clip(b, b_from, 5, 5),
+        },
+        Edit::AddClip {
+            track,
+            clip: clip(first.media, 20, 4, 13),
+        },
+    ])
+    .unwrap();
+    let path = dir.path(name);
+    file::save(&p, &path).unwrap();
+    let loaded = file::load(&path).unwrap();
+    (path, loaded)
+}
+
+/// An agent's render of a sequence (M5.2): three clips of two files and
+/// a gap, added through `edit` and saved, rendered through `render` and
+/// `job` to 17 frames, its check passed, the library's export of the same
+/// project luma for luma, byte for byte ([`matches_library`]); a range
+/// is the sequence's frames, across the gap, and one past the
+/// sequence's end is refused.
+///
+/// Control: the file given to the same check against the library's
+/// export of the project with `b.mp4`'s clip a frame late in its file
+/// misses. Some 7.5 s here, in Tier 1.
+#[test]
+fn an_agents_render_of_a_sequence_is_the_librarys_export() {
+    let began = Instant::now();
+    let dir = TempDir::new("sequence");
+    let tools = dir.tools();
+    let spec = Spec {
+        name: "b".into(),
+        width: 384,
+        height: 192,
+        frames: 30,
+        spherical: true,
+        ..Spec::default()
+    };
+    media::write(&spec, &dir.0).unwrap();
+    ok(
+        &tools,
+        "edit",
+        json!({"file": dir.project(), "edits": [{"op": "add_media", "path": dir.path("b.mp4")}]}),
+    );
+    let (p, project) = sequence_project(&dir, "seq.spherecut", 10);
+    let out = dir.path("seq.mp4");
+    let done = agents_render(&tools, &p, &out);
+    assert_eq!(done["report"]["frames"], 17, "{done}");
+    let library = dir.path("seq-library.mp4");
+    library_export(&project, &library);
+    matches_library("the agent's sequence", &out, &library, (f64::INFINITY, 1.0)).unwrap();
+
+    // A range is the sequence's: frames 8 to 14, the gap's among them.
+    let r = ok(
+        &tools,
+        "render",
+        json!({"project": p, "output": dir.path("part.mp4"), "range": {"from": "8f", "to": "15f"}}),
+    );
+    assert_eq!(r["frames"], 7, "{r}");
+    let part = ok(&tools, "job", json!({"job": r["job"], "wait": 40}));
+    assert_eq!(part["state"], "done", "{part}");
+    let e = refused(
+        &tools,
+        "render",
+        json!({"project": p, "output": dir.path("no.mp4"), "range": {"from": "18f"}}),
+    );
+    assert_eq!(e.code, codes::OUT_OF_RANGE, "{e:?}");
+    assert_eq!(e.argument.as_deref(), Some("range.from"), "{e:?}");
+
+    // Control: the library's export of the project with b.mp4's clip a
+    // frame late.
+    let (_, late) = sequence_project(&dir, "late.spherecut", 11);
+    let late_library = dir.path("late-library.mp4");
+    library_export(&late, &late_library);
+    let why = must_fail(
+        "the agent's sequence matches the library's export of the late project",
+        matches_library(
+            "the agent's sequence against the late project's",
+            &out,
+            &late_library,
+            (f64::INFINITY, 1.0),
+        ),
+    );
+    eprintln!("the late control: {why}");
+    eprintln!(
+        "an_agents_render_of_a_sequence_is_the_librarys_export: {:.3} s",
         began.elapsed().as_secs_f64()
     );
 }

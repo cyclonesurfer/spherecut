@@ -227,6 +227,7 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "a_project_that_does_not_load_or_whose_clip_is_offline_says_why",
         "frame_of_a_pair_project_stitches_with_the_projects_numbers",
         "a_render_is_a_start_line_progress_lines_and_its_result",
+        "a_sequences_render_is_frame_projects_stills_and_the_librarys_file",
     ]),
     whole(Why::Cost, "spherecut-export", "analysis_pace"),
     named(Why::Cost, "spherecut-export", "audio", &[
