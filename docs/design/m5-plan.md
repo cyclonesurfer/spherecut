@@ -76,7 +76,7 @@ and what it replaces, as m3-plan.md's section 0 does.
   than M5.3, since they share `sequence::load`; no parameter was added: `range` and
   `from` are the clip's media time for one clip at 0, as before, and the sequence's
   time otherwise, and render.json and compare.json say so in fewer bytes (tools/list
-  12,271 of 12,288). `look`'s `seam` mode stays one clip.
+  12,282 of 12,288). `look`'s `seam` mode stays one clip.
 
 ## 1. Summary
 

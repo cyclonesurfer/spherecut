@@ -21,7 +21,7 @@
     },
     "range": {
       "type": "object",
-      "description": "Part of the trim, in file time, or of the sequence, in its time.",
+      "description": "Part of the trim or sequence.",
       "additionalProperties": false,
       "properties": {
         "from": {
@@ -32,7 +32,8 @@
             {
               "type": "array"
             }
-          ]
+          ],
+          "description": "In its time."
         },
         "to": {
           "anyOf": [
@@ -42,13 +43,14 @@
             {
               "type": "array"
             }
-          ]
+          ],
+          "description": "In its time."
         }
       }
     },
     "draft": {
       "type": "boolean",
-      "description": "Small and fast, for a look."
+      "description": "Small and fast."
     }
   }
 }

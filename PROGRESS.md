@@ -314,8 +314,10 @@ Built on `m5/export` from M5.1 (plan amendment 2; D122).
   and sequence time otherwise; `look` and `compare` of a project show
   each frame from its clip's media and a gap black; `check` of a
   project plans every media; `look`'s `seam` mode stays one clip
-  (`not_yet`). render.json and compare.json say so, tools/list at
-  12,271 of 12,288 bytes.
+  (`not_yet`). render.json (`range` "Part of the trim or sequence.",
+  its ends "In its time.", `draft` "Small and fast." to make room) and
+  compare.json (`from` "As render's range.from; the render's start by
+  default.") say so, tools/list at 12,282 of 12,288 bytes.
 - **Tests.** Export's `tests/sequence.rs` (Tier 1, some 5 s): three
   clips of two files and a gap export frame for frame as each clip's
   one-clip project's parity reference at the draft's floors, the gap
