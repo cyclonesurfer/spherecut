@@ -953,8 +953,10 @@ impl Reading {
             FfmpegAudio::open(&h.path, &req)
         };
         let mut dec = open.map_err(|e| failed(&e))?;
+        // The mixed opener gives `channels` whatever the stream holds; an
+        // unmixed one gives the stream's own, which must be ambiX's four.
         let got = usize::from(dec.info().channels);
-        if got != channels {
+        if ambix && got != channels {
             return Err(failed(&format!(
                 "it decodes {got} channels, not {channels}"
             )));
