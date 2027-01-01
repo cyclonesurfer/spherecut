@@ -2083,20 +2083,20 @@ fn keep_png<P: image::PixelWithColorType>(
 /// The still renderer's picture of the fixture's file at `key`, the
 /// test's own from end to end as rung 5's (tests/stitch.rs): the two
 /// lenses' frames at the key's pts decoded by the test in software, by
-/// track; the fixed gains at the key's clip time; `rig`; the key's view
-/// and filter at `size`, in `debug`, at Depth::Eight; off the window's
+/// track; `gains` at the key's clip time; `rig`; the key's view and
+/// filter at `size`, in `debug`, at Depth::Eight; off the window's
 /// thread.
 fn still(
     gpu: &spherecut_render::Gpu,
     fx: &Fixture,
     key: &DrawKey,
     size: (u32, u32),
-    rig: &Rig,
+    (rig, gains): (&Rig, &Gains),
     debug: DebugMode,
 ) -> Picture {
     let path = fx.f.files.master.as_path();
     let (tracks, pts) = (fx.tracks, key.frames.map(|f| f.pts));
-    let gains = fx.f.fixed_gains.at(key.frames[0].time);
+    let gains = gains.at(key.frames[0].time);
     let image = elsewhere(|| {
         let frames = [0, 1].map(|k| {
             let request = VideoRequest {
@@ -2399,7 +2399,8 @@ fn the_panes_edits_reach_the_picture() {
     );
     undo_and_paint(&mut h, &rs, &own);
 
-    // Swap lenses: the rig of the truth planted under the other binding.
+    // Swap lenses: the rig of the truth planted under the other binding,
+    // each track's gains still on its own pictures (M3.21's review).
     assert_eq!(f.spec.calib.binding, TruthBinding::Direct);
     let reversed = Planted {
         binding: TruthBinding::Reversed,
@@ -2415,18 +2416,22 @@ fn the_panes_edits_reach_the_picture() {
     common::until_shown(&mut h, &rs);
     let swapped = picture(&mut h);
     let key = common::last_drawn(&rs).unwrap();
-    let want = still(
-        &gpu,
-        fx,
-        &key,
-        swapped.size,
-        &truth_rig(f, &reversed, &f.tune),
-        DebugMode::Off,
-    );
-    if let Err(e) = within_1_lsb(&swapped, &want) {
+    let Gains::Fixed { rgb: [a, b] } = f.fixed_gains else {
+        panic!("the fixture's gains: {:?}", f.fixed_gains);
+    };
+    let turned = Gains::Fixed { rgb: [b, a] };
+    let of = |rig: &Rig, gains: &Gains| {
+        still(&gpu, fx, &key, swapped.size, (rig, gains), DebugMode::Off)
+    };
+    let other = truth_rig(f, &reversed, &f.tune);
+    if let Err(e) = within_1_lsb(&swapped, &of(&other, &turned)) {
         panic!("Swap lenses against the other binding's truth: {e}");
     }
-    let unswapped = still(&gpu, fx, &key, swapped.size, &rig, DebugMode::Off);
+    must_fail(
+        "Swap lenses against the gains left on the other lens's pictures",
+        within_1_lsb(&swapped, &of(&other, &f.fixed_gains)),
+    );
+    let unswapped = of(&rig, &f.fixed_gains);
     must_fail(
         "Swap lenses against the binding as it was",
         within_1_lsb(&swapped, &unswapped),
@@ -2449,7 +2454,7 @@ fn the_panes_edits_reach_the_picture() {
         let key = common::last_drawn(&rs).unwrap();
         assert_eq!(key.debug, mode);
         let shown = picture(&mut h);
-        let want = still(&gpu, fx, &key, shown.size, &rig, mode);
+        let want = still(&gpu, fx, &key, shown.size, (&rig, &f.fixed_gains), mode);
         if let Err(e) = within_1_lsb(&shown, &want) {
             panic!("{label} against the still renderer's {mode:?}: {e}");
         }
