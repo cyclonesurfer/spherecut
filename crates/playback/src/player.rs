@@ -455,7 +455,7 @@ impl ShutdownReport {
 }
 
 /// The longest a UI frame is taken to last, for the present latency.
-const MAX_LATENCY: Duration = Duration::from_millis(50);
+pub(crate) const MAX_LATENCY: Duration = Duration::from_millis(50);
 
 /// Frames after a seek's own that its preroll waits to have in slots
 /// before the clock starts, as far as the stream's share of the slots
@@ -496,7 +496,7 @@ fn failed_of(streams: impl Iterator<Item = (bool, bool)>) -> Option<bool> {
 }
 
 /// UI frame intervals kept for their median.
-const INTERVALS: usize = 32;
+pub(crate) const INTERVALS: usize = 32;
 
 /// A request the presenter waits for.
 #[derive(Debug, Clone, Copy)]
@@ -601,6 +601,10 @@ struct Ui {
     /// A close still has the slots' pair and the cache's group to let go
     /// of, under the status lock, which was busy ([`Player::unpair`]).
     unpair: bool,
+    /// The time the next present picks its frames for, given by a
+    /// sequence's player ([`Player::present_for`]), in place of the
+    /// clock's time plus the latency and the A/V offset.
+    pick: Option<Time>,
 }
 
 impl Ui {
@@ -842,6 +846,7 @@ impl Player {
                 span_prev: None,
                 snapshot: PlayerSnapshot::default(),
                 snapshot_epoch: 0,
+                pick: None,
             }),
         })
     }
@@ -854,7 +859,7 @@ impl Player {
     /// Open these video streams of `path`, by their indices in the file
     /// (`None` for the best), paused at their first frames.
     pub fn open_streams(&self, path: PathBuf, streams: Vec<Option<usize>>) {
-        self.open_with(path, streams, None);
+        self.open_with(path, streams, None, Time::ZERO);
     }
 
     /// Open video streams `streams` of `path`, by their indices in the
@@ -876,11 +881,32 @@ impl Player {
     /// a lens, the pair unlocks (`LockRefused` with `"slots"`) and shows
     /// as unlocked streams do, each lens's frame as it comes.
     pub fn open_locked(&self, path: PathBuf, streams: [usize; 2], lock: LockSpec) {
-        self.open_with(path, streams.map(Some).to_vec(), Some(lock));
+        self.open_with(path, streams.map(Some).to_vec(), Some(lock), Time::ZERO);
     }
 
-    /// Open `streams` of `path`, locked as a pair by `lock` if given.
-    fn open_with(&self, path: PathBuf, streams: Vec<Option<usize>>, lock: Option<LockSpec>) {
+    /// Open `streams` of `path`, locked as a pair by `lock` if given,
+    /// paused at the frame shown at `at` instead of the first: for a
+    /// sequence's player, which opens a file at a cut's frame, with no
+    /// seek to the first frame on the way.
+    pub(crate) fn open_at(
+        &self,
+        path: PathBuf,
+        streams: Vec<Option<usize>>,
+        lock: Option<LockSpec>,
+        at: Time,
+    ) {
+        self.open_with(path, streams, lock, at);
+    }
+
+    /// Open `streams` of `path`, locked as a pair by `lock` if given,
+    /// paused at the frame shown at `at`.
+    fn open_with(
+        &self,
+        path: PathBuf,
+        streams: Vec<Option<usize>>,
+        lock: Option<LockSpec>,
+        at: Time,
+    ) {
         let now = Instant::now();
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
             return;
@@ -889,6 +915,7 @@ impl Player {
             return;
         }
         let (epoch, token) = self.end_open(&mut ui, now);
+        ui.clock.set(at, now);
         // The open's job lets the pair and the group go under the status
         // lock, as a close does.
         ui.unpair = false;
@@ -897,7 +924,7 @@ impl Player {
         let id = ui.next_id();
         ui.target = Some(Target {
             id,
-            at: Time::ZERO,
+            at,
             step: None,
             mode: SeekMode::Exact,
         });
@@ -909,7 +936,7 @@ impl Player {
             let _ = tx.send(Command::Request(Request {
                 id,
                 want: Want::Seek {
-                    at: Time::ZERO,
+                    at,
                     mode: SeekMode::Exact,
                 },
                 token: token.clone(),
@@ -1321,8 +1348,13 @@ impl Player {
         let offset =
             Time(Rational::new(i64::from(ui.config.av_offset_ms), 1000).unwrap_or(Rational::ZERO));
         // The offset applies while playing: paused, the frame at the
-        // clock's time shows, as a frame-exact seek or step put it.
+        // clock's time shows, as a frame-exact seek or step put it. A
+        // sequence's player gives the time itself, offset and all.
+        let pick = ui.pick;
         let at = |ui: &mut Ui| {
+            if let Some(t) = pick {
+                return t;
+            }
             let t = ui.clock_time(now);
             if ui.clock.is_running() {
                 t.checked_add(offset).unwrap_or(t)
@@ -1454,6 +1486,55 @@ impl Player {
             frames,
             changed,
             time: t,
+        })
+    }
+
+    /// [`present`](Self::present), with the frames picked for the
+    /// player's time `pick` instead of the clock's time at `now` plus the
+    /// latency and the A/V offset: for a sequence's player, which works
+    /// the time out once for both its players from its own presents, so
+    /// that the clip it says is under the playhead is the one whose frame
+    /// shows (m5-plan 5.1). Never waits.
+    pub(crate) fn present_for(&self, now: Instant, pick: Time) -> Option<Presented> {
+        match self.ui.try_borrow_mut() {
+            Ok(mut ui) => ui.pick = Some(pick),
+            Err(_) => return None,
+        }
+        let presented = self.present(now);
+        if let Ok(mut ui) = self.ui.try_borrow_mut() {
+            ui.pick = None;
+        }
+        presented
+    }
+
+    /// Whether a file is open and its latest open, seek or step has
+    /// landed, so that the frames on screen, if any, are its. Never waits.
+    pub(crate) fn landed(&self) -> bool {
+        self.ui
+            .try_borrow()
+            .is_ok_and(|ui| ui.path.is_some() && ui.target.is_none())
+    }
+
+    /// Whether play stopped at the stream's end ([`PlayerEvent::Ended`]),
+    /// where a play starts again from 0. Never waits.
+    pub(crate) fn at_end(&self) -> bool {
+        self.ui.try_borrow().is_ok_and(|ui| ui.at_end)
+    }
+
+    /// Whether the open's first stream has the frame shown at `t` in a
+    /// slot, Ready or Shown: the frame whose span holds `t`. Never waits.
+    pub(crate) fn has_frame(&self, t: Time) -> bool {
+        let Ok(ui) = self.ui.try_borrow() else {
+            return false;
+        };
+        self.shared.slots.views().iter().any(|v| {
+            let f = v.frame;
+            f.epoch == ui.epoch
+                && f.stream == 0
+                && f.time <= t
+                && f.duration
+                    .and_then(|d| f.time.checked_add(d).ok())
+                    .is_none_or(|end| t < end)
         })
     }
 

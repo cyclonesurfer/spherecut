@@ -26,6 +26,7 @@ pub mod decoder;
 pub mod lock;
 pub mod perf;
 pub mod player;
+pub mod sequence;
 mod shared;
 pub mod slots;
 mod upload;
@@ -48,6 +49,10 @@ pub use player::{
     PREROLL_FRAMES, PlaySpan, PlayState, Player, PlayerConfig, PlayerError, PlayerEvent,
     PlayerParts, PlayerSnapshot, Presented, SURFACE_CAP, ShownFrame, ShutdownReport,
     VAAPI_DRAIN_ENV, VaapiDrain, ZERO_COPY_ENV, ZeroCopy, vaapi_drain_from_env, zero_copy_from_env,
+};
+pub use sequence::{
+    MediaOpen, OpenHow, SequenceEvent, SequencePlayer, SequencePresented, SequenceShown,
+    SequenceSnapshot,
 };
 pub use shared::{BudgetStatus, Landed, Repaint, SeekCounts, StreamStatus};
 pub use slots::{SlotFrame, SlotRing, SlotState, SlotStats, SlotView};
