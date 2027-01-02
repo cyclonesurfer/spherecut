@@ -674,6 +674,15 @@ and what it replaces, as m3-plan.md's section 0 does.
   source, which would change what it shows. +V and +A in the ruler's corner add a track;
   a track's × removes it when empty and refuses one with clips in words. The razor keeps
   core's rule and cuts a linked partner too.
+- **3.2, a clip's own sound (the M5.9 review's first finding; D130).** `Clip.audio`
+  (`enabled`), written only when off, is what `plan::heard` reads for a video clip: an
+  insert or overwrite with its sound on an audio track turns the picture's off, and a
+  link, an unlink or a `RemoveClip` leaves it, so what is heard doesn't change when a
+  link does (the build's first rule left a picture out only while linked). `SetClip`
+  carries `audio`; an audio clip's can't be off. A file marked 1 to 5, and its history,
+  load with it off on every linked clip on a video track, as those builds heard them;
+  one holding `audio` is refused. A one-clip project whose clip's sound is off isn't
+  M2's shape. The window's Edit ▸ Clip's own sound sets it; agents' `set_clip`.
 - **6, J and L cuts.** A roll of one side of a linked cut (Alt with the roll tool, or
   linked selection off) is core's roll with `linked` false, drawn while dragged, one
   step, labelled by what it makes: "L cut" when the sound's cut ends after the

@@ -22,8 +22,8 @@ use spherecut_agent::{Roots, ToolError, reference};
 use spherecut_core::project::folder::ProjectFolder;
 use spherecut_core::project::timeline::{self, Cut, Edge, Planned};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, INITIAL_VIEW, MediaId, Origin, Problem, Project, Range, Track, TrackId,
-    TrackKind, file,
+    Clip, ClipAudio, ClipId, Edit, INITIAL_VIEW, MediaId, Origin, Problem, Project, Range, Track,
+    TrackId, TrackKind, file,
 };
 use spherecut_core::{Rational, Time};
 use spherecut_testkit::control::must_fail;
@@ -95,6 +95,8 @@ impl TempDir {
                 start: None,
                 end: Some(s(4)),
                 track: None,
+                // Its sound is A1's clip's, as an insert lays it.
+                audio: Some(ClipAudio::OFF),
             },
             Edit::AddClip {
                 track: V1,
@@ -167,6 +169,7 @@ fn cut(media: MediaId, at: i64, start: i64, end: i64) -> Cut {
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(s(start)),
             link: None,
+            audio: ClipAudio::ON,
         },
         audio: None,
     }
@@ -895,6 +898,45 @@ fn the_sequence_part_lists_what_was_built() {
     assert_eq!(v1[0]["link"], SOUND.0, "{q}");
     assert_eq!(q["tracks"][1]["clips"][0]["link"], 4, "{q}");
     assert_eq!(c["link"], Value::Null, "{q}");
+    // A picture whose own sound is off says so; one whose sound is on,
+    // and an audio clip, don't (the M5.9 review's first finding).
+    assert_eq!(v1[0]["audio"], json!({"enabled": false}), "{q}");
+    assert_eq!(c["audio"], Value::Null, "{q}");
+    assert_eq!(q["tracks"][1]["clips"][0]["audio"], Value::Null, "{q}");
+    // set_clip's audio turns it on, one step; unlinked, it stays on,
+    // and an audio clip's can't be off.
+    let n = steps(&tools, &p);
+    ok(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([{"op": "set_clip", "clip": 4, "audio": {"enabled": true}},
+                   {"op": "set_link", "clip": 4, "link": null}]),
+        ),
+    );
+    assert_eq!(steps(&tools, &p), n + 1);
+    let on = load(&p);
+    assert!(on.clip(CLIP_A).unwrap().audio.is_on());
+    let heard: Vec<ClipId> = spherecut_core::project::plan::heard(on.the_sequence())
+        .map(|c| c.id)
+        .collect();
+    // A1 is muted above.
+    assert_eq!(heard, [CLIP_A, CLIP_B, CLIP_C]);
+    let q = ok(&tools, "project", json!({"file": p, "part": "sequence"}));
+    assert_eq!(q["tracks"][0]["clips"][0]["audio"], Value::Null, "{q}");
+    let e = call(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([{"op": "set_clip", "clip": 23, "audio": {"enabled": false}}]),
+        ),
+    )
+    .unwrap_err();
+    assert!(e.message.contains("has its own sound off"), "{e:?}");
+    assert_eq!(steps(&tools, &p), n + 1, "the refusal saved nothing");
+    ok(&tools, "undo", json!({"file": p}));
 
     // From 4 s to 8 s (frames at the sequence's rate): the clips that
     // start there, 15 and 19, and not clip 4 or its sound.

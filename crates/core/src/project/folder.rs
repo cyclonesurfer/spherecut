@@ -349,9 +349,9 @@ impl ProjectFolder {
         }
         let text = std::str::from_utf8(&bytes)
             .map_err(|_| FileError::NotProject("it isn't UTF-8 text".into()))?;
-        let project = file::from_json(text, &self.path)?;
+        let (project, schema) = file::from_json_of_schema(text, &self.path)?;
         let identity = Identity::of(&meta, &bytes);
-        let history = self.read_history(name, &project, &identity);
+        let history = self.read_history(name, &project, &identity, schema);
         Ok(Loaded {
             project,
             identity,
@@ -777,7 +777,13 @@ impl ProjectFolder {
         Ok((tmp, dropped))
     }
 
-    fn read_history(&self, name: &OsStr, project: &Project, identity: &Identity) -> Kept {
+    fn read_history(
+        &self,
+        name: &OsStr,
+        project: &Project,
+        identity: &Identity,
+        schema: u64,
+    ) -> Kept {
         let side = side(name, "history");
         let (_, bytes) = match self.read(&side, MAX_HISTORY_BYTES as u64) {
             Ok(Some(found)) => found,
@@ -809,6 +815,9 @@ impl ProjectFolder {
         }
         let mut history = h.history;
         file::history_paths_in(&mut history, &self.path);
+        if schema < 6 {
+            file::history_before_6(&mut history, project);
+        }
         Kept::Kept(history)
     }
 }

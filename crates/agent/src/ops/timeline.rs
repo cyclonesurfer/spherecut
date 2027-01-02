@@ -15,8 +15,8 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 use spherecut_core::project::timeline::{self, Cut, Edge, Planned};
 use spherecut_core::project::{
-    Clip, ClipId, Code, EditError, INITIAL_VIEW, MediaId, Problem, Project, Range, TrackId,
-    ViewAnim,
+    Clip, ClipAudio, ClipId, Code, EditError, INITIAL_VIEW, MediaId, Problem, Project, Range,
+    TrackId, ViewAnim,
 };
 use spherecut_core::{FrameRate, Rational, Time};
 
@@ -248,6 +248,7 @@ pub(crate) fn read(i: usize, op: &'static str, v: Value, p: &Project) -> Result<
                         markers: Vec::new(),
                         view,
                         link: None,
+                        audio: ClipAudio::ON,
                     },
                     audio: f.audio,
                 },

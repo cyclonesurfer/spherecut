@@ -383,6 +383,16 @@ impl Project {
             }
             for c in &track.clips {
                 self.check_clip(c)?;
+                if track.kind == TrackKind::Audio && !c.audio.is_on() {
+                    return fail(
+                        Code::Invalid,
+                        format!(
+                            "clip {} on audio track {} has its own sound off, but an audio \
+                             clip is its sound: mute its track or lift it",
+                            c.id, track.id
+                        ),
+                    );
+                }
             }
             for w in track.clips.windows(2) {
                 if w[1].at < w[0].end() {

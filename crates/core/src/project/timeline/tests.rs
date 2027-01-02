@@ -865,6 +865,7 @@ fn a_cut_at_another_rate_is_made_whole_frames_of_the_sequence() {
                 markers: Vec::new(),
                 view: view().anim(Time::ZERO),
                 link: None,
+                audio: ClipAudio::ON,
             },
             audio: None,
         };

@@ -305,6 +305,40 @@ pub struct Clip {
     /// J and L cuts trim one alone). Schema 5.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<ClipId>,
+    /// A video clip's own sound: heard unless turned off, as it is once
+    /// its sound is laid on an audio track (M5.9, D130). Written only
+    /// when off. Schema 6.
+    #[serde(default, skip_serializing_if = "ClipAudio::is_on")]
+    pub audio: ClipAudio,
+}
+
+/// Whether a video clip's own sound is heard (M5.9, D130). Insert and
+/// overwrite that lay the sound on an audio track turn it off; linking,
+/// unlinking and removing the sound leave it as it is, so what is heard
+/// changes only when this does. An audio clip's is always on: it is its
+/// sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipAudio {
+    pub enabled: bool,
+}
+
+impl ClipAudio {
+    /// Heard.
+    pub const ON: ClipAudio = ClipAudio { enabled: true };
+    /// Not heard.
+    pub const OFF: ClipAudio = ClipAudio { enabled: false };
+
+    /// Whether it is heard, the default, which the file leaves out.
+    pub fn is_on(&self) -> bool {
+        self.enabled
+    }
+}
+
+impl Default for ClipAudio {
+    fn default() -> Self {
+        ClipAudio::ON
+    }
 }
 
 /// A span of time, [start, end).
@@ -580,6 +614,7 @@ impl Project {
                     markers: Vec::new(),
                     view: anim,
                     link: None,
+                    audio: ClipAudio::ON,
                 }],
             }],
         });
@@ -663,11 +698,13 @@ impl Project {
     }
 
     /// `Ok` with the clip when the sequence is M2's shape, one video
-    /// clip at 0 on an unmuted track and nothing else; otherwise
+    /// clip at 0 on an unmuted track, its own sound on, and nothing
+    /// else; otherwise
     /// `Code::Limit`, naming `surface`, for the surfaces that don't yet
     /// read a sequence of clips. A muted track's clip isn't M2's shape:
     /// it is left out of what is seen and heard, so the surfaces that
-    /// read a sequence show nothing there.
+    /// read a sequence show nothing there. Nor is a clip whose own sound
+    /// is off (M5.9): the surfaces that read a sequence play it silent.
     pub fn single_clip(&self, surface: &str) -> Result<&Clip, Problem> {
         let s = self.the_sequence();
         let clips: usize = s.tracks.iter().map(|t| t.clips.len()).sum();
@@ -677,7 +714,18 @@ impl Project {
             .filter(|t| t.kind == TrackKind::Video)
             .find_map(|t| t.clips.first().map(|c| (t, c)));
         match first {
-            Some((t, c)) if clips == 1 && c.at == Time::ZERO && !t.muted => Ok(c),
+            Some((t, c)) if clips == 1 && c.at == Time::ZERO && !t.muted && c.audio.is_on() => {
+                Ok(c)
+            }
+            Some((t, c)) if clips == 1 && c.at == Time::ZERO && !t.muted => Err(Problem::new(
+                Code::Limit,
+                format!(
+                    "{surface} handles one video clip at the sequence's start with its own \
+                     sound, and this sequence's one clip {} has its sound turned off, which \
+                     this version of {surface} can't play yet; turn it on (set_clip's audio)",
+                    c.id
+                ),
+            )),
             Some((t, c)) if clips == 1 && c.at == Time::ZERO && t.muted => Err(Problem::new(
                 Code::Limit,
                 format!(

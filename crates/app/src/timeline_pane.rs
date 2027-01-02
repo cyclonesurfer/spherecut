@@ -34,7 +34,7 @@ use std::collections::BTreeSet;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use spherecut_core::project::timeline::{self as ops, Edge, Planned};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, InOut, Marker, MarkerId, Project, Sequence, TrackId, TrackKind,
+    Clip, ClipAudio, ClipId, Edit, InOut, Marker, MarkerId, Project, Sequence, TrackId, TrackKind,
 };
 use spherecut_core::{FrameRate, Rational, Rounding, Time};
 use spherecut_media::backend::SeekMode;
@@ -523,10 +523,14 @@ pub fn media_name(project: &Project, media: spherecut_core::project::MediaId) ->
     })
 }
 
-/// The label a clip's widget carries: its id and its media's name, and
-/// its offset from its linked partner where the two are out of sync.
+/// The label a clip's widget carries: its id and its media's name,
+/// whether its own sound is off (a video clip's, M5.9), and its offset
+/// from its linked partner where the two are out of sync.
 pub fn clip_label(project: &Project, clip: &spherecut_core::project::Clip) -> String {
-    let name = format!("Clip {} {}", clip.id, media_name(project, clip.media));
+    let mut name = format!("Clip {} {}", clip.id, media_name(project, clip.media));
+    if !clip.audio.is_on() {
+        name.push_str(", its own sound off");
+    }
     match sync_offset(project, clip).filter(|o| *o != Time::ZERO) {
         Some(o) => format!(
             "{name} ({} out of sync)",
@@ -1294,6 +1298,62 @@ pub fn unlink_selected(s: &mut AppState) {
         return;
     }
     s.edit("Unlink clips", &edits);
+}
+
+/// Edit ▸ Clip's own sound (the M5.9 review's first finding): the
+/// selected video clips' own sound off, or on where every one's is off
+/// already, one step ("Clip sound off", "Clip sound on"); said when no
+/// video clip is selected. Audio clips are their sound and are left
+/// alone.
+pub fn clip_sound_selected(s: &mut AppState) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let project = &doc.project;
+    let picked: Vec<&Clip> = s
+        .timeline
+        .selection
+        .iter()
+        .filter(|c| {
+            project
+                .track_of(**c)
+                .is_some_and(|(_, t)| t.kind == TrackKind::Video)
+        })
+        .filter_map(|c| project.clip(*c))
+        .collect();
+    if picked.is_empty() {
+        s.notices.push(
+            Notice::new(
+                NoticeKind::Edit,
+                Severity::Info,
+                "Clip's own sound: nothing to do",
+            )
+            .impact("no video clip is selected; an audio clip is its sound"),
+        );
+        return;
+    }
+    let on = picked.iter().all(|c| !c.audio.is_on());
+    let want = if on { ClipAudio::ON } else { ClipAudio::OFF };
+    let edits: Vec<Edit> = picked
+        .iter()
+        .filter(|c| c.audio != want)
+        .map(|c| Edit::SetClip {
+            clip: c.id,
+            at: None,
+            start: None,
+            end: None,
+            track: None,
+            audio: Some(want),
+        })
+        .collect();
+    s.edit(
+        if on {
+            "Clip sound on"
+        } else {
+            "Clip sound off"
+        },
+        &edits,
+    );
 }
 
 /// Alt+S (M5.9): each clip selected that is out of sync with its linked
@@ -2309,8 +2369,8 @@ pub(crate) fn nearest(
 #[cfg(test)]
 mod tests {
     use spherecut_core::project::{
-        Caps, Fingerprint, INITIAL_VIEW, Media, MediaId, MediaVideo, Range, Source, Stabilize,
-        Track,
+        Caps, ClipAudio, Fingerprint, INITIAL_VIEW, Media, MediaId, MediaVideo, Range, Source,
+        Stabilize, Track,
     };
     use spherecut_testkit::control::must_fail;
 
@@ -2379,6 +2439,7 @@ mod tests {
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(Time::ZERO),
             link: None,
+            audio: ClipAudio::ON,
         };
         p.apply(&[Edit::AddClip { track: v2, clip }]).unwrap();
         (p, v1, v2)

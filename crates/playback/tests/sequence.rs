@@ -21,8 +21,8 @@ use std::time::{Duration, Instant};
 use spherecut_audio::{FakeAudioDevice, FakeConfig};
 use spherecut_core::project::plan::{SequencePlan, Shot};
 use spherecut_core::project::{
-    Caps, Clip, ClipId, Fingerprint, INITIAL_VIEW, Media, MediaId, MediaVideo, Project, Range,
-    Sequence, Source, Stabilize, Track, TrackId, TrackKind,
+    Caps, Clip, ClipAudio, ClipId, Fingerprint, INITIAL_VIEW, Media, MediaId, MediaVideo, Project,
+    Range, Sequence, Source, Stabilize, Track, TrackId, TrackKind,
 };
 use spherecut_core::{Clock, FrameRate, ManualClock, Rational, Rounding, SystemClock, Time};
 use spherecut_media::MediaError;
@@ -1441,14 +1441,16 @@ fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
 }
 
 /// [`sequence_at`] of `video` with an audio track of `sound` under it,
-/// clip k of each linked to clip k of the other, the sound's numbered
-/// from 101.
+/// clip k of each linked to clip k of the other, the pictures' own sound
+/// off, the sound's numbered from 101.
 fn with_sound(rate: FrameRate, video: &[Cut], sound: &[Cut]) -> Sequence {
     let at = |k: u64| rate.frame_to_time(i64::try_from(k).unwrap()).unwrap();
     let mut seq = sequence_at(rate, video);
     let template = seq.tracks[0].clips[0].clone();
     for (c, id) in seq.tracks[0].clips.iter_mut().zip(101..) {
         c.link = Some(ClipId(id));
+        // Its sound is the audio clip's, as an insert lays it.
+        c.audio = ClipAudio::OFF;
     }
     let clips = sound
         .iter()

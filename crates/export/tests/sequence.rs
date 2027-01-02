@@ -21,8 +21,8 @@ use std::sync::atomic::AtomicBool;
 use common::{Scratch, clip, frames, gpu, luma, measure, open, project, references_at, run, worst};
 use spherecut_core::cancel::StopToken;
 use spherecut_core::project::{
-    Aspect, AudioChoice, Clip, ClipId, Codec, Edit, ExportSettings, KeyId, MediaId, Output,
-    Project, Range, Track, TrackId, TrackKind, ViewAnim,
+    Aspect, AudioChoice, Clip, ClipAudio, ClipId, Codec, Edit, ExportSettings, KeyId, MediaId,
+    Output, Project, Range, Track, TrackId, TrackKind, ViewAnim,
 };
 use spherecut_core::time::{FrameRate, Time};
 use spherecut_export::{Decoder, ExportJob, warning};
@@ -97,6 +97,7 @@ fn new_clip(media: MediaId, source: Range, at: Time, view: &ViewAnim) -> Clip {
         markers: Vec::new(),
         view: fresh(view),
         link: None,
+        audio: ClipAudio::ON,
     }
 }
 
@@ -314,6 +315,7 @@ fn a_cut_to_later_in_the_same_file_decodes_on_to_the_right_frame() {
         start: Some(at(r, 7)),
         end: None,
         track: None,
+        audio: None,
     }])
     .unwrap();
     assert_eq!(p.the_sequence().end(), at(r, 10));

@@ -613,7 +613,10 @@
                     }
                   ]
                 },
-                "link": 23
+                "link": 23,
+                "audio": {
+                  "enabled": false
+                }
               }
             ],
             "name": "B",

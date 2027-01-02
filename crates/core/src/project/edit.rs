@@ -17,8 +17,9 @@ use thiserror::Error;
 use super::anim::{AimDir, Ease, Key, KeyTrack, Orient, OrientMode, Orientation, Target};
 use super::validate::{Code, Problem, check_fov};
 use super::{
-    Caps, Clip, ClipId, ExportSettings, Fingerprint, Gains, InOut, KeyId, Marker, MarkerId, Media,
-    MediaId, Output, ProfileRef, Project, SequenceId, Source, Stabilize, TargetId, Track, TrackId,
+    Caps, Clip, ClipAudio, ClipId, ExportSettings, Fingerprint, Gains, InOut, KeyId, Marker,
+    MarkerId, Media, MediaId, Output, ProfileRef, Project, SequenceId, Source, Stabilize, TargetId,
+    Track, TrackId,
 };
 use crate::time::{FrameRate, Time};
 
@@ -50,7 +51,8 @@ pub enum Edit {
     },
     /// Move or trim one clip (D121): where it starts in the sequence,
     /// the source's in and out, and the track (of the same kind, in the
-    /// same sequence). At least one. Its inverse holds the old values.
+    /// same sequence); and a video clip's own sound on or off (`audio`,
+    /// M5.9, D130). At least one. Its inverse holds the old values.
     SetClip {
         clip: ClipId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,6 +63,8 @@ pub enum Edit {
         end: Option<Time>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         track: Option<TrackId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audio: Option<ClipAudio>,
     },
     /// Unlink a clip from its partner, then, with `link`, link it to
     /// that clip, which must be unlinked (D120).
@@ -726,11 +730,17 @@ impl Project {
                 start,
                 end,
                 track,
+                audio,
             } => {
-                if at.is_none() && start.is_none() && end.is_none() && track.is_none() {
+                if at.is_none()
+                    && start.is_none()
+                    && end.is_none()
+                    && track.is_none()
+                    && audio.is_none()
+                {
                     return fail(
                         Code::Invalid,
-                        "set_clip needs `at`, `start`, `end`, `track` or more",
+                        "set_clip needs `at`, `start`, `end`, `track`, `audio` or more",
                     );
                 }
                 let id = *clip;
@@ -757,10 +767,11 @@ impl Project {
                     }
                 }
                 let mut c = self.take_clip(id)?;
-                let old = (c.at, c.source);
+                let old = (c.at, c.source, c.audio);
                 c.at = at.unwrap_or(c.at);
                 c.source.start = start.unwrap_or(c.source.start);
                 c.source.end = end.unwrap_or(c.source.end);
+                c.audio = audio.unwrap_or(c.audio);
                 self.put_clip(to, c)?;
                 vec![Edit::SetClip {
                     clip: id,
@@ -768,6 +779,7 @@ impl Project {
                     start: Some(old.1.start),
                     end: Some(old.1.end),
                     track: (to != from).then_some(from),
+                    audio: audio.map(|_| old.2),
                 }]
             }
             Edit::SetLink { clip, link } => {

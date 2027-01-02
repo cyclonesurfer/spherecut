@@ -26,8 +26,8 @@ use spherecut_app::timeline_pane;
 use spherecut_app::viewer::DrawKey;
 use spherecut_core::project::timeline::{self as ops};
 use spherecut_core::project::{
-    Camera, Clip, ClipId, EacLayout, EacPair, Edit, INITIAL_VIEW, InitialView, Media, MediaId,
-    Orientation, Project, Range, Source, file,
+    Camera, Clip, ClipAudio, ClipId, EacLayout, EacPair, Edit, INITIAL_VIEW, InitialView, Media,
+    MediaId, Orientation, Project, Range, Source, file,
 };
 use spherecut_core::{FrameRate, StopToken, Time};
 use spherecut_media::backend::{
@@ -134,6 +134,7 @@ fn three_clips_of(other: Media) -> Project {
             start: None,
             end: Some(at(6)),
             track: None,
+            audio: None,
         },
     ])
     .unwrap();
@@ -149,6 +150,7 @@ fn three_clips_of(other: Media) -> Project {
         markers: Vec::new(),
         view: view_at(yaw, at(from)),
         link: None,
+        audio: ClipAudio::ON,
     };
     p.apply(&[
         Edit::AddClip {

@@ -1108,7 +1108,8 @@ mod tests {
 
     use spherecut_core::FrameRate;
     use spherecut_core::project::{
-        Caps, Fingerprint, INITIAL_VIEW, Media, MediaVideo, Source, Stabilize, timeline,
+        Caps, ClipId, Edit, Fingerprint, INITIAL_VIEW, Media, MediaVideo, Source, Stabilize,
+        timeline,
     };
 
     use super::*;
@@ -1122,24 +1123,21 @@ mod tests {
     /// kHz. Control: the starts found by adding each clip's length rounded
     /// alone, given to the same check, drift from the 2nd cut on (8
     /// samples by the 20th).
-    #[test]
-    fn each_clips_sound_starts_at_its_cut_rounded_once() {
-        let dir = std::env::temp_dir().join(format!("sc-mix-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let rate = FrameRate::FPS_29_97;
+    /// A stereo file of `frames` at `rate` named `name` in `dir`, as a
+    /// media.
+    fn stereo(dir: &std::path::Path, name: &str, rate: FrameRate, frames: u32) -> Media {
         let path = spherecut_synth::media::write(
             &spherecut_synth::media::Spec {
-                name: "cuts".into(),
+                name: name.into(),
                 rate,
-                frames: 30,
+                frames,
                 audio: spherecut_synth::media::Audio::Stereo,
                 ..spherecut_synth::media::Spec::default()
             },
-            &dir,
+            dir,
         )
         .unwrap();
-        let frame = |n: i64| rate.frame_to_time(n).unwrap();
-        let media = Media {
+        Media {
             id: MediaId::NEW,
             path: path.clone(),
             fingerprint: Fingerprint {
@@ -1151,12 +1149,21 @@ mod tests {
                 width: 256,
                 height: 128,
                 rate,
-                duration: frame(30),
+                duration: rate.frame_to_time(i64::from(frames)).unwrap(),
             },
             source: Source::default(),
             caps: Caps::default(),
             stabilize: Stabilize::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn each_clips_sound_starts_at_its_cut_rounded_once() {
+        let dir = std::env::temp_dir().join(format!("sc-mix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = FrameRate::FPS_29_97;
+        let frame = |n: i64| rate.frame_to_time(n).unwrap();
+        let media = stereo(&dir, "cuts", rate, 30);
         let mut p = Project::untitled(media, INITIAL_VIEW).unwrap();
         let track = p.the_sequence().tracks[0].id;
         for n in 1..=20 {
@@ -1199,6 +1206,107 @@ mod tests {
             starts_at_cuts(&added),
         );
         eprintln!("control: {drift}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The mix hears a picture by its own sound's flag, not its link (the
+    /// M5.9 review's first finding): a cut laid with its sound on an
+    /// audio track is heard once, from the audio clip, and still once
+    /// after an unlink or a link to another sound, and not at all once
+    /// the sound alone is deleted; a schema 5 file of such a cut loads
+    /// heard the same. Control: the rule by the link heard the unlinked
+    /// picture too, doubled (the reviewer's export at twice the RMS).
+    #[test]
+    fn the_mix_hears_a_picture_by_its_own_sound_not_its_link() {
+        let dir = std::env::temp_dir().join(format!("sc-mix-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rate = FrameRate::FPS_30;
+        let frame = |n: i64| rate.frame_to_time(n).unwrap();
+        let mut p = Project::untitled(stereo(&dir, "own", rate, 12), INITIAL_VIEW).unwrap();
+        let sequence = p.the_sequence().id;
+        p.apply(&[Edit::AddTrack {
+            sequence,
+            track: spherecut_core::project::Track {
+                id: spherecut_core::project::TrackId::NEW,
+                kind: spherecut_core::project::TrackKind::Audio,
+                clips: Vec::new(),
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: None,
+        }])
+        .unwrap();
+        let (v1, a1) = (p.the_sequence().tracks[0].id, p.the_sequence().tracks[1].id);
+        let cut = timeline::Cut {
+            clip: p.the_clip().clone(),
+            audio: Some(a1),
+        };
+        let first = p.the_clip().id;
+        let laid = timeline::insert(&p, v1, frame(12), &cut).unwrap();
+        p.apply(&laid.edits).unwrap();
+        let picture = p.the_sequence().tracks[0].clips[1].id;
+        let sound = p.the_sequence().tracks[1].clips[0].id;
+        let heard = |p: &Project| -> Vec<ClipId> {
+            let plan = SequencePlan::new(p.the_sequence(), None, &|_| None).unwrap();
+            let (mix, _) = choose_mix(p, &plan, AudioChoice::Aac, &Output::DEFAULT).unwrap();
+            mix.map(|(_, h)| h.iter().map(|h| h.clip).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(heard(&p), [first, sound]);
+        let after = |edits: &[Edit]| {
+            let mut q = p.clone();
+            q.apply(edits).unwrap();
+            q
+        };
+        let unlinked = after(&[Edit::SetLink {
+            clip: picture,
+            link: None,
+        }]);
+        assert_eq!(heard(&unlinked), [first, sound], "unlinked");
+        let relinked = after(&[
+            Edit::SetLink {
+                clip: picture,
+                link: None,
+            },
+            Edit::SetLink {
+                clip: picture,
+                link: Some(sound),
+            },
+        ]);
+        assert_eq!(heard(&relinked), [first, sound], "linked again");
+        let deleted = after(&[Edit::RemoveClip { clip: sound }]);
+        assert_eq!(heard(&deleted), [first], "the sound deleted");
+
+        // The same cut as schema 5 wrote it: no "audio", marked 5.
+        let mut v: serde_json::Value =
+            serde_json::from_str(&spherecut_core::project::file::to_json(&p, &dir).unwrap())
+                .unwrap();
+        v["schema"] = 5.into();
+        v["project"]["sequences"][0]["tracks"][0]["clips"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("audio");
+        let text = serde_json::to_string(&v).unwrap();
+        let five = spherecut_core::project::file::from_json(&text, &dir).unwrap();
+        assert_eq!(heard(&five), [first, sound], "schema 5's file");
+
+        // Control: the rule by the link.
+        let mut by_link = unlinked.clone();
+        by_link
+            .apply(&[Edit::SetClip {
+                clip: picture,
+                at: None,
+                start: None,
+                end: None,
+                track: None,
+                audio: Some(spherecut_core::project::ClipAudio::ON),
+            }])
+            .unwrap();
+        spherecut_testkit::control::must_fail(
+            "the unlinked picture heard as the rule by the link heard it",
+            heard(&by_link) == [first, sound],
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

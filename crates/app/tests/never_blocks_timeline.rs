@@ -24,7 +24,8 @@ use spherecut_app::peeks::{Peeks, THUMB_H, THUMB_W, WAVE_RATE};
 use spherecut_app::timeline_pane;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, INITIAL_VIEW, Media, Project, Range, Track, TrackId, TrackKind, file,
+    Clip, ClipAudio, ClipId, Edit, INITIAL_VIEW, Media, Project, Range, Track, TrackId, TrackKind,
+    file,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
@@ -119,6 +120,7 @@ fn project(grid: &Path, tone: &Path) -> Project {
         markers: Vec::new(),
         view: INITIAL_VIEW.anim(Time::ZERO),
         link: None,
+        audio: ClipAudio::ON,
     };
     p.apply(&[
         Edit::AddClip {

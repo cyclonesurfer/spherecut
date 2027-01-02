@@ -9,7 +9,8 @@ use proptest::prelude::*;
 
 use super::*;
 use crate::project::{
-    Caps, Fingerprint, INITIAL_VIEW, Media, MediaVideo, Project, Source, Stabilize, Track, TrackId,
+    Caps, ClipAudio, Fingerprint, INITIAL_VIEW, Media, MediaVideo, Project, Source, Stabilize,
+    Track, TrackId,
 };
 use crate::time::Rational;
 
@@ -193,17 +194,21 @@ fn the_media_shown_are_those_the_frames_show() {
 }
 
 /// The clips heard are every clip on an unmuted track, video or audio,
-/// a covered video clip among them, but a video clip linked to an audio
-/// clip. Control: with the link taken away, the linked video clip is
-/// heard too.
+/// a covered video clip among them, but a video clip whose own sound is
+/// off (M5.9, review finding 1): the flag decides, not the link, so
+/// unlinking the pair or removing the sound changes nothing heard, and
+/// a linked clip whose sound is on is heard beside its partner. Control:
+/// the rule before the review, by the link, hears the unlinked picture
+/// again, its sound doubled.
 #[test]
-fn the_clips_heard_leave_out_muted_tracks_and_linked_pictures() {
+fn the_clips_heard_leave_out_muted_tracks_and_pictures_whose_sound_is_off() {
     let p = template(FrameRate::FPS_30);
     let s = |x: i64| Time::from_secs(x);
     let covered = clip_of(&p, 1, 1, s(1), Time::ZERO, s(1));
     let top = clip_of(&p, 2, 2, Time::ZERO, Time::ZERO, s(3));
     let linked = Clip {
         link: Some(ClipId(5)),
+        audio: ClipAudio::OFF,
         ..clip_of(&p, 3, 3, s(3), Time::ZERO, s(1))
     };
     let muted = clip_of(&p, 4, 4, s(4), Time::ZERO, s(1));
@@ -211,33 +216,65 @@ fn the_clips_heard_leave_out_muted_tracks_and_linked_pictures() {
         link: Some(ClipId(3)),
         ..clip_of(&p, 5, 3, s(3), Time::ZERO, s(1))
     };
-    let tracks = |linked: Clip, sound: Clip| {
+    let tracks = |linked: Clip, sound: Option<Clip>| {
         vec![
             (TrackKind::Video, false, vec![covered.clone(), linked]),
             (TrackKind::Video, true, vec![muted.clone()]),
             (TrackKind::Video, false, vec![top.clone()]),
-            (TrackKind::Audio, false, vec![sound]),
+            (TrackKind::Audio, false, sound.into_iter().collect()),
         ]
     };
-    let seq = sequence_of(&p, tracks(linked.clone(), sound.clone()));
-    let ids: Vec<u64> = heard(&seq).map(|c| c.id.0).collect();
-    assert_eq!(ids, vec![1, 2, 5]);
+    let ids = |seq: &Sequence| heard(seq).map(|c| c.id.0).collect::<Vec<u64>>();
+    let seq = sequence_of(&p, tracks(linked.clone(), Some(sound.clone())));
+    assert_eq!(ids(&seq), vec![1, 2, 5]);
+
+    // Unlinked: the same clips heard.
+    let unlinked_picture = Clip {
+        link: None,
+        ..linked.clone()
+    };
     let unlinked = sequence_of(
         &p,
         tracks(
-            Clip {
+            unlinked_picture.clone(),
+            Some(Clip {
                 link: None,
-                ..linked
-            },
-            Clip {
-                link: None,
-                ..sound
-            },
+                ..sound.clone()
+            }),
         ),
     );
+    assert_eq!(ids(&unlinked), vec![1, 2, 5]);
+    // The sound alone deleted: the picture stays silent.
+    let deleted = sequence_of(&p, tracks(unlinked_picture, None));
+    assert_eq!(ids(&deleted), vec![1, 2]);
+    // A linked picture whose own sound is on is heard with its partner.
+    let both = sequence_of(
+        &p,
+        tracks(
+            Clip {
+                audio: ClipAudio::ON,
+                ..linked
+            },
+            Some(sound),
+        ),
+    );
+    assert_eq!(ids(&both), vec![1, 3, 2, 5]);
+
+    let by_link = |seq: &Sequence| -> Vec<u64> {
+        seq.tracks
+            .iter()
+            .filter(|t| !t.muted)
+            .flat_map(|t| {
+                t.clips
+                    .iter()
+                    .filter(move |c| t.kind == TrackKind::Audio || c.link.is_none())
+            })
+            .map(|c| c.id.0)
+            .collect()
+    };
     spherecut_testkit::control::must_fail(
-        "an unlinked video clip left unheard",
-        !heard(&unlinked).any(|c| c.id == ClipId(3)),
+        "the rule by the link, unlinked",
+        by_link(&unlinked) == vec![1, 2, 5],
     );
 }
 

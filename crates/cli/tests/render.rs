@@ -39,10 +39,10 @@ use spherecut_core::FrameRate;
 use spherecut_core::StopToken;
 use spherecut_core::project::file::{self, head_hash};
 use spherecut_core::project::{
-    AnyKeys, AnyValue, Aspect, AudioChoice, Camera, Caps, Clip, ClipId, Codec, EacLayout, EacPair,
-    Ease, Edit, EncoderChoice, ExportSettings, Fingerprint, InOut, InitialView, Key, KeyId, Media,
-    MediaId, MediaVideo, Orient, Orientation, Origin, Output, Project, Quality, Range, Source,
-    Stabilize, StabilizeMode,
+    AnyKeys, AnyValue, Aspect, AudioChoice, Camera, Caps, Clip, ClipAudio, ClipId, Codec,
+    EacLayout, EacPair, Ease, Edit, EncoderChoice, ExportSettings, Fingerprint, InOut, InitialView,
+    Key, KeyId, Media, MediaId, MediaVideo, Orient, Orientation, Origin, Output, Project, Quality,
+    Range, Source, Stabilize, StabilizeMode,
 };
 use spherecut_core::time::{Rational, Time};
 use spherecut_core::video::VideoPlanes;
@@ -2733,6 +2733,7 @@ fn sequence_project(dir: &Path, a: &Path, b: &Path, name: &str, late: bool) -> P
         markers: Vec::new(),
         view: view.clone(),
         link: None,
+        audio: ClipAudio::ON,
     };
     let b_from = if late { 11 } else { 10 };
     p.apply(&[
@@ -2742,6 +2743,7 @@ fn sequence_project(dir: &Path, a: &Path, b: &Path, name: &str, late: bool) -> P
             at: None,
             start: None,
             end: Some(at(5)),
+            audio: None,
         },
         Edit::AddClip {
             track,

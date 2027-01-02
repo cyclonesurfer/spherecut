@@ -284,7 +284,9 @@ fn media_of(path: &Path) -> spherecut_core::project::Media {
 
 /// The grid's 12 frames, then the seam's, on V1: a cut at frame 12.
 fn two_clips(dir: &Path) -> PathBuf {
-    use spherecut_core::project::{Clip, ClipId, Edit, INITIAL_VIEW, Project, Range, file};
+    use spherecut_core::project::{
+        Clip, ClipAudio, ClipId, Edit, INITIAL_VIEW, Project, Range, file,
+    };
     let grid = small(dir, "keys-grid", spherecut_synth::Pattern::Grid);
     let seam = small(dir, "keys-seam", spherecut_synth::Pattern::Seam);
     let mut p = Project::untitled(media_of(&grid), INITIAL_VIEW).unwrap();
@@ -307,6 +309,7 @@ fn two_clips(dir: &Path) -> PathBuf {
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(Time::ZERO),
             link: None,
+            audio: ClipAudio::ON,
         },
     }])
     .unwrap();

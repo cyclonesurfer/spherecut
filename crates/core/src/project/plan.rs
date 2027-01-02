@@ -116,14 +116,16 @@ impl Segment {
 }
 
 /// The clips whose sound `sequence` plays (m5-plan amendment 2): every
-/// clip on an unmuted track, video or audio, but a video clip linked to
-/// an audio clip, whose sound that clip carries; a video clip under
-/// another still sounds. Track by track, each track's in time order.
+/// clip on an unmuted track, video or audio, but a video clip whose own
+/// sound is off ([`ClipAudio`](super::ClipAudio), M5.9: off once its
+/// sound is laid on an audio track), whatever its link; a video clip
+/// under another still sounds. Track by track, each track's in time
+/// order.
 pub fn heard(sequence: &Sequence) -> impl Iterator<Item = &Clip> {
     sequence.tracks.iter().filter(|t| !t.muted).flat_map(|t| {
         t.clips
             .iter()
-            .filter(move |c| t.kind == TrackKind::Audio || c.link.is_none())
+            .filter(move |c| t.kind == TrackKind::Audio || c.audio.is_on())
     })
 }
 

@@ -2037,7 +2037,7 @@ impl AppState {
         // The timeline's clips selected, for links and sync (M5.9).
         let clips = crate::timeline_pane::shown(self) && !self.timeline.selection.is_empty();
         type Item = (&'static str, Action, bool, fn(&mut AppState));
-        let items: [Item; 11] = [
+        let items: [Item; 12] = [
             (
                 "Key the view",
                 Action::KeyView,
@@ -2097,6 +2097,12 @@ impl AppState {
                 Action::MoveIntoSync,
                 clips,
                 crate::timeline_pane::sync_selected,
+            ),
+            (
+                "Clip's own sound",
+                Action::ClipSound,
+                clips,
+                crate::timeline_pane::clip_sound_selected,
             ),
         ];
         for (text, action, enabled, run) in items {
@@ -2267,6 +2273,7 @@ impl AppState {
             Action::LinkClips => crate::timeline_pane::link_selected(self),
             Action::UnlinkClips => crate::timeline_pane::unlink_selected(self),
             Action::MoveIntoSync => crate::timeline_pane::sync_selected(self),
+            Action::ClipSound => crate::timeline_pane::clip_sound_selected(self),
             Action::InsertFromSource => {
                 crate::insert::put_source(self, true);
             }

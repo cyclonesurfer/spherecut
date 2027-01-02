@@ -80,20 +80,24 @@ pub const OPS: &[Op] = &[
     },
     Op {
         op: "remove_clip",
-        does: "Remove a clip with its keys and markers; its linked clip is unlinked.",
+        does: "Remove a clip with its keys and markers; its linked clip is unlinked, its \
+               own sound left as it is (removing a picture's sound silences it).",
         example: r#"{"op": "remove_clip", "clip": 4}"#,
     },
     Op {
         op: "set_clip",
         does: "Move or trim a clip: at (the sequence's frames), start and end (its file's), \
-               track (same kind, same sequence); any left out stay. It may not overlap \
-               another clip on its track.",
+               track (same kind, same sequence); audio, {\"enabled\": false} or true, a \
+               video clip's own sound, which an insert with its sound on an audio track \
+               turns off (part sequence shows it off); any left out stay. It may not \
+               overlap another clip on its track.",
         example: r#"{"op": "set_clip", "clip": 4, "at": "30f", "end": "8"}"#,
     },
     Op {
         op: "set_link",
         does: "Unlink a clip, then link it to link, an unlinked clip of the same media on a \
-               track of the other kind; leave link out to unlink.",
+               track of the other kind; leave link out to unlink. What is heard stays: a \
+               picture's own sound is set_clip's audio.",
         example: r#"{"op": "set_link", "clip": 4}"#,
     },
     Op {
@@ -277,7 +281,8 @@ pub const OPS: &[Op] = &[
         does: "A new clip of media from source.start to source.end (its file's time) at at \
                on video track track, its length made whole frames of the sequence (one fewer \
                where that passes the file's end); every unlocked track is cut at at and what \
-               follows moves right by its length. audio, an audio track, adds its linked sound. view \
+               follows moves right by its length. audio, an audio track, adds its linked sound and \
+               turns the picture's own sound off. view \
                as add_clip's clip.view, else a new project's view. ids: the clip, its sound, \
                then any clip it cut.",
         example: r#"{"op": "insert", "track": 3, "at": "2.5", "media": 1, "source": {"start": "0", "end": "4"}}"#,

@@ -415,6 +415,7 @@ actions! {
     LinkClips,
     UnlinkClips,
     MoveIntoSync,
+    ClipSound,
     AddTrack,
     RemoveTrack,
     FitTimeline,
@@ -518,6 +519,8 @@ const LINKS: &str = "`edit` with `set_link` (`link` left out to unlink); a link 
 const SYNC: &str = "`edit` with `move_clips` of the clip alone (`linked` false) by its \
     offset's opposite: its `at` less its `source`'s `start`, against its linked clip's \
     (`project` with `part: \"sequence\"` gives both)";
+const CLIP_SOUND: &str = "`edit` with `set_clip` and `audio: {\"enabled\": false}` (or \
+    `true`); `project` with `part: \"sequence\"` shows a clip whose own sound is off";
 const ADD_TRACKS: &str = "`edit` with `add_track` or `remove_track` (an empty track only)";
 const NONE_PROJECT: &str = "None: they change no project";
 const BIN_ADD: &str = "`edit` with `add_media` (its `path`) and `remove_media`; a media a clip \
@@ -1112,6 +1115,18 @@ impl Action {
                 "Move the clips selected into sync with their linked partners, the offset \
                  each shows (\"+3f\") taken back",
                 SYNC,
+            ),
+            Action::ClipSound => info(
+                "clip_sound",
+                S::Timeline,
+                Timeline,
+                &[],
+                false,
+                Menu("Edit", "Clip's own sound"),
+                "The selected video clips' own sound off, or on where all of it is off (Edit ▸ \
+                 Clip's own sound); an insert or overwrite with its sound on an audio track \
+                 turns it off, and a link or unlink leaves it",
+                CLIP_SOUND,
             ),
             Action::AddTrack => info(
                 "add_track",
@@ -1816,6 +1831,7 @@ pub const MENU_ONLY: &[Action] = &[
     Action::AloneDrag,
     Action::StripHandles,
     Action::TrackSwitches,
+    Action::ClipSound,
     Action::AddTrack,
     Action::RemoveTrack,
     Action::RulerMarkers,

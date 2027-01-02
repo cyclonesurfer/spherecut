@@ -34,7 +34,7 @@ use thiserror::Error;
 
 use super::history::History;
 use super::validate::{Code, Problem};
-use super::{CapMode, Caps, Edit, Media, Project};
+use super::{CapMode, Caps, ClipAudio, Edit, Media, Project, TrackId, TrackKind};
 use crate::blocking::may_block;
 use crate::brand::{APP_SLUG, VERSION};
 use crate::fs::TempFile;
@@ -268,6 +268,13 @@ fn write_json(
 /// Read a project file's text; relative media paths are taken against
 /// `folder` (the file's folder, absolute).
 pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
+    from_json_of_schema(text, folder).map(|(p, _)| p)
+}
+
+/// [`from_json`], with the schema the file was marked: a history written
+/// beside a file of an older schema is migrated with it
+/// ([`history_before_6`]).
+pub(crate) fn from_json_of_schema(text: &str, folder: &Path) -> Result<(Project, u64), FileError> {
     let value: Value = serde_json::from_str(text).map_err(FileError::NotJson)?;
     let Value::Object(top) = &value else {
         return Err(FileError::NotProject(
@@ -297,8 +304,9 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
         // Schema 3 media have no `stabilize`, which reads as Off; no
         // rewrite. Schema 4's one clip is a schema 5 sequence as it
         // stands (D120). Schema 5's sequence is a schema 6 one with no
-        // markers and no saved range (D130). A later schema's migrations
-        // go here.
+        // markers and no saved range, its linked video clips' own sound
+        // off, as schema 5 heard them (D130, [`before_6`]). A later
+        // schema's migrations go here.
         Some(s @ (1 | 2 | 3 | 4 | 5 | SCHEMA)) => s,
         _ => {
             return Err(FileError::NotProject(
@@ -310,7 +318,7 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
     if let Some(project) = top.get("project") {
         check_sources(project, schema)?;
         check_timeline(project, schema)?;
-        check_sequence_marks(project, schema)?;
+        check_schema_6(project, schema)?;
         if schema == 2 {
             unread_tz = check_translations(project)?;
         }
@@ -338,8 +346,54 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
             *path = lexical(&folder.join(&*path));
         }
     }
+    if schema < 6 {
+        before_6(&mut project);
+    }
     project.validate().map_err(FileError::Invalid)?;
-    Ok(project)
+    Ok((project, schema))
+}
+
+/// Schema 5's sound in schema 6's words (the M5.9 review's first
+/// finding): schema 5 left a video clip linked to an audio clip unheard,
+/// its sound carried by that clip, so each such clip's own sound is off.
+/// Nothing else in a file of schema 1 to 5 is heard otherwise.
+fn before_6(project: &mut Project) {
+    for s in &mut project.sequences {
+        for t in s.tracks.iter_mut().filter(|t| t.kind == TrackKind::Video) {
+            for c in t.clips.iter_mut().filter(|c| c.link.is_some()) {
+                c.audio = ClipAudio::OFF;
+            }
+        }
+    }
+}
+
+/// A history written beside a file of schema 1 to 5, migrated as
+/// [`before_6`] migrates its project: each `add_clip` in it, done or
+/// undone, of a linked clip on a video track gets its own sound off, so
+/// undoing a lift or a ripple delete brings back the clip schema 5 left
+/// unheard as one that is unheard. A track is known by `project`'s
+/// tracks and by the tracks the history's own `add_track` edits hold
+/// (every track a step removed comes back in its inverse).
+pub(crate) fn history_before_6(history: &mut History, project: &Project) {
+    let mut kinds: Vec<(TrackId, TrackKind)> = project
+        .sequences
+        .iter()
+        .flat_map(|s| &s.tracks)
+        .map(|t| (t.id, t.kind))
+        .collect();
+    for e in history.edits_mut() {
+        if let Edit::AddTrack { track, .. } = e {
+            kinds.push((track.id, track.kind));
+        }
+    }
+    for e in history.edits_mut() {
+        if let Edit::AddClip { track, clip } = e
+            && clip.link.is_some()
+            && kinds.contains(&(*track, TrackKind::Video))
+        {
+            clip.audio = ClipAudio::OFF;
+        }
+    }
 }
 
 /// Each cap patch's path in `caps`, by its pole's name: the paths a file
@@ -518,28 +572,41 @@ fn check_timeline(project: &Value, schema: u64) -> Result<(), FileError> {
     Ok(())
 }
 
-/// Schema 6's sequence keys (D130): a sequence's `markers` or `range` in
-/// an older file means it was edited or its schema mislabelled, as
-/// [`check_timeline`] says of schema 5's. Schema 6 writes them only when
-/// set, so neither is required.
-fn check_sequence_marks(project: &Value, schema: u64) -> Result<(), FileError> {
+/// Schema 6's keys (D130): a sequence's `markers` or `range`, or a
+/// clip's `audio`, in an older file means it was edited or its schema
+/// mislabelled, as [`check_timeline`] says of schema 5's. Schema 6
+/// writes them only when set, so none is required.
+fn check_schema_6(project: &Value, schema: u64) -> Result<(), FileError> {
     if schema >= 6 {
         return Ok(());
     }
     let Some(Value::Array(sequences)) = project.get("sequences") else {
         return Ok(());
     };
+    let refused = |what: &str, key: &str| {
+        Err(FileError::Invalid(Problem::new(
+            Code::Invalid,
+            format!(
+                "{what} holds \"{key}\", which a schema {schema} file never wrote: the file \
+                 was edited or its \"schema\" mislabelled; mark it schema {SCHEMA} if it is one"
+            ),
+        )))
+    };
     for s in sequences {
         for key in ["markers", "range"] {
             if s.get(key).is_some() {
-                return Err(FileError::Invalid(Problem::new(
-                    Code::Invalid,
-                    format!(
-                        "a sequence has a \"{key}\", which a schema {schema} file never wrote: \
-                         the file was edited or its \"schema\" mislabelled; mark it schema \
-                         {SCHEMA} if it is one"
-                    ),
-                )));
+                return refused("a sequence", key);
+            }
+        }
+        let Some(Value::Array(tracks)) = s.get("tracks") else {
+            continue;
+        };
+        for t in tracks {
+            let Some(Value::Array(clips)) = t.get("clips") else {
+                continue;
+            };
+            if clips.iter().any(|c| c.get("audio").is_some()) {
+                return refused("a clip", "audio");
             }
         }
     }

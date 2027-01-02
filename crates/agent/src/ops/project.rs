@@ -915,7 +915,7 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
     // next page too.
     let (mut marks, skipped, marks_cut) = marker_page(&s.markers, from, to, SEQUENCE_MARKERS);
     let clip = |c: &Clip| {
-        json!({
+        let mut v = json!({
             "id": c.id.0,
             "media": c.media.0,
             "at": time(c.at),
@@ -923,7 +923,13 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
             "source": {"start": time(c.source.start), "end": time(c.source.end)},
             "link": c.link.map(|l| l.0),
             "mode": value(&c.view.mode),
-        })
+        });
+        // A video clip's own sound, as the file writes it: only when off
+        // (M5.9's review, finding 1).
+        if !c.audio.is_on() {
+            v["audio"] = value(&c.audio);
+        }
+        v
     };
     let mut all: Vec<(Time, usize, Value)> = s
         .tracks

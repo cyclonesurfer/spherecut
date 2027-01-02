@@ -33,7 +33,7 @@ use spherecut_app::relink::{RELINK_BUTTON, RELINK_FOUND, RELINK_ITEM, RELINK_PAT
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::autosave::{Base, now_ms};
 use spherecut_core::project::{
-    By, Clip, ClipId, Edit, History, INITIAL_VIEW, Origin, Project, ProjectFolder, Range,
+    By, Clip, ClipAudio, ClipId, Edit, History, INITIAL_VIEW, Origin, Project, ProjectFolder, Range,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_media::backend::FfmpegBackend;
@@ -129,6 +129,7 @@ fn files(dir: &Path, root: &Path) -> PathBuf {
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(Time::ZERO),
             link: None,
+            audio: ClipAudio::ON,
         },
     }])
     .unwrap();

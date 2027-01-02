@@ -203,6 +203,7 @@ fn with_timeline() -> Project {
             ),
         },
         link: None,
+        audio: ClipAudio::ON,
     };
     let at = p.the_clip().end();
     let laid = timeline::overwrite(
@@ -637,11 +638,41 @@ fn a_schema_5_file_migrates_to_schema_6() {
     assert_eq!(loaded, with_timeline());
     assert!(loaded.the_sequence().markers.is_empty());
     assert!(loaded.the_sequence().range.is_empty());
+    // The review's first finding: schema 5 heard a linked picture through
+    // its audio clip alone, so its own sound loads off, and what is heard
+    // is the same.
+    let own_sound = |p: &Project| -> Vec<(u64, bool)> {
+        p.the_sequence()
+            .tracks
+            .iter()
+            .filter(|t| t.kind == TrackKind::Video)
+            .flat_map(|t| &t.clips)
+            .map(|c| (c.id.0, c.audio.is_on()))
+            .collect()
+    };
+    let linked_picture = loaded.the_sequence().tracks[1].clips[0].id.0;
+    assert!(loaded.the_sequence().tracks[1].clips[0].link.is_some());
+    assert_eq!(
+        own_sound(&loaded),
+        vec![(loaded.the_clip().id.0, true), (linked_picture, false)]
+    );
+    let heard = |p: &Project| -> Vec<u64> {
+        spherecut_core::project::plan::heard(p.the_sequence())
+            .map(|c| c.id.0)
+            .collect()
+    };
+    assert!(!heard(&loaded).contains(&linked_picture));
     let saved = file::to_json(&loaded, &data_dir()).unwrap();
     assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 6,\n"));
+    // Saved, the file is schema 5's with the number moved on and the
+    // linked picture's sound written off.
+    let mut saved_value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let picture = &mut saved_value["project"]["sequences"][0]["tracks"][1]["clips"][0];
+    assert_eq!(picture["audio"], serde_json::json!({"enabled": false}));
+    picture.as_object_mut().unwrap().remove("audio");
     assert_eq!(
-        without_saved_by(&saved),
-        without_saved_by(&five.replacen("\"schema\": 5,", "\"schema\": 6,", 1)),
+        without_saved_by(&text_of(&saved_value)),
+        without_saved_by(&text_of(&marked(&value, 6))),
         "a schema 5 project saves as its file with the number moved on"
     );
     assert_eq!(file::from_json(&saved, &data_dir()).unwrap(), loaded);
@@ -671,12 +702,26 @@ fn a_schema_5_file_migrates_to_schema_6() {
         let e = file::from_json(&text_of(v), &data_dir()).unwrap_err();
         let words = e.to_string();
         for w in [
-            &format!("a sequence has a \"{key}\""),
+            &format!("a sequence holds \"{key}\""),
             "a schema 5 file never wrote",
             "mark it schema 6",
         ] {
             assert!(words.contains(w), "{key}: {words}");
         }
+    }
+    // A clip's "audio" (finding 1), on the first clip.
+    let mut sounded = value.clone();
+    sounded["project"]["sequences"][0]["tracks"][0]["clips"][0]["audio"] =
+        serde_json::json!({"enabled": false});
+    let words = file::from_json(&text_of(&sounded), &data_dir())
+        .unwrap_err()
+        .to_string();
+    for w in [
+        "a clip holds \"audio\"",
+        "a schema 5 file never wrote",
+        "mark it schema 6",
+    ] {
+        assert!(words.contains(w), "{words}");
     }
 
     // Controls.
@@ -696,6 +741,101 @@ fn a_schema_5_file_migrates_to_schema_6() {
             "{key}"
         );
     }
+    let p = file::from_json(&text_of(&marked(&sounded, 6)), &data_dir()).unwrap();
+    assert!(!p.the_clip().audio.is_on());
+    // The schema 5 file read as schema 6, without the migration: the
+    // linked picture's sound on, heard twice with its audio clip.
+    let unmigrated = file::from_json(&text_of(&marked(&value, 6)), &data_dir()).unwrap();
+    must_fail(
+        "schema 5's linked picture read without the migration, unheard",
+        !heard(&unmigrated).contains(&linked_picture),
+    );
+}
+
+/// A history written beside a schema 5 file migrates with it (the M5.9
+/// review's first finding): a lift of schema 5's linked picture, undone
+/// after the file is opened by this build, brings the picture back with
+/// its own sound off, as the file's own clips load, so the undo doesn't
+/// make it heard twice. Through the project's folder, as the window and
+/// agents open it. Control: the history as written, read alone, holds
+/// the picture with its sound on.
+#[test]
+fn a_schema_5_history_migrates_with_its_file() {
+    let dir = TempDir::new("history-5");
+    let folder = ProjectFolder::open(&dir.0).unwrap();
+    let name = std::ffi::OsStr::new("five.spherecut");
+    let mut project = with_timeline();
+    let picture = project.the_sequence().tracks[1].clips[0].id;
+    let b = project.the_sequence().tracks[1].id;
+    project
+        .apply(&[Edit::SetTrack {
+            track: b,
+            name: None,
+            muted: None,
+            locked: Some(false),
+        }])
+        .unwrap();
+    let mut history = History::new();
+    history
+        .record(
+            &mut project,
+            "Lift",
+            Origin::User,
+            &[Edit::RemoveClip { clip: picture }],
+        )
+        .unwrap();
+    folder.create(name, &project, &history).unwrap();
+
+    // As schema 5 wrote them: no "audio" anywhere, the file marked 5,
+    // the history naming the file's new bytes.
+    fn strip(v: &mut serde_json::Value) {
+        match v {
+            serde_json::Value::Object(m) => {
+                // A clip's own sound, not the export's "audio" choice.
+                if m.get("audio").is_some_and(|a| a.get("enabled").is_some()) {
+                    m.remove("audio");
+                }
+                m.values_mut().for_each(strip);
+            }
+            serde_json::Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let path = dir.0.join(name);
+    let mut file_value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    strip(&mut file_value);
+    file_value["schema"] = 5.into();
+    let text = text_of(&file_value);
+    std::fs::write(&path, &text).unwrap();
+    let side = dir
+        .0
+        .join(spherecut_core::project::folder::side(name, "history"));
+    let mut side_value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&side).unwrap()).unwrap();
+    strip(&mut side_value);
+    side_value["project_hash"] = format!("{:016x}", file::fnv1a64(text.as_bytes())).into();
+    std::fs::write(&side, text_of(&side_value)).unwrap();
+
+    let loaded = folder.load(name).unwrap();
+    let Kept::Kept(mut history) = loaded.history else {
+        panic!("{:?}", loaded.history);
+    };
+    let mut project = loaded.project;
+    assert!(project.clip(picture).is_none());
+    history.undo(&mut project).unwrap();
+    let back = project.clip(picture).unwrap();
+    assert!(back.link.is_some());
+    assert!(!back.audio.is_on(), "the lifted picture came back heard");
+
+    let written: History = serde_json::from_value(side_value["history"].clone()).unwrap();
+    let as_written = written.undo_step().unwrap().inverse.iter().any(
+        |e| matches!(e, Edit::AddClip { clip, .. } if clip.id == picture && !clip.audio.is_on()),
+    );
+    must_fail(
+        "the history as schema 5 wrote it, its picture unheard",
+        as_written,
+    );
 }
 
 /// Every schema has its checked-in file, and each opens, through the

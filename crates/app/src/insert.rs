@@ -26,7 +26,7 @@ use egui::{Pos2, Rect};
 use spherecut_core::Time;
 use spherecut_core::project::timeline::{self as ops, Cut, Planned};
 use spherecut_core::project::{
-    Clip, ClipId, INITIAL_VIEW, MediaId, Problem, Project, Range, TrackId, TrackKind,
+    Clip, ClipAudio, ClipId, INITIAL_VIEW, MediaId, Problem, Project, Range, TrackId, TrackKind,
 };
 use spherecut_media::doctor::Severity;
 
@@ -133,6 +133,7 @@ pub fn new_clip(media: MediaId, range: Range) -> Clip {
         markers: Vec::new(),
         view: INITIAL_VIEW.anim(range.start),
         link: None,
+        audio: ClipAudio::ON,
     }
 }
 
@@ -554,6 +555,7 @@ mod tests {
                     markers: Vec::new(),
                     view: INITIAL_VIEW.anim(at(3)),
                     link: None,
+                    audio: ClipAudio::ON,
                 },
                 audio: Some(a1),
             };

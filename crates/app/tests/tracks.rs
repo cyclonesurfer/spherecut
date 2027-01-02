@@ -26,7 +26,8 @@ use spherecut_app::notices::NoticeKind;
 use spherecut_app::timeline_pane;
 use spherecut_core::project::timeline::{self as ops};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, INITIAL_VIEW, InOut, Media, Project, Track, TrackId, TrackKind, file,
+    Clip, ClipAudio, ClipId, Edit, INITIAL_VIEW, InOut, Media, Project, Track, TrackId, TrackKind,
+    file,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, SeekMode, VideoRequest};
@@ -110,6 +111,8 @@ fn pairs() -> Project {
             start: None,
             end: Some(at(24)),
             track: None,
+            // Its sound is the audio clip's, as an insert lays it.
+            audio: Some(ClipAudio::OFF),
         },
         Edit::AddTrack {
             sequence,
@@ -139,6 +142,7 @@ fn pairs() -> Project {
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(Time::ZERO),
             link: Some(picture.id),
+            audio: ClipAudio::ON,
         },
     }])
     .unwrap();
@@ -536,6 +540,49 @@ fn links_sync_and_tracks_from_the_pane() {
         }],
     );
     one_step(&mut h, &base, steps, &want, "Unlink clips");
+    // A picture's own sound stays off through the unlink (the M5.9
+    // review's first finding: what is heard doesn't follow the link);
+    // its label says so, and Edit ▸ Clip's own sound turns it on, one
+    // step. Control: the label with the sound on doesn't say it.
+    let unlinked = want.clone();
+    assert!(!unlinked.clip(c2).unwrap().audio.is_on());
+    let label = timeline_pane::clip_label(&unlinked, unlinked.clip(c2).unwrap());
+    assert!(label.ends_with(", its own sound off"), "{label}");
+    h.get_by_label(&timeline_pane::clip_label(&base, base.clip(c2).unwrap()));
+    click_on(&mut h, V, 12.0, egui::Modifiers::NONE);
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    let menu = |h: &mut H| {
+        h.get_by_label("Edit").click();
+        h.step();
+        h.step();
+        h.get_by_label("Clip's own sound").click();
+        h.step();
+        h.step();
+    };
+    menu(&mut h);
+    let want = applied(
+        &base,
+        &[Edit::SetClip {
+            clip: c2,
+            at: None,
+            start: None,
+            end: None,
+            track: None,
+            audio: Some(ClipAudio::ON),
+        }],
+    );
+    must_fail(
+        "the label of a picture with its sound on says it's off",
+        timeline_pane::clip_label(&want, want.clip(c2).unwrap()).contains("sound off"),
+    );
+    one_step(&mut h, &base, steps, &want, "Clip sound on");
+    // An audio clip alone: words, no step.
+    click_on(&mut h, A, 12.0, egui::Modifiers::NONE);
+    menu(&mut h);
+    assert_eq!(cursor(&h), steps);
+    let words = edit_notice(&h);
+    assert!(words.contains("Clip's own sound: nothing to do"), "{words}");
     // Link c1's picture to a2's sound, each first out of its own pair.
     click_on(&mut h, V, 4.0, egui::Modifiers::NONE);
     click_on(&mut h, A, 12.0, egui::Modifiers::SHIFT);

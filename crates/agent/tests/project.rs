@@ -30,9 +30,9 @@ use spherecut_core::cancel::StopToken;
 use spherecut_core::project::ProfileRef;
 use spherecut_core::project::folder::ProjectFolder;
 use spherecut_core::project::{
-    AnyValue, Camera, Caps, DualFisheye, EacLayout, EacPair, Edit, Fingerprint, History, Kept,
-    Media, MediaId, Orient, Orientation, Origin, Project, Source, Stabilize, StabilizeMode, file,
-    gains_basis,
+    AnyValue, Camera, Caps, ClipAudio, DualFisheye, EacLayout, EacPair, Edit, Fingerprint, History,
+    Kept, Media, MediaId, Orient, Orientation, Origin, Project, Source, Stabilize, StabilizeMode,
+    file, gains_basis,
 };
 use spherecut_export::source::Refusal;
 use spherecut_media::backend::{FfmpegBackend, MediaBackend, NextFrame, VideoRequest};
@@ -3420,6 +3420,7 @@ fn a_pair_that_ends_early_shows_the_clip_under_it_in_look_and_render() {
                 markers: Vec::new(),
                 view,
                 link: None,
+                audio: ClipAudio::ON,
             },
         }])
         .unwrap();
@@ -3501,6 +3502,7 @@ fn a_pair_that_ends_early_shows_the_clip_under_it_in_look_and_render() {
             start: None,
             end: Some(start.checked_add(seven_frames).unwrap()),
             track: Some(top),
+            audio: None,
         }])
         .unwrap();
     let q = dir.path("covered.spherecut");

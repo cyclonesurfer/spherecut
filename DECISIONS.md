@@ -17737,6 +17737,32 @@ render the saved pair (`range: {}` or `--range ..` for all of it) and
 refuse a saved In at or past the end as out of range; the agents'
 answer says `range.saved`.
 
+A clip's own sound (the M5.9 review's first finding). A clip carries
+`audio: {enabled}` (`Clip.audio`, m5-plan 3.2's name), written only
+when off. What is heard is each audio clip and each video clip whose
+own sound is on, on tracks not muted (`plan::heard`, which the export
+and the player share). Before the review the rule left a picture out
+only while it was linked, so an unlink, a link to another sound or a
+Delete of the sound alone changed what was heard (the reviewer's
+export after an unlink came out at twice the RMS). An insert or
+overwrite with its sound on an audio track, the window's or agents',
+lays the picture with its own sound off and the audio clip with it on;
+a link, an unlink and a `RemoveClip` leave the flag as it is. `SetClip`
+sets it (`audio`), undone by the value it replaced; an audio clip with
+its own sound off is refused (its track's mute does that). A file
+marked 1 to 5 loads with the flag off on every linked clip on a video
+track, which is what those builds heard, and its history beside it
+(the folder's sidecar or an autosave) the same way, each `AddClip` of
+such a clip, so an undo doesn't bring doubled sound back; a file marked
+1 to 5 holding a clip's `audio` is refused as the sequence keys are. A
+project of one clip whose own sound is off is not M2's shape
+(`single_clip`), as a muted track's isn't, so the one-clip export and
+player, which take the file's sound as it is, never play what the flag
+turns off. In the window Edit ▸ Clip's own sound turns the selected
+video clips' sound off, or on where all of it is off, one step, and
+such a clip's label says "its own sound off"; agents use `set_clip`'s
+`audio`, and `project`'s part `sequence` shows it.
+
 Instead of: the keys under schema 5 with a default, as amendment 1
 expected of later slices' keys (a schema 5 build would refuse a file
 holding one as broken, not as newer); writing the lowest schema that
@@ -17748,7 +17774,12 @@ rename and remove a sequence marker (the clip marker's ops take an id
 already, and the reference's bytes stay within its budget); a colour on
 each marker (not cheap in the pane or the file for this slice);
 `render` ignoring the saved pair (the window's Export takes it, and an
-agent or a script would render something else from the same file).
+agent or a script would render something else from the same file);
+what is heard read from the link (a link says what moves together;
+cutting it shouldn't change what plays, and a Delete of one side of a
+pair shouldn't bring the other's sound back), or the flag set from the
+link once at load and then left (the same rule for a file of any
+schema, and the window and agents set it the same way).
 
 Revisit if: Pat wants coloured or ranged markers, or more than one
 saved range; an agent's `render` of only the saved part surprises (its

@@ -1028,16 +1028,130 @@ fn the_saved_range() {
         0,
         Code::NotFound,
     );
-    // Control.
+    // Control (the review's N1): a project holding In 90 and Out 30,
+    // read past `apply` as serde reads any project, is refused by
+    // validation, in the words the refusal above gives; without the
+    // In-before-Out check it would validate.
+    let mut raw = serde_json::to_value(&p).unwrap();
+    raw["sequences"][0]["range"] = serde_json::to_value(range(Some(90), Some(30))).unwrap();
+    let raw: Project = serde_json::from_value(raw).unwrap();
+    let e = must_fail(
+        "a project holding In 90 and Out 30, validated",
+        raw.validate(),
+    );
+    assert!(e.to_string().contains("is not before the Out"), "{e}");
+}
+
+/// A video clip's own sound (the M5.9 review's first finding): `set_clip`
+/// turns it off and on, one step undone by the old value; an audio clip's
+/// can't be off; an insert with its sound on an audio track turns the
+/// picture's off and leaves the sound's on; linking, unlinking and
+/// removing the sound leave it; and a one-clip project whose clip is
+/// silent isn't M2's shape. Control: the insert without an audio track
+/// leaves the picture's sound on.
+#[test]
+fn a_clips_own_sound() {
+    use spherecut_core::project::timeline::{Cut, insert};
+    let mut p = project();
+    let c = clip(&p);
+    let s = sequence(&p);
+    let set = |clip: ClipId, audio: ClipAudio| Edit::SetClip {
+        clip,
+        at: None,
+        start: None,
+        end: None,
+        track: None,
+        audio: Some(audio),
+    };
+    assert!(p.single_clip("test").is_ok());
+    let after = round_trip(&mut p, vec![set(c, ClipAudio::OFF)]);
+    assert!(!after.the_clip().audio.is_on());
+    let e = p.single_clip("the export").unwrap_err();
+    assert!(e.message.contains("its sound turned off"), "{e}");
+    let applied = p.apply(&[set(c, ClipAudio::ON)]).unwrap();
+    assert_eq!(applied.inverse.len(), 1);
+    assert!(
+        matches!(applied.inverse[0], Edit::SetClip { audio: Some(a), .. } if !a.is_on()),
+        "{:?}",
+        applied.inverse
+    );
+
+    // An audio track, and an insert with its sound there.
+    p.apply(&[Edit::AddTrack {
+        sequence: s,
+        track: Track {
+            id: TrackId::NEW,
+            kind: TrackKind::Audio,
+            clips: Vec::new(),
+            name: String::new(),
+            muted: false,
+            locked: false,
+        },
+        index: None,
+    }])
+    .unwrap();
+    let (v1, a1) = (p.the_sequence().tracks[0].id, p.the_sequence().tracks[1].id);
+    let template = p.the_clip().clone();
+    let cut = |audio| Cut {
+        clip: Clip {
+            source: Range {
+                start: Time::ZERO,
+                end: frame(30),
+            },
+            ..template.clone()
+        },
+        audio,
+    };
+    let laid = insert(&p, v1, frame(300), &cut(Some(a1))).unwrap();
+    p.apply(&laid.edits).unwrap();
+    let picture = p.the_sequence().tracks[0].clips[1].clone();
+    let sound = p.the_sequence().tracks[1].clips[0].clone();
+    assert_eq!(picture.link, Some(sound.id));
+    assert!(!picture.audio.is_on() && sound.audio.is_on());
+    let heard = |p: &Project| -> Vec<ClipId> {
+        spherecut_core::project::plan::heard(p.the_sequence())
+            .map(|c| c.id)
+            .collect()
+    };
+    assert_eq!(heard(&p), [c, sound.id]);
+
+    // Unlinked, relinked, the sound removed: the flag and what is heard
+    // stay.
+    for edits in [
+        vec![Edit::SetLink {
+            clip: picture.id,
+            link: None,
+        }],
+        vec![Edit::SetLink {
+            clip: picture.id,
+            link: Some(sound.id),
+        }],
+        vec![Edit::RemoveClip { clip: sound.id }],
+    ] {
+        let mut q = p.clone();
+        q.apply(&edits).unwrap();
+        assert!(!q.clip(picture.id).unwrap().audio.is_on(), "{edits:?}");
+        let mut want = heard(&p);
+        if matches!(edits[0], Edit::RemoveClip { .. }) {
+            want.retain(|c| *c != sound.id);
+        }
+        assert_eq!(heard(&q), want, "{edits:?}");
+    }
+    // The sound's own can't be off.
+    refused(
+        &mut p,
+        vec![set(sound.id, ClipAudio::OFF)],
+        0,
+        Code::Invalid,
+    );
+
+    // Control: an insert with no audio track leaves the picture heard.
+    let alone = insert(&p, v1, Time::ZERO, &cut(None)).unwrap();
     let mut q = p.clone();
-    q.apply(&[set(range(Some(30), Some(90)))]).unwrap();
+    q.apply(&alone.edits).unwrap();
     must_fail(
-        "the In after the Out taken for a range",
-        q.the_sequence()
-            .range
-            .start
-            .zip(q.the_sequence().range.end)
-            .is_some_and(|(a, b)| a > b),
+        "the picture laid without its sound, silent",
+        !q.the_sequence().tracks[0].clips[0].audio.is_on(),
     );
 }
 
@@ -1279,6 +1393,7 @@ fn every_op_is_named_as_serde_writes_it() {
             start: None,
             end: None,
             track: None,
+            audio: None,
         },
         Edit::SetLink {
             clip: c,

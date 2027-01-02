@@ -105,7 +105,7 @@ fn make(p: &Project, s: &Seed) -> Edit {
         fov_key: KeyId::NEW,
     };
     let media: Vec<MediaId> = p.media().iter().map(|m| m.id).collect();
-    match s.op % 24 {
+    match s.op % 25 {
         0 => Edit::AddKey {
             clip: c,
             key: orientation_key(time(s.a), ypr(s.x, s.y * 0.9, s.z / 10.0)),
@@ -226,11 +226,14 @@ fn make(p: &Project, s: &Seed) -> Edit {
             )
             .unwrap(),
         },
+        // Any marker, the clip's or the sequence's (the M5.9 review's
+        // N3: the clip's first alone renamed a sequence marker only
+        // where the clip had none).
         16 => Edit::Rename {
             id: pick(
                 &[
                     seq.0,
-                    markers.first().map_or(999, |m| m.0),
+                    pick(&markers, s.b).map_or(999, |m| m.0),
                     targets.first().map_or(998, |t| t.0),
                 ],
                 s.a,
@@ -317,6 +320,25 @@ fn make(p: &Project, s: &Seed) -> Edit {
                 start: (s.a % 3 != 1).then(|| time(s.a / 3)),
                 end: (s.a % 3 != 2).then(|| time(s.b)),
             },
+        },
+        // The clip's own sound off or on (the M5.9 review's first
+        // finding), sometimes with a trim, sometimes of a clip that
+        // isn't there.
+        24 => Edit::SetClip {
+            clip: if s.b.is_multiple_of(11) {
+                ClipId(999)
+            } else {
+                c
+            },
+            at: None,
+            start: None,
+            end: s.b.is_multiple_of(3).then(|| time(s.a)),
+            track: None,
+            audio: Some(if s.a.is_multiple_of(2) {
+                ClipAudio::OFF
+            } else {
+                ClipAudio::ON
+            }),
         },
         _ => {
             // The fov track replaced by a shuffled copy, a new key added.

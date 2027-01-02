@@ -24,7 +24,9 @@
 
 use super::edit::{Edit, Ids};
 use super::validate::{Code, Problem};
-use super::{Clip, ClipId, MarkerId, Project, Range, SequenceId, Track, TrackId, TrackKind};
+use super::{
+    Clip, ClipAudio, ClipId, MarkerId, Project, Range, SequenceId, Track, TrackId, TrackKind,
+};
 use crate::time::{FrameRate, Rounding, Time};
 
 /// An operation's edits, and how much of what was asked didn't fit.
@@ -204,6 +206,7 @@ impl Builder {
             start: range.map(|r| r.start),
             end: range.map(|r| r.end),
             track: None,
+            audio: None,
         })?;
         Ok(())
     }
@@ -366,10 +369,15 @@ impl Builder {
     }
 
     /// Add `cut` at `at` on `track`, with its linked sound; returns the
-    /// new video clip's id.
+    /// new video clip's id. A cut with its sound on an audio track has
+    /// the picture's own sound off, so it is heard once, from the audio
+    /// clip, whatever is later done to the link (M5.9, D130).
     fn lay(&mut self, track: TrackId, at: Time, cut: &Cut) -> Result<ClipId, Problem> {
         let mut clip = fresh(&cut.clip);
         clip.at = at;
+        if cut.audio.is_some() {
+            clip.audio = ClipAudio::OFF;
+        }
         let applied = self.push(Edit::AddClip {
             track,
             clip: clip.clone(),
@@ -381,6 +389,7 @@ impl Builder {
             let mut sound = fresh(&cut.clip);
             sound.at = at;
             sound.link = Some(added.id);
+            sound.audio = ClipAudio::ON;
             self.push(Edit::AddClip {
                 track: audio,
                 clip: sound,
@@ -1003,6 +1012,7 @@ pub fn move_clips(
             start: None,
             end: None,
             track: (here != Some(t)).then_some(t),
+            audio: None,
         })?;
     }
     let _ = any;

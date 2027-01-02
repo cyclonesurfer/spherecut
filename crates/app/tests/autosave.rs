@@ -828,7 +828,7 @@ fn small(dir: &Path, name: &str, pattern: spherecut_synth::Pattern, width: u32) 
 /// A project of the files `media`, saved as `trip.spherecut` in `dir`:
 /// the first's one clip, then each other's whole file after it on V1.
 fn project_of(dir: &Path, media: &[&Path]) -> PathBuf {
-    use spherecut_core::project::{Clip, ClipId, Range};
+    use spherecut_core::project::{Clip, ClipAudio, ClipId, Range};
     let backend = FfmpegBackend::new();
     let entry = |p: &Path| spherecut_app::media_bin::media_of(&backend, p).unwrap();
     let mut project = Project::untitled(entry(media[0]), INITIAL_VIEW).unwrap();
@@ -852,6 +852,7 @@ fn project_of(dir: &Path, media: &[&Path]) -> PathBuf {
                     markers: Vec::new(),
                     view: INITIAL_VIEW.anim(Time::ZERO),
                     link: None,
+                    audio: ClipAudio::ON,
                 },
             }])
             .unwrap();

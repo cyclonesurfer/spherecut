@@ -90,6 +90,14 @@ impl Default for History {
 }
 
 impl History {
+    /// Every edit its steps hold, done and undone, for a migration
+    /// ([`file::history_before_6`](super::file)).
+    pub(crate) fn edits_mut(&mut self) -> impl Iterator<Item = &mut Edit> {
+        self.steps
+            .iter_mut()
+            .flat_map(|s| s.edits.iter_mut().chain(s.inverse.iter_mut()))
+    }
+
     pub fn new() -> History {
         History::with_limit(HISTORY_LIMIT)
     }

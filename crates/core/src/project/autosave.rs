@@ -276,8 +276,13 @@ pub(crate) fn from_bytes(
         ));
     }
     let text = serde_json::to_string(&a.project).map_err(|e| e.to_string())?;
-    let project = file::from_json(&text, folder).map_err(|e| format!("its project: {e}"))?;
-    Ok((a.saved_ms, a.base, project, a.history))
+    let (project, schema) =
+        file::from_json_of_schema(&text, folder).map_err(|e| format!("its project: {e}"))?;
+    let mut history = a.history;
+    if schema < 6 {
+        file::history_before_6(&mut history, &project);
+    }
+    Ok((a.saved_ms, a.base, project, history))
 }
 
 /// Milliseconds since the Unix epoch, now.

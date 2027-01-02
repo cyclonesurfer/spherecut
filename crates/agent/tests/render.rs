@@ -24,8 +24,9 @@ use spherecut_agent::tools::Spherecut;
 use spherecut_agent::{Roots, ToolError};
 use spherecut_core::project::timeline::{self, Cut, Planned};
 use spherecut_core::project::{
-    AnyValue, Aspect, AudioChoice, Clip, ClipId, Codec, Edit, EncoderChoice, ExportSettings,
-    INITIAL_VIEW, KeyId, Orient, Orientation, Output, Problem, Project, Quality, Range, file,
+    AnyValue, Aspect, AudioChoice, Clip, ClipAudio, ClipId, Codec, Edit, EncoderChoice,
+    ExportSettings, INITIAL_VIEW, KeyId, Orient, Orientation, Output, Problem, Project, Quality,
+    Range, file,
 };
 use spherecut_core::video::VideoPlanes;
 use spherecut_core::{FrameRate, Rounding, StopToken, Time};
@@ -1036,6 +1037,7 @@ fn sequence_project(dir: &TempDir, name: &str, b_from: i64) -> (PathBuf, Project
         markers: Vec::new(),
         view: view.clone(),
         link: None,
+        audio: ClipAudio::ON,
     };
     p.apply(&[
         Edit::SetOutput {
@@ -1061,6 +1063,7 @@ fn sequence_project(dir: &TempDir, name: &str, b_from: i64) -> (PathBuf, Project
             at: None,
             start: None,
             end: Some(at(5)),
+            audio: None,
         },
         Edit::AddClip {
             track,
@@ -1265,6 +1268,7 @@ fn cut_by_core(
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(at(b_from)),
             link: None,
+            audio: ClipAudio::ON,
         },
         audio: None,
     };

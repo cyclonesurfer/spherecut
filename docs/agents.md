@@ -422,7 +422,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   `id`, `kind`, the `label` the timeline shows, "V1" or its name,
   `name`, `muted` and `locked`, and its clips with their `id`, `media`,
   `at` and `end` in the sequence, `source` `start` and `end` in the
-  file, and `link`; `from` and `to`, in the sequence's time and frames,
+  file, and `link`, and a video clip whose own sound is off has
+  `audio: {"enabled": false}` (M5.9: an `insert` or `overwrite` with
+  its sound on an audio track turns it off, `set_clip`'s `audio` sets
+  it, and a link or unlink leaves it: what is heard doesn't follow the
+  link); `from` and `to`, in the sequence's time and frames,
   keep the clips that start between them, at most 100 a page, in time
   order across the tracks, and `more` and `next_from` say where to go
   on; `clip_count` and `end` are the whole sequence's; and (M5.9) the
@@ -888,6 +892,7 @@ writes it again). Actions in one row share what an agent does.
 | Linked selection on or off: with it off, a tool's drag and Delete take the clip alone, not its linked partner (Alt turns it the other way for a drag) (`Ctrl+Shift+L`) | `edit` with the operation of the same name (`move_clips`, `trim` with or without `ripple`, `razor`, `roll`, `slip`, `slide`, `lift`, `ripple_delete`), `linked` false for Alt or with linked selection off: the window plans each gesture with the same core operation |
 | Link the two clips selected, a video clip and an audio clip of one media (`Alt+L`); Unlink the clips selected from their linked partners (`Alt+U`) | `edit` with `set_link` (`link` left out to unlink); a link pairs a video clip and an audio clip of one media |
 | Move the clips selected into sync with their linked partners, the offset each shows ("+3f") taken back (`Alt+S`) | `edit` with `move_clips` of the clip alone (`linked` false) by its offset's opposite: its `at` less its `source`'s `start`, against its linked clip's (`project` with `part: "sequence"` gives both) |
+| The selected video clips' own sound off, or on where all of it is off (Edit ▸ Clip's own sound); an insert or overwrite with its sound on an audio track turns it off, and a link or unlink leaves it | `edit` with `set_clip` and `audio: {"enabled": false}` (or `true`); `project` with `part: "sequence"` shows a clip whose own sound is off |
 | The timeline's +V and +A: a video track on top, or an audio track at the bottom; A track's ×: the track removed, when it holds no clip | `edit` with `add_track` or `remove_track` (an empty track only) |
 | The whole sequence in the timeline (`\`); Snapping on or off (`S`); The timeline's zoom (Ctrl and the wheel), pan (the wheel, Shift and the wheel), the clips selected and the tracks' scroll (the wheel over their names) | None: they change no project |
 | Add to the bin: the Files pane's Add button, a drag of a Files row onto the bin, files dropped on the window; The bin's Remove from bin | `edit` with `add_media` (its `path`) and `remove_media`; a media a clip uses isn't removed (`in_use`), as the bin refuses it |

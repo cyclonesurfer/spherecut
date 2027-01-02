@@ -31,8 +31,8 @@ use spherecut_app::viewer::DrawKey;
 use spherecut_app::{Pane, SpherecutApp, insert, media_bin, recent, source_view, timeline_pane};
 use spherecut_core::project::timeline::{self as ops, Cut};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, INITIAL_VIEW, Media, MediaId, Orientation, Output, Project, Range, Track,
-    TrackId, TrackKind, file,
+    Clip, ClipAudio, ClipId, Edit, INITIAL_VIEW, Media, MediaId, Orientation, Output, Project,
+    Range, Track, TrackId, TrackKind, file,
 };
 use spherecut_core::{FrameRate, StopToken, Time};
 use spherecut_media::backend::{
@@ -566,6 +566,7 @@ fn two_files(dir: &Path, grid: &Path, other: &Path) -> (Project, PathBuf) {
             start: None,
             end: Some(at(6)),
             track: None,
+            audio: None,
         },
     ])
     .unwrap();
@@ -583,6 +584,7 @@ fn two_files(dir: &Path, grid: &Path, other: &Path) -> (Project, PathBuf) {
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(at(0)),
             link: None,
+            audio: ClipAudio::ON,
         },
     }])
     .unwrap();
@@ -899,6 +901,7 @@ fn cores_cut(
             markers: Vec::new(),
             view: INITIAL_VIEW.anim(range.start),
             link: None,
+            audio: ClipAudio::ON,
         },
         audio,
     };
