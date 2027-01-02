@@ -447,8 +447,16 @@ when a call gives `output` and `project` when it gives `create`, as are
   `project`'s, and times are as above, frames at the clip's media's rate
   (a target's own media for its path, the sequence's for `add_clip`'s
   `at`). `add_media` takes only `path`, probed beneath the roots, as
-  `set_source`'s camera form reads its media's file (Projects). The
-  result gives the new `revision`, the ids each edit made (`ids`, one
+  `set_source`'s camera form reads its media's file (Projects).
+  `set_media_path` (M5.8) takes only `media` and `path`: the file
+  where the media's video is now, probed beneath the roots and named
+  near the project's folder as `add_media`'s is, which must hold that
+  media's video (the same stream, picture size and frame rate, and a
+  length within a frame), else `bad_edit` at `edits[i].path` says what
+  differs; its fingerprint is the server's, read from the file (a
+  field beside the two is `bad_argument`), and a file whose contents
+  differ from those the media was added with stands with
+  `other_copy`. The result gives the new `revision`, the ids each edit made (`ids`, one
   entry an edit that added something, by its index), and whether
   the agent may undo it; `if_revision` refuses the edit
   (`stale_revision`) unless the project is still at that revision, and
@@ -626,11 +634,13 @@ reference: every op, what it does, and an example that applies to the
 ids it names; the ops and their fields are the project file's (D47 and
 `docs/design/m2-plan.md` sections 3 to 5 have the format) but the
 server's own: `apply_profile`, which reads a stitch profile and
-records the edit it stands for, and the timeline's operations, `insert`
+records the edit it stands for, the timeline's operations, `insert`
 to `move_clips` (M5.3), which record the edits the window makes for
-each (`docs/design/m5-plan.md` section 3.4).
+each (`docs/design/m5-plan.md` section 3.4), and `set_media_path`
+(M5.8), the window's Relink…, whose fingerprint the server reads from
+the file it checks.
 
-**The files beside a project.** `trip.spherecut` has two hidden files
+**The files beside a project.** `trip.spherecut` has three hidden files
 beside it that Spherecut makes and nothing else should touch:
 
 - `.trip.spherecut.lock`, the lock. The window holds it while the
@@ -652,6 +662,14 @@ beside it that Spherecut makes and nothing else should touch:
   going first (`history_dropped` in `edit`'s result). It has the
   project's permissions, and a project's save fails, leaving it as it
   was, if its history can't be written.
+- `.trip.spherecut.autosave`, the window's copy of changes it hasn't
+  saved (M5.8), written under the window's lock every minute while
+  there are some and when the window loses focus, and removed by Save
+  and a clean exit. One left by a crash is offered when the window next
+  opens the project, if the project is still the file it was copied
+  from; once the project is changed (an agent's `edit` after the crash
+  among the changes) the window says the copy isn't this project's and
+  leaves it. The tools never read or write it.
 
 A project changed on disk since a call read it (by a text editor, git,
 a sync tool) is never saved over: `changed_on_disk`, and nothing is
@@ -1135,3 +1153,4 @@ the one exception the table's row of 2027-01-01 names.
 | 1 | 2026-12-03 | M3.15: `set_stitch` with `gains` `{"mode": "auto"}` alone starts an exposure match, a `job` of `kind` `"exposure_match"`; the error `stale_basis` |
 | 1 | 2026-12-21 | M3.20: a media's caps drawn in every project render; `set_caps` reads the PNG beneath the roots; the error `bad_patch` |
 | 1 | 2027-01-01 | M3.21, the one field taken away: `serial` in `probe`'s `camera_detail`, since a summary leaves a camera's serial out (a `full` report names it, as it did) |
+| 1 | 2027-01-02 | M5.8, an op added: `edit`'s `set_media_path` (D129), the warning `other_copy` |

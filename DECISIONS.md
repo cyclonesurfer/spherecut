@@ -121,6 +121,7 @@ Index:
 - D123. Playback of a sequence by two players handing over at each cut, on the sequence's audio clock
 - D124. The shortcut map of scoped actions; rates in the clock, reverse play at what the decoder reaches, scrub grains
 - D125. The timeline pane from the D53 prototype's drawing, under the viewer; one clip stays on one player
+- D129. Autosave beside the file, recovery on open by the file's contents, `SetMediaPath` with no new schema
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -17525,6 +17526,80 @@ way, and waits while a pane has one. In a sequence the strip's In and
 Out handles are core's trim (linked, not rippling) and Set in and Set
 out the sequence's marks. Instead of the selection driving the picture
 too, which drew every clip through the selected clip's view.
+
+## D129. Autosave beside the file, recovery on open by the file's contents, `SetMediaPath` with no new schema
+
+*2027-01-02, M5.8 (m5-plan section 7; amendment 8).*
+
+While the open project has changes not saved, the window copies it and
+its undo history to `.name.spherecut.autosave` beside its file, a
+minute after the first change not yet copied and at once when the
+window loses the keyboard focus, through a temporary file and a rename
+under the lock it holds for the project, on a worker thread that does
+the writes and removals in order. It never writes the project file.
+Save, a clean exit, and a close or open the user chose remove the copy.
+An untitled project's copies go in the config folder's `autosave/`,
+each under a name of its own and a lock the window takes for that name.
+The copy is one JSON document with a schema of its own (1): when it
+was written, the project file it was made over (`base`: the revision,
+size and FNV-1a 64 of that file's bytes), and the project and history
+as their files would hold them, paths relative to the copy's folder.
+
+On open the copy is judged against the file as loaded, on the open's
+job. One made over the file as it is now, holding a later revision, is
+offered before the project opens, Recover (the copy's project and
+history, unsaved, so Save writes them) or Discard (the file, and the
+copy deleted). One made over another file, or none, or one this build
+can't read, is refused in words and left where it is, until the
+project's next copy replaces it or Save removes it; one over an earlier
+state of the file, which the file's revision has reached, isn't offered.
+Untitled copies no window holds are listed at start, and File ▸
+Recover… offers each back.
+
+A media's file that has moved is pointed at where it is now by
+`Edit::SetMediaPath { media, path, fingerprint }`, one undo step with an
+exact inverse. The window's Relink… and agents' `set_media_path` probe
+the file off the UI thread and check it with core's `relink::relink`:
+the same video stream, picture size and frame rate, and a length within
+a frame, or refused naming what differs; a file whose fingerprint (size
+and first MiB) differs stands with a warning, since a re-export of the
+same clip is the usual case. After one relink the window searches that
+folder for the other missing media by name and size and offers those
+that check in one step. Agents give only `media` and `path`; the
+fingerprint is the server's, and a mismatch is `bad_edit`, the other
+fingerprint the warning `other_copy`.
+
+The project schema stays 5 and the history's 1. `SetMediaPath` changes
+only what a media already holds, so a relinked project is a schema 5
+file every schema 5 build reads correctly. An older build meeting the
+op in a history can't read that history and opens the project with a
+fresh one and its notice, losing only undo steps; and because no older
+build reads the op, its paths are written relative to the project's
+folder in the history, as a cap patch's are, so a folder moved whole
+undoes and redoes a relink to files where they are.
+
+Instead of: writing over the project file (Save is the one step that
+changes the file the user chose, and closing with "Don't save" would
+then keep what they chose not to); recovery judged by
+times (a copied folder, a sync tool or a clock set back changes them,
+and a copy newer by the clock can be older by content); recovering a
+copy made over another state of the file (an agent's edit or a text
+editor's since the crash would be undone unseen); deleting a refused
+copy (it may be the only copy of someone's work, another project's or
+another build's); a project schema 6 for the op (older builds would
+refuse a project they read correctly, for a key that didn't change) or
+a history schema 2 (they would drop every history, not only those with
+a relink); the agent giving the fingerprint (it would have to read the
+file the server reads anyway, and could give a wrong one); a folder
+search beneath the folder (a home folder's tree, on the job's time, for
+what is nearly always beside the first file found).
+
+Revisit if: Pat wants the copies more often than a minute, or a copy
+of an 8K camera project's history proves slow to write on the worker;
+a relinked file of another encode turns out not to render as the
+media's frames did (its keys are in source time, which a re-encode of
+the same clip keeps); or a relink wants a search beneath the folder, or
+by content rather than name and size.
 
 ## Open
 

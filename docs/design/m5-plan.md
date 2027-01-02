@@ -499,6 +499,94 @@ and what it replaces, as m3-plan.md's section 0 does.
   (`tests/keys.rs`, two tests, about 6 s) are a whole `Why::Cost` line of the heavy
   set.
 
+### Amendment 8 (2027-01-02, M5.8's build)
+
+- **3.2 and 7, no new schema (D129).** `Edit::SetMediaPath { media, path, fingerprint }`
+  is the 31st op and changes only what a media already holds, so a relinked project is
+  a schema 5 file as before, and every build that reads schema 5 opens it: the project
+  schema stays 5 and the history's 1. An older build that meets a `set_media_path` step
+  in a history can't read that history and opens the project with a fresh one and its
+  notice (the a2-plan 3.3 path; a test does this with an op no build knows), losing
+  undo steps only; a bump of the project schema would have made it refuse a project it
+  reads correctly, and one of the history's would have dropped every history, not only
+  those holding a relink. M4's schema 4 was for media's new `stabilize` key, not for
+  `set_stabilize`, and the history stayed 1 through 30 ops. Because no older build can
+  read the op, a `set_media_path` step's paths are written relative to the project's
+  folder in the history, as a cap patch's are, so a folder moved whole undoes and
+  redoes to files where they are.
+- **7, the autosave file.** `.name.spherecut.autosave` is one JSON document (format
+  `spherecut.autosave`, its own schema 1): when it was written, the `base` it was made
+  over (the project file's revision, size and FNV-1a 64 of its bytes, null for an
+  untitled project), the project as its file would hold it and the history as its file
+  would, their paths relative to the copy's folder. The interval runs from the first
+  change not yet copied, not from a fixed tick; a focus loss copies at once. The writes
+  and removals go in order on one worker thread, so a removal after a save never
+  overtakes a write before it. A failed write says so once, "Unsaved changes can't be
+  autosaved", and is tried again at the next interval; the next write that succeeds
+  takes the notice down. An untitled project's copies go in the config folder's
+  `autosave/` under a name of their own (`untitled-<pid>-<ms>-<n>.spherecut`) and a
+  lock the window takes for that name, so another window tells a crash's copy from one
+  still being written. A smoke run writes none.
+- **7, recovery.** The copy is judged on the open's job, by its base against the file
+  as loaded now: by contents, not times, which a copied folder or a clock set back
+  would change. A copy made over the file as it is, with a later revision, is offered
+  in a small window, "Unsaved changes", before the project opens, which says when it was
+  autosaved ("14:05 UTC on 2 January 2027 (3 minutes ago)"): "Recover unsaved changes
+  from 3 minutes ago" or "Discard". Recover opens
+  the copy's project and history over the file's lock, unsaved, so Save writes them;
+  Discard opens the file and deletes the copy. A copy made over another file (another
+  project's, an untitled one's, or this project's before something else changed the
+  file, an agent among them), or one this build can't read, is refused in a notice in
+  words and left as it is, until the project's next autosave takes its place or Save
+  removes it; a copy over an earlier state whose revision the file has reached (a
+  removal missed) isn't offered and is left too. The untitled copies no window holds
+  are listed once at start on a job, newest first; a notice says how many, its button
+  and File ▸ Recover… opening the "Recover unsaved work" window, a row each with its
+  time, Recover and Discard. Recovering one asks first about the open project's unsaved
+  changes, then takes the copy's lock and reads it on a job; the project opens untitled
+  and unsaved, and the copy is its own from then on.
+- **7, relinking in the window.** Relink… is the bin's button for a media whose file is
+  missing or changed, and the button of the missing video's notice (a sequence's
+  offline clips too). It opens a small window in the manner of Save as with a path
+  field, "The video's file now"; the file is probed on a job as the bin probes one and
+  checked by core's `relink::relink` (the same stream, picture size and frame rate, a
+  length within a frame). A mismatch is refused in the window naming each difference;
+  a file whose size or first MiB differ from the media's fingerprint stands, with a
+  warning notice saying it is another copy or encode. After a relink the folder its
+  file is in (that folder alone, not beneath it) is searched on a job for the other
+  missing media by file name and size, each found checked the same way, and those
+  that pass are offered in the window, "Relink these too", as one more step, "Relink
+  media". The one clip's player opens its file again whenever the one clip's media
+  path changes within a project (a relink, its undo, an agent's edit the window
+  synced); the sequence's players are given the new opens, and the offline notice goes
+  once no clip is offline.
+- **8, agents.** `edit` takes `{"op": "set_media_path", "media": M, "path": P}`, the
+  file probed beneath the roots and named near the project's folder as `add_media`'s
+  is, refused as it refuses one; a file that isn't the media's video is `bad_edit` at
+  `edits[i].path` with core's words (no new error code), one with another fingerprint
+  applies with the new warning `other_copy`, and the fingerprint is always the
+  server's (a field beside the two is `bad_argument`). The reference's example points
+  media 12 at `moved/cam.insv`, which the example test makes and applies and undoes
+  with the others. `tools/list` is unchanged: 12,286 of 12,288 bytes, A1's 7,145 of
+  7,168.
+- **7, migrations.** Core's test data already held a project file of each schema 1 to
+  5 (`schema1.spherecut` to `schema5.spherecut`), each tested alone; one test now checks
+  that there is one for every schema up to `SCHEMA` and none past it, and that each
+  opens, through the folder (with no history) and through `file::load`, to the project
+  it was written from, so none was added.
+- **Left.** An older copy (over a state the file has passed) is left with a trace line,
+  no notice. Times are said in UTC. The folder search looks in one folder only.
+  Undoing a relink points the one player at the old, missing path again, whose notice
+  offers Relink… once more. Autosave is checked on lavapipe windows with small clips;
+  the copy of an 8K camera project's history is as large as its history file, written
+  on the worker.
+- **Tier 1.** About 2.5 s of libtest's time added to the everyday check:
+  `never_blocks_autosave` (1.7 s), the new core tests (`project_autosave`,
+  `project_relink` with its property test at 64 cases, and the schema test, about
+  0.2 s), the agent's `set_media_path` test and the every-op example (about 0.5 s), and
+  the unit tests. The window tests (`tests/autosave.rs`, six tests, about 4.4 s) are a
+  whole `Why::Cost` line of the heavy set.
+
 ## 1. Summary
 
 M2 built the project model with room for many sequences, tracks and clips but holds it

@@ -12,9 +12,9 @@ decisions and their reasons in `DECISIONS.md`.
 | M2 Clip reframer | Under way. The plan is `docs/design/m2-plan.md` (2026-10-31): nine slices, the toolkit check built early. M2.1 is in: the project model, `Edit` and `Project::apply`, undo history and the JSON project file (D47, D48). M2.2 is in: keyframe interpolation, look-at targets and their property tests (D50). M2.2b is in: the toolkit check's timeline prototype, which passed on odin at every scale (D53). M2.3 is in: rendering for export (equirect output, the output frame, the YUV pass, motion blur; D49), which passed on odin's RADV. M2.4 is in: the export, with the software encoders, audio copied to the sample or encoded, one last pass for the metadata and the moov, and the file checked before it appears (D52). M2.5 is in: the VA-API encoders and their fallback (odin passes the 4K30 gate; AV1 on VA-API only at sizes it needn't pad), `spherecut render` (D51) and `frame --project`. M2.6 is in: the reframer's first GUI part, an untitled project with every video, save and reopen, undo, the timeline strip, the keyed view with look-around, and play kept to the trim (D54). M2.7 is in: the curve editor, the sphere overview and the 360 preview, the Inspector and look-at targets, and the export window, the export paced while the UI is busy (D55). M2.8's code is in: the smoke run exports at a preset and with motion blur, item 22's measurement (amendment 9); odin's full hw-test with a 125 % pass ran at 0663e05, and huginn's runs wait for Pat. M2.9, the fresh review of M2, made 24 findings across four areas; all are fixed or listed below (amendment 10). M2.10 is in: the app's export renders on a device of its own and, as Pat chose, pauses while the viewer plays; odin passed item 22's measurement at both scales (D56, amendment 11). Open: the project format (Pat's card), and the 4K30 row and the toolkit check on huginn (`hw-run-8.md`, sent 2026-11-01). Below |
 | M3 Raw ingest and stitching | **Done pending samples** (2027-01-01). All of it that needs no new footage is on main, reviewed (M3.21) and run on odin (M3.17: 88 of 103, the stitched 8K30 and 5.7K60 in real time with nothing dropped). What waits for a sample: the X5's measured geometry (M3.12, takes 14 and 15), take 16's and 17's rows, GoPro's pair (M3.18) and raw DJI (M3.19). The plan is `docs/design/m3-plan.md` (2026-11-01): the Insta360 X5 first (Pat's choice), then the GoPro MAX's EAC pair, DJI's Osmo 360 and nadir and zenith caps, in 22 slices. Written from an understanding pass over the code and Pat's 14 X5 files, three competing drafts and their judges; a fresh review's 58 findings and a check of their fixes (50 more) are folded in (its section 0 and Appendix C). M3.0 is in: the test gates every M3 suite uses (`must_fail`, Tier 2c), synth's lens types, the lens tracks' timing tables (P-TRK passed on every field: the lenses lock by clip time), an agent's `.insv` project that stays open, and the format notes corrected against the bytes (below, "M3.0"). M3.1 is in too: the pair decode, with K1 Redirect 2 on odin (M3.11b opens) and K3 Pass (below, "M3.1"). So is M3.3: the lens maths, `sphere::fisheye`'s unified model with V3's reading and the 21 V6 readings, `sphere::rig` and `synth::lens`, with rung 0 against synth (below, "M3.3"). So is M3.2: `spherecut-camera` reads the X5's trailer, finds and checks a clip's companions, and probe, the agent's probe and `doctor --file` use it; Tier 2c checks all seven of Pat's X5 pairs (below, "M3.2"). So is M3.4: the instrument, that is the CPU stitch reference (`render::reference::render_rig` with a prepared `LensPair`), weighted picture metrics, the seam signature (`render::seam`: strips, per-bin shifts with a noise floor, the harmonic fit) and rung 1 against synth on five scenes with its attribution matrix, after a fresh review's 13 findings were fixed (below, "M3.4"; D65). Work was paused and picked up again on 2026-11-10. So is M3.8: the frame lock, which shows a pair's two lenses as one frame (a group `until`, 6 slots with a floor of 2 a lens, P-LOCK passed on every X5 mode on odin), and D77's fix for odin's wrong luma blocks, RADV's DCC on the slots' 8-bit planes (below, "M3.8"; D67, D77, plan amendment 6). So is the review-fix slice: the project review's majors 5 to 11, what was left of majors 1 to 4 (F112 to F115), and the minors that fitted beside them (below; D78). odin's run at 0b3ab9b passed but for a skip (no clip 12) and `gui_decode_behind`'s run 1, which missed refresh with VA-API's frames copied (fixed by the VA-API stall slice). So is M3.5: the X5 file. synth writes a synthetic X5 master and LRV with the trailer's and the MP4's faults (`write_insv`); camera turns a trailer into sphere's calibration and looks the camera up in a built-in geometry table, whose X5 row is a provisional placeholder until M3.6; probe and doctor `--file` report the lenses' binding and the geometry; and `frame <insv> --reference` stitches a camera's pair on the CPU, rung 3 equal to rung 1 byte for byte and Pat's clip 8 stitched in Tier 2c, after a fresh review's R1 to R19 and FFmpeg 9's audio seek were fixed (below, "M3.5"; D64, plan amendment 8). So is M3.9: schema 2. A project records each media's camera, calibration, geometry, tune and gains, which `set_source`, `set_stitch` and `set_caps` change and undo exactly; agents make a project of a camera's file with its source and edit it; and every renderer outside the window refuses a camera pair's project `not_yet` until M3.11, after a fresh review's R1 to R9 and N1 to N13 were fixed (below, "M3.9"; D68, plan amendment 9). So is the VA-API stall slice: on AMD each VA-API download freed a staging buffer whose page-table clearing made the window's frames wait for VCN's queued decodes, and VA-API decoders now drain VCN before each download by default, so `gui_decode_behind`'s run 1 passes on odin (3 of 3), at a cost in frames shown while decode is behind (below, "VA-API stall"; D79). So is M3.7: a camera's pair stitches on the GPU in the projection pass (`fs_rig`, the rig in its own bind group), alike on every upload path and held to the CPU reference by the dfish goldens and rung 2, so `spherecut frame` and agents' `look` stitch an X5 file on the GPU, after a fresh review's R1 to R4 and N1 to N12 were fixed; on odin P-SHADE passed (1.90 ms at 4K against 2.0) and the zero-copy pair frames matched software, and the two goldens checks odin's run failed were changed in the tests and run again (below, "M3.7"; D66, plan amendment 10). So is M3.6: the fit (render's `seam::fit`, with 8.6's rules as `fit::verdict`, `rig-fit` and `cargo xtask fit-matrix`), whose run on Pat's clips 8 and 10 wrote the X5's row, provisional and stitchable until takes 14 and 15 (M3.12), its evidence a sentence for people; the image circle's centre (U13) leaves reading D out, the translation's two readings replace the sign (schema 3), and the review's twelve findings handed to the slice are answered, F026's footage half waiting on Pat, after a fresh review's R1 to R47 were answered (a few left open, plan amendment 11) and a polish round (below, "M3.6"; D64, D65, plan amendment 11). So is M3.10: the stitch in the app. A camera's file opens stitched in the viewer through the project's rig, Pat's clip 8 under M3.6's provisional row, with View ▸ Raw lenses one toggle away, the Sphere pane's thumbnail stitched with the band shaded and the lenses' axes ringed, and the Stitch tab (the geometry's status and evidence, Swap lenses, Advanced's switches, each lens's seven numbers, the seam's width and distance and the seam view, each edit one undo step); a file that can't be stitched shows as its lenses with a notice that says why, and the lock's refusals and short lenses are said in words of their own; rung 5 holds the viewer to the still renderer within 1 LSB, after a fresh review's R1 to R42 were answered; on odin on 2026-12-10 the stitched `gui_smoke` run and the stitched bench passed, and rung 5 on hardware missed D32's other-driver rule against lavapipe (below, "M3.10" and "The restart"; D70, plan amendment 12). M3.11, export from the pair, is in: a camera's pair exports stitched from the window, `spherecut render` and agents, every project renderer takes it, and what can't be stitched is refused by name in one set of words on every surface (`spherecut_export::source`, the lock's timing refusal among them); rung 4 holds the export to the pair reference on 11.5's fixture and its moving twin, every control missing, and each surface's file is the library's byte for byte in luma; Pat's clip 8 is exported stitched, flat at yaw 90 and 360, from all three; after a fresh review's R1 to R32 were answered, R2 among them, a fault in M2.2's spline that M3.11's props run found (below, "M3.11"; D69, plan amendment 13). It merged on 2026-12-10 after the push rule's gates, by D82's rule; odin ran its rows that day, and those D81 leaves unmeasured are in Known issues (below, "The restart"). M3.13, the stitch fine tune, is built, reviewed and fixed on `m3/tune`, stacked on M3.11: the Stitch pane gives a seam number with its biggest term and a hint (Measure seam, and look's mode `seam` for agents), an Alt-drag turns lens B on the seam, and Estimate distance sets q within its reach or refuses and says why; on clip 8 it answers at 1 s and refuses at five of six times, and the reading names a term only where it stands clear of the noise; after a fresh review's T1 to T30 were answered (below, "M3.13"; D70, plan amendment 14). It merged after M3.11 on 2026-12-10; odin's H1 and H2 passed, and H3, Pat's look, is owed (Known issues). M3.16, the stitch profiles, is built, reviewed and fixed on `m3/profiles`, stacked on M3.13: the Stitch pane's Profile line saves a camera's tune as a named profile in the config folder, one folder for each camera by make, model and serial, applies one as one undo step, and makes one the camera's default, with which a new project of that camera's clips opens, its first step, under a notice whose Undo takes it back; agents apply a profile by its path (`apply_profile`). On clips 8 and 9 the agent's command applied a profile of clip 8's tune to clip 9's project; the window hasn't run on Pat's footage yet. A fresh review's P1 to P26 are answered (below, "M3.16"; D73, plan amendment 15). It merged after M3.13 on 2026-12-10. M3.15, the exposure match, is built, reviewed and fixed on `m3/exposure`, stacked on M3.16: the Stitch pane's Exposure line matches the two lenses' levels at the seam, Off, Fixed (with Match now, which measures the frames on screen) or Auto, a zero-phase track of the whole clip that a job analyses, standing aside while the viewer plays, and stores as one undo step; a new camera project starts its analysis as it opens, since P-GAIN gives Auto on Pat's seven takes; agents ask for it with `set_stitch`'s Auto and get a job. On clip 9 the master's track lowers the seam's step at p95 from 10.135 to 9.281 LSB and the LRV's to 9.256, recorded, not gated; the window hasn't run on Pat's footage yet. A fresh review's E1 to E31 are answered (below, "M3.15"; D72, plan amendment 16). It merged after M3.16 on 2026-12-10. M3.14, the LRV proxies, is built, reviewed and fixed on `m3/lrv`, stacked on M3.15: an X5 take opened with its LRV beside it (the camera's 1664 × 832 copy, its two lenses side by side) plays on the LRV in the 8K master's place once the master's lenses have locked, the LRV's one stream opened as a locked group of two members, each cut to its half by one half rule and stitched through the master's rig, every reading on the master's frames; View ▸ "Proxies (LRV)" and the Settings row turn it off and on with nothing in Edit's history; the project, the export and agents keep the master; a missing, unverified, unfit or failed LRV says so and the master plays; with proxies off a fallback to software offers "Play the LRV"; and an LRV opened alone shows flat, with "Open the master" (D80). On Pat's seven pairs the LRV against its master is gated at SSIM 0.7836, which every pair clears by 0.073 or more; the window hasn't run on Pat's desktop yet. A fresh review's L1 to L33 and S1 to S3 are answered (below, "M3.14"; D71, D80, plan amendment 17). It merged after M3.15 on 2026-12-10, and odin's four rows passed (below, "The restart"). The tiering slice is in too: the everyday check holds Tier 1 to one total, 700 s summed, and its tests of 10 s or more run before merges only (below, "Tier 1 by cost"; D84, plan amendment 18). So is the playback liveness slice: a play pressed during a seek no longer waits forever for its first frames (a stale resume point and a frame uploaded twice, each fixed with a test that failed first), a step or seek asked for while another is on its way is followed from where that one lands, and the app's never_blocks steps are judged less the longest wait to run, since a busy box starved lavapipe, not the app (below, "The playback liveness slice"; D85, plan amendment 19). So are the follow-ups to odin's rows: rung 4 and rung 5 on hardware are held to lavapipe by one rule across driver families, a share of the pixels and a largest error, with a lens turned 0.05° as a control that must fail, and H7 compares the CLI's and agents' files by their pictures, keeping the export's rate cap (below, "The follow-ups to odin's rows"; D86, plan amendment 20); odin passed both under it on 2026-12-12. So is M3.20, nadir and zenith caps: a media's fill or PNG patch at each pole is drawn in the viewer, the overview, the proxy, `frame --project`, `render`, the window's export and agents' renders, set by an agent's `set_caps`, the project file or, since 2027-01-01, the Inspector's Caps section, with clip 8's pictures for Pat; odin's rows for it passed on 2027-01-01 (below, "M3.20"; D76, plan amendment 21). M3.19's part without samples is built: "Treat as equirect" on a wrongly tagged file and DJI's stitched export (below, "M3.19 without samples"; D75, plan amendment 22). Work, parked by Pat's order of 2026-11-14, resumed with M3.6 on 2026-11-28. Pat said "keep working" on 2026-12-10, and every standing question with a working default closed at it that day (D82). Waiting on Pat: a look at clip 8's caps pictures (`m320-stills/pat-note.md`, M3.20); the push trigger in `.github/workflows/check.yml` (D78, D82); takes 14 to 17 and Studio's stitched exports of takes 14 and 16 (`docs/SAMPLES.md`), for M3.12; H3, Pat's look at the Alt-drag and the reading's words on clip 8 (M3.13); F026's handedness, which Pat can settle from memory of clip 8 (Known issues); σ for take 17's rule (M3.15, with take 17); which GoPro and DJI cameras Pat owns (the plan's question 4); huginn's run (`hw-run-8.md`), which gates nothing now (D82); and whether to file the Mesa reports (D77, D81) |
 | M4 Stabilization and horizon | Under way beside M3 (2026-12-01). The plan is `docs/design/m4-plan.md`: the X5's IMU measured on Pat's takes (its axes in the rig frame, its clock against the picture; D107), and decisions D100 to D112. M4.1 to M4.6 are built (merged at 951f782) and their fresh review's 31 findings fixed on `m4/fix` (two parts deferred): the IMU reader, `spherecut-motion` (integration, fusion, heading, the four modes, `StabilizedTrack`, Sync), ambiX rotation; the plan's amendment 1 lists what differs from the plan. Tier 2c on Pat's takes: the tripod's horizon within 0.04° (p95) against the accelerometer (below, "M4"). On branch `m4/int`, with M3.11's branch merged in: M4.7 and M4.8 are built (schema 4, each media's `stabilize` block, `set_stabilize`, D110; `media::motion`, the one join of the IMU and the frames on the master's clock, D108; the view turned by `S⁻¹ · q`, D109, in the export, `frame --stabilize`, `frame --project`, `render` and agents' renders; `export::visual`), an Off export M3's byte for byte; 8.3's Tier 2c Sync rerun gates take 009, which passes, and prints take 010, which misses the δ gate by 0.28 ms (the orchestrator's choice, for Pat to overrule); M4.8's slow end to end tests run in `check --merge`'s heavy set (Pat chose this on 2026-12-02, as for M3.6 and M3.11) (below, "M4.7 and M4.8"; plan amendment 3). On branch `m4/app`, above `m4/int`: M4.9 is built (the viewer turned by `S`, the Stabilize pane with its telemetry strip and Sync, `--smoke-stabilize`; agents' `analyze telemetry` and probe's `imu`, D112; a 360 export's ambiX turned with the picture, D111), six of its window tests and export's Lock ambiX test in the heavy set too (below, "M4.9"; plan amendment 4). Merged to main on 2026-12-11 (d7cc01d). Next: M4.10 (odin's rows and Pat's eye, `rc-m410-brief.md`). Waiting on Pat: takes 18 to 20 (`docs/SAMPLES.md`), take 010's Sync gate, M4.8's Tier 1 card (now M4.9's too) |
-| M5 Timeline | Under way (2027-01-01, Pat's "start on m5"). The plan is `docs/design/m5-plan.md`: fifteen slices, the cut first (schema 5 and the editing operations, export and `render` of a sequence, agents, playback across cuts), then the window (timeline pane, bin, shortcut map and JKL, autosave and relinking, audio tracks), then transitions, speed, nesting and proxies; decisions D120 to D149 (D120 and D121 recorded). M5.1 is built: schema 5, the editing operations and their property tests, and every surface that shows one clip refusing a cut sequence by name (below, "M5.1"). M5.2 is built and reviewed: the export, `render`, `frame --project` and agents' `render`, `look`, `compare` and `check` read a sequence of clips, with a mix of its sound (below, "M5.2"). M5.3 is built on `m5/agents`: agents cut a timeline through `edit` with the ten operations (insert to move_clips), each core's plan, with its clamp and ids, and read it back with `project`'s part `sequence`; an agent's cut of two files renders as the library exports it (below, "M5.3"; plan amendment 3). M5.4 is built and reviewed on `m5/playback`: the engine plays a sequence on two players that hand over at each cut, a razor's cut played straight on, its sound mixed across the cuts on the output's clock as the export mixes it, a missing file's clips played as offline; the window doesn't play one yet (below, "M5.4"; plan amendment 4; D123). M5.5 is built on `m5/window`: the window plays a sequence and edits it in a timeline pane, each tool core's operation as one undo step, with snapping, thumbnails and waveforms (below, "M5.5"; plan amendment 5; D125). M5.6 is built on `m5/bin`: the media bin, a source view with its own playhead and In and Out, `,` and `.` and drags that insert and overwrite on the targeted tracks, and File ▸ Open Recent (below, "M5.6"; plan amendment 6). M5.7 is built and reviewed on `m5/keys`: the shortcut map, every window action remappable on a Shortcuts page with conflicts refused; J, K and L at 1 to 8 both ways and at ½ and ¼, reverse play at what the decoder reaches, the sound muted off 1; scrub grains; and a loop over In to Out in a sequence and in the source view (below, "M5.7"; plan amendment 7; D124). Next: M5.8, autosave, recovery and relinking. Owed on odin: risk 1's memory of two players at 8K, risk 5's reverse and 8x at 8K |
+| M5 Timeline | Under way (2027-01-01, Pat's "start on m5"). The plan is `docs/design/m5-plan.md`: fifteen slices, the cut first (schema 5 and the editing operations, export and `render` of a sequence, agents, playback across cuts), then the window (timeline pane, bin, shortcut map and JKL, autosave and relinking, audio tracks), then transitions, speed, nesting and proxies; decisions D120 to D149 (D120 and D121 recorded). M5.1 is built: schema 5, the editing operations and their property tests, and every surface that shows one clip refusing a cut sequence by name (below, "M5.1"). M5.2 is built and reviewed: the export, `render`, `frame --project` and agents' `render`, `look`, `compare` and `check` read a sequence of clips, with a mix of its sound (below, "M5.2"). M5.3 is built on `m5/agents`: agents cut a timeline through `edit` with the ten operations (insert to move_clips), each core's plan, with its clamp and ids, and read it back with `project`'s part `sequence`; an agent's cut of two files renders as the library exports it (below, "M5.3"; plan amendment 3). M5.4 is built and reviewed on `m5/playback`: the engine plays a sequence on two players that hand over at each cut, a razor's cut played straight on, its sound mixed across the cuts on the output's clock as the export mixes it, a missing file's clips played as offline; the window doesn't play one yet (below, "M5.4"; plan amendment 4; D123). M5.5 is built on `m5/window`: the window plays a sequence and edits it in a timeline pane, each tool core's operation as one undo step, with snapping, thumbnails and waveforms (below, "M5.5"; plan amendment 5; D125). M5.6 is built on `m5/bin`: the media bin, a source view with its own playhead and In and Out, `,` and `.` and drags that insert and overwrite on the targeted tracks, and File ▸ Open Recent (below, "M5.6"; plan amendment 6). M5.7 is built and reviewed on `m5/keys`: the shortcut map, every window action remappable on a Shortcuts page with conflicts refused; J, K and L at 1 to 8 both ways and at ½ and ¼, reverse play at what the decoder reaches, the sound muted off 1; scrub grains; and a loop over In to Out in a sequence and in the source view (below, "M5.7"; plan amendment 7; D124). M5.8 is built on `m5/autosave`: unsaved changes autosaved beside the project (an untitled project's in the config folder) every minute and on focus loss, a crash's copy offered back on open by the file's contents, untitled copies listed at start, and a moved media relinked in the window and by agents (`set_media_path`), the others found beside it; no schema bump (below, "M5.8"; plan amendment 8; D129). Next: M5.9, audio tracks and links in the window, J and L cuts, sequence markers. Owed on odin: risk 1's memory of two players at 8K, risk 5's reverse and 8x at 8K |
 | M6–M9 | Not started |
-| Agent integration (track A) | A1, `spherecut mcp` (D43 to D46), and A2, projects that agents make, edit, render and compare (D57 to D59), are built, and every PLAN box of theirs is ticked but A1's hardware box (`PLAN.md:524`): Pat's runs of the recipes with two agents (Claude Code, and Codex or Gemini CLI), A2's fourth recipe among them, recorded here. The Tier 2 MCP sessions passed on odin (PR #14; rendering, PR #26 at 0c0296b). `tools/list` is 12,276 of its 12,288 bytes and A1's tools 7,145 of their 7,168 on `m4/app` after main's merge (M4.9's `analyze` kind `telemetry` beside M3.13's `look` mode `seam`; on main 12,282 since M3.13; 12,235 since M3.9, whose `project` takes a camera's file and whose `set_source` reads its calibration from it), and the same on `m3/profiles` (M3.16, whose `edit` takes `apply_profile`, described in the project reference, whose edits part is 6,504 of its 40,000 characters). On `m5/agents` (M5.3) 12,286 and A1's 7,145: project.json says part sequence's times are the sequence's, and the edits part, with the ten timeline operations, is 11,829 characters. How it got here: below, "Agent integration (track A): how it got here" |
+| Agent integration (track A) | A1, `spherecut mcp` (D43 to D46), and A2, projects that agents make, edit, render and compare (D57 to D59), are built, and every PLAN box of theirs is ticked but A1's hardware box (`PLAN.md:524`): Pat's runs of the recipes with two agents (Claude Code, and Codex or Gemini CLI), A2's fourth recipe among them, recorded here. The Tier 2 MCP sessions passed on odin (PR #14; rendering, PR #26 at 0c0296b). `tools/list` is 12,276 of its 12,288 bytes and A1's tools 7,145 of their 7,168 on `m4/app` after main's merge (M4.9's `analyze` kind `telemetry` beside M3.13's `look` mode `seam`; on main 12,282 since M3.13; 12,235 since M3.9, whose `project` takes a camera's file and whose `set_source` reads its calibration from it), and the same on `m3/profiles` (M3.16, whose `edit` takes `apply_profile`, described in the project reference, whose edits part is 6,504 of its 40,000 characters). On `m5/agents` (M5.3) 12,286 and A1's 7,145: project.json says part sequence's times are the sequence's, and the edits part, with the ten timeline operations, is 11,829 characters. On `m5/autosave` (M5.8) the same, 12,286 and 7,145: `edit`'s `set_media_path` is described in the project reference only, whose edits part is 12,227 characters. How it got here: below, "Agent integration (track A): how it got here" |
 
 ## Environments
 
@@ -252,6 +252,167 @@ Built on `claude/project-thread-rap0ri` (plan amendment 1; D120, D121).
   frame (EINVAL), whichever build of FFmpeg 6.1's libraries is
   installed: media's two JPEG tests and agents' JPEG looks fail here on
   main too. Not M5's; left for a box without it.
+
+### M5.8: autosave, recovery and relinking
+
+Built on `m5/autosave` from M5.7's review tip (010175b; plan amendment
+8; D129). A crash loses at most a minute of Pat's work, the window
+offers it back on the next open, and a project whose footage has moved
+is pointed at it again without losing a clip.
+
+- **Autosave** (`core::project::autosave`, `crate::autosave`): while
+  the open project has changes not saved, the window copies it and its
+  undo history to `.name.spherecut.autosave` beside its file a minute
+  after the first change not yet copied, and at once when the window
+  loses the keyboard focus, through a temporary file and a rename under
+  the lock the window holds; an untitled project's copies go in the
+  config folder's `autosave/`, under a name of their own and a lock the
+  window takes for it. The writes and removals run in order on one
+  worker thread, `autosave`, so the UI thread never waits and a removal
+  never overtakes a write before it. The copy is one JSON document
+  (`spherecut.autosave`, schema 1): when it was written, the file it was
+  made over (revision, size and FNV-1a 64 of its bytes), and the
+  project and history as their files would hold them. It never touches
+  the project file. Save removes it (the copy beside the new file and
+  the window's own elsewhere), and so do a clean exit and a close or an
+  open the user chose. A failed write says so once ("Unsaved changes
+  can't be autosaved") and is tried again at the next interval; a
+  write that succeeds takes the notice down.
+- **Recovery** (`crate::recover`): as a project opens, its copy is
+  judged on the open's job by the file's contents and revision, not
+  times. One made over the file as it is now with changes past it is
+  offered in a small window, "Unsaved changes", which says when it was
+  autosaved ("14:05 UTC on 2 January 2027 (3 minutes ago)"): "Recover
+  unsaved changes from 3 minutes ago" opens the copy's project and
+  undo history over the file, unsaved, so Save writes them; "Discard"
+  opens the file and deletes the copy. A copy of another project, of
+  an untitled one, or of this one before something else changed the
+  file (an agent's edit after the crash), and one this build can't
+  read, are refused in a notice in words and left as they are. At
+  start the untitled copies no window holds are listed on a job, and a
+  notice says how many a crash left; its button and File ▸ Recover…
+  open "Recover unsaved work", a row for each with its time, Recover
+  and Discard. Recovering one asks about the open project's unsaved
+  changes first, then opens the copy untitled and unsaved.
+- **Relinking** (`core::project::relink`, `crate::relink`): a new op,
+  `Edit::SetMediaPath { media, path, fingerprint }` (31 ops), one undo
+  step with an exact inverse. The bin's Relink… (a media missing or
+  changed) and the missing video's notice's, a sequence's offline clips
+  too, open a small window with a path field, "The video's file now";
+  the file is probed on a job and checked by `relink::relink` to hold
+  the media's video: the same stream, picture size and frame rate, and
+  a length within a frame, or refused in the window naming each
+  difference ("its picture is 512×256, not 256×128"). A file whose size
+  or first MiB differ stands with a warning notice: another copy or
+  encode of the same video. After a relink the folder its file is in is
+  searched on a job for the project's other missing media by file name
+  and size, each checked the same way, and those found are offered in
+  the window, "Relink these too", as one more step. The one clip's
+  player opens its file again when its path changes (a relink, its undo,
+  an agent's edit synced), and the sequence's players are given the new
+  opens, the offline notice going when no clip is offline.
+- **Agents**: `edit` takes `{"op": "set_media_path", "media": M,
+  "path": P}`, the file probed beneath the roots as `add_media`'s is; a
+  file that isn't the media's video is `bad_edit` at `edits[i].path` in
+  core's words, another copy stands with the new warning `other_copy`,
+  and the fingerprint is the server's (one given is `bad_argument`).
+  The project reference has the op with an example, which the example
+  tests apply and undo; its edits part is 12,227 of its 40,000
+  characters. docs/agents.md has the op, the warning, the
+  autosave file among the files beside a project, the Relink… row in
+  the window's actions and a row in the schema table. `tools/list` is
+  unchanged: 12,286 of 12,288 bytes, A1's 7,145 of 7,168.
+- **No new schema** (D129): the project stays schema 5 and the history
+  schema 1. `SetMediaPath` changes only what a media already holds, so
+  a relinked project is the schema 5 file every schema 5 build reads;
+  an older build meeting the op in a history opens the project with a
+  fresh history and its notice, losing only undo steps (a test does so
+  with an op no build knows). A bump would have made older builds
+  refuse a project they read correctly, or drop every history. A
+  relink's paths are written relative to the project's folder in the
+  history, as a cap patch's are, so a folder moved whole undoes to files
+  where they are.
+- **Schema fixtures**: core's test data already held
+  `schema1.spherecut` to `schema5.spherecut`, one for each schema, so
+  none was added; a test now checks there is one for every schema up to
+  `SCHEMA` and none past it, and that each opens, through the project
+  folder and through `file::load`, to the project it was written from.
+- **Design changes** (amendment 8): no schema bump (above); the copy's
+  base by contents (size and hash) and revision, not the file's time;
+  the interval counted from the first change not copied; a copy made
+  over an earlier state the file has reached isn't offered, with a trace
+  line only; untitled copies under their own names and locks; the
+  offer a window of its own before the project opens, not a notice;
+  Relink… a path field in the manner of Save as; the folder search in
+  that one folder, by name and size, only for missing media; a mismatch
+  refused through `bad_edit` with no new error code.
+- **Tests.** Core: `project_autosave`, three (a copy read back beside
+  an untouched project file, with its history and relative paths; the
+  judgement by contents and revision, a copied folder still Newer, a
+  saved file making it Older, another project's Other, a broken one
+  Unreadable; links, folders, the listing and an untitled lock);
+  `project_relink`, three (apply and undo, a relink's paths relative in
+  the history with the folder moved whole and an unknown op leaving the
+  project open with a fresh history, and a property test of random
+  relinks applied, undone and saved, 64 cases); `relink`'s unit test
+  (each difference refused, a frame's length apart taken); the samples
+  test and `OPS` with the new op; `every_schema_has_a_file_that_opens_to_its_project`.
+  App: `tests/autosave.rs`, six window tests (changes copied after the
+  interval, moved by the test's clock, and on focus loss, removed by
+  Save and a clean exit; an untitled copy in the config folder and a
+  failed write said once and retried; a crash's copy offered, recovered
+  with its undo step and discarded, an older copy neither offered nor
+  touched, and an untitled project's copy and an unreadable one refused
+  in words and left; untitled copies listed at start, newest first, a
+  held one not listed, one recovered with its lock and one discarded
+  with its lock file, the recovered copy removed at a clean exit; an
+  offline clip relinked, a wrong file refused in words, played, and the
+  relink undone; a sequence's two offline clips, one relinked
+  and the other found beside it, played); `tests/never_blocks_autosave.rs`,
+  which does all of these with the UI thread marked; `recover`'s unit
+  test of times in words. Agents: `set_media_path_points_a_media_at_its_moved_file`
+  (a dry run, the step's label, undo, `other_copy`, a 512×256 file
+  refused at `edits[0].path`, a fingerprint given refused) and the
+  every-op and example tests with the op. `must_fail` controls: a copy
+  before the interval, a copy with no folder for untitled projects, a
+  copy over the file as it is not offered, a held copy listed, the old
+  path still there, the first clip shown before the relink, the copy
+  offered over a file saved since, an inverse made of the new value, an
+  absolute path in the history, a length a frame and a millisecond off
+  taken, and schema 3's file taken for schema 4's project.
+- **Tier 1.** About 2.5 s added to the everyday check:
+  `never_blocks_autosave` 1.7 s alone (2.0 s in the full run), the new
+  core tests about 0.2 s, the agent's new test and the op in the
+  every-op and example tests about 0.5 s, and the unit tests within
+  their binaries' noise. `autosave` (six tests, about 4.4 s) is a whole
+  `Why::Cost` line of the heavy set.
+- **Left.** A copy over an earlier state the file has reached is left
+  with a trace line, no notice; times are said in UTC; the folder
+  search looks in one folder, not beneath it; undoing a relink points
+  the one player back at the missing file, whose notice offers Relink…
+  again; autosave is checked with small clips on lavapipe, not with an
+  8K camera project's history. Not in M5.8: audio tracks in the window,
+  J and L cuts (M5.9).
+- **Checks.** Core's tests, 233 pass over 12 binaries (10 s with the
+  build). The app's, 355 pass, 4 ignored, over 45 binaries, in 9.5 min
+  with the build; two fail: `fine_tune_end_to_end_on_one_fixture`, on
+  this box's JPEG encoder as on main, and smoke's
+  `the_smoke_run_plays_measures_shoots_and_writes`, whose UI ran four
+  passes of 350 to 450 ms in its 1.5 s beside the binary's other nine
+  (it asks for five); it passed on a rerun of the binary and alone. The
+  app's lib 181 pass (4.0 s), `autosave` 6 (4.4 s), `never_blocks_autosave`
+  1 (2.0 s), `bin` 4. Agents' tests, 324 pass, 2 ignored, over 19
+  binaries; 17 fail: 16 on this box's JPEG encoder ("FFmpeg's JPEG
+  encoder failed": look 8, compare 2, project 3, recipes 2, doctor 1),
+  and render's `an_agents_render_of_a_sequence_is_the_librarys_export`
+  (PSNR 60.1 dB against the library's export, where it asks for equal
+  bytes), which passes alone (twice) and fails with its binary's other
+  tests at M5.7's tip too (010175b, with `an_agents_cut_renders_as_the_library_exports_it`
+  beside it), so not M5.8's; both are heavy-set tests. Agents' lib 122,
+  docs 6, project 54 of 57 (the 3 JPEG), protocol 17, cut 8. xtask's
+  tests pass (111). `relinks_apply_undo_and_save` at 100,000 cases
+  passes. Clippy on the workspace with `-D warnings`, rustdoc of core,
+  app and agent with `-D warnings`, and rustfmt clean.
 
 ### M5.7: the shortcut map, JKL shuttle and audio scrub
 
