@@ -773,7 +773,8 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
 }
 
 /// One row: the thumbnail, the name, and the fields under it. A click
-/// selects it, and a double click opens it in the source view.
+/// selects it, a double click opens it in the source view, and a drag
+/// carries its cut to the timeline (`crate::insert`).
 fn row_ui(s: &mut AppState, ui: &mut egui::Ui, row: &Row) -> Option<RowAsk> {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_PT), Sense::click_and_drag());
@@ -837,6 +838,10 @@ fn row_ui(s: &mut AppState, ui: &mut egui::Ui, row: &Row) -> Option<RowAsk> {
     );
     // The line whole, where the pane is too narrow for it.
     let response = response.on_hover_text(format!("{}\n{line}", row.name));
+    // A drag carries the media's cut to the timeline (M5.6).
+    if let Some(cut) = crate::insert::drag_of(s, row.media) {
+        response.dnd_set_drag_payload(cut);
+    }
     if response.double_clicked() {
         return Some(RowAsk::Open(row.media));
     }

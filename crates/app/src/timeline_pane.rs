@@ -5,8 +5,9 @@
 //! From the top: a row of the tools and the snapping switch; the ruler,
 //! with the sequence's In and Out; and a row for each track, video above
 //! audio (the topmost video track, the last, first), each with its name,
-//! which a double click renames, and its mute and lock switches, each an
-//! edit. A clip is a rounded rect with its media's file name, brighter
+//! which a double click renames, its target switch (where `,`, `.` and a
+//! cut dropped from the bin go, `crate::insert`, M5.6), and its mute and
+//! lock switches, each an edit. A clip is a rounded rect with its media's file name, brighter
 //! while selected, with a mark on a clip linked to another. The playhead
 //! crosses the ruler and the tracks; a click or a drag on the ruler
 //! scrubs. Ctrl and the wheel, and `+` and `-` with the pointer over
@@ -325,6 +326,14 @@ pub struct TimelinePane {
     pub scroll: f32,
     /// The project generation the selection is of.
     generation: u64,
+    /// The video and the audio track targeted by `,` and `.` and a cut
+    /// dropped (M5.6).
+    pub targets: [crate::insert::Target; 2],
+    /// A cut from the bin or the source view held over the tracks.
+    pub drop: Option<crate::insert::Drop>,
+    /// The last cut put, for the tests.
+    #[doc(hidden)]
+    pub last_put: Option<crate::insert::Put>,
 }
 
 impl Default for TimelinePane {
@@ -344,6 +353,9 @@ impl Default for TimelinePane {
             rect: None,
             scroll: 0.0,
             generation: 0,
+            targets: [crate::insert::Target::First; 2],
+            drop: None,
+            last_put: None,
         }
     }
 }
@@ -413,6 +425,8 @@ pub(crate) fn prune(s: &mut AppState) {
         s.timeline.selection.clear();
         s.timeline.view = None;
         s.timeline.marks = [None; 2];
+        s.timeline.targets = [crate::insert::Target::First; 2];
+        s.timeline.drop = None;
     }
     s.timeline
         .selection
@@ -481,13 +495,26 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
         egui::WidgetInfo::labeled(egui::Role::Grid, ui.is_enabled(), "Timeline tracks")
     });
     gestures(s, ui, &response, &project, &rows, lanes, view);
+    // A cut from the bin or the source view held over the tracks (M5.6).
+    crate::insert::drop_ui(s, ui, &response, &rows, lanes, view);
     let preview = s
         .timeline
         .gesture
         .as_ref()
         .and_then(|g| g.planned.as_ref()?.as_ref().ok())
+        .or_else(|| {
+            s.timeline
+                .drop
+                .as_ref()
+                .and_then(|d| d.planned.as_ref()?.as_ref().ok())
+        })
         .map(|(_, p)| p.clone());
-    let snapped = s.timeline.gesture.as_ref().and_then(|g| g.snapped);
+    let snapped = s
+        .timeline
+        .gesture
+        .as_ref()
+        .and_then(|g| g.snapped)
+        .or_else(|| s.timeline.drop.as_ref().and_then(|d| d.snapped));
     let shown_project = preview.as_ref().unwrap_or(&project);
     let p = ui.painter_at(viewport);
     p.rect_filled(viewport, 0.0, Color32::from_gray(24));
@@ -595,6 +622,9 @@ fn toolbar_ui(s: &mut AppState, ui: &mut egui::Ui) {
         }
         if let Some(words) = s.timeline.gesture.as_ref().and_then(gesture_words) {
             ui.label(words);
+        }
+        if let Some(d) = &s.timeline.drop {
+            ui.label(crate::insert::drop_words(d));
         }
     });
 }
@@ -1326,6 +1356,24 @@ fn headers_ui(
                 }
             }
         }
+        // The target switch (M5.6): where `,`, `.` and a dropped cut go.
+        let targeted = crate::insert::resolve(
+            project,
+            track.kind,
+            s.timeline.targets[match track.kind {
+                TrackKind::Video => 0,
+                TrackKind::Audio => 1,
+            }],
+        ) == Some(track.id);
+        let target = child
+            .selectable_label(targeted, "T")
+            .on_hover_text(match track.kind {
+                TrackKind::Video => format!("Target {label}: , . and a dropped cut put clips here"),
+                TrackKind::Audio => format!("Target {label}: a cut's linked sound goes here"),
+            });
+        if target.clicked() {
+            crate::insert::toggle_target(s, track.id, track.kind);
+        }
         let mute = child
             .selectable_label(track.muted, "M")
             .on_hover_text(format!("Mute {label}"));
@@ -1510,6 +1558,16 @@ fn targets(
     out
 }
 
+/// The times a cut dropped from the bin snaps to: every clip's head and
+/// tail, the playhead on its frame, and In and Out (M5.6).
+pub(crate) fn snap_targets(
+    project: &Project,
+    playhead: Time,
+    marks: &[Option<Time>; 2],
+) -> Vec<Time> {
+    targets(project, &[], &[], playhead, marks)
+}
+
 /// Where the razor clicked at `at` on `track` cuts, snapped: to a target
 /// within reach, but none of the track's own heads and tails, where
 /// core's razor cuts nothing (review finding 8). `(playhead, marks)` as
@@ -1540,7 +1598,7 @@ fn track_edges(project: &Project, track: TrackId) -> Vec<Time> {
 /// `by` changed so that the `moving` edge nearest a target, moved by it,
 /// lands on that target, when one is within [`SNAP_PT`] on screen; with
 /// the target, for its line.
-fn nearest(
+pub(crate) fn nearest(
     moving: &[(Time, bool)],
     by: Time,
     targets: &[Time],

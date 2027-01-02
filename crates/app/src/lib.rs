@@ -16,6 +16,7 @@ pub mod doc;
 pub mod export;
 pub mod exposure;
 pub mod fine_tune;
+pub mod insert;
 pub mod inspector;
 pub mod jobs;
 pub mod media_bin;

@@ -651,6 +651,9 @@ pub fn switch_ui(s: &mut AppState, ui: &mut egui::Ui) {
     });
 }
 
+/// The source bar's drag handle's words.
+pub const DRAG: &str = "Drag to timeline";
+
 /// The switch's words for the project.
 pub const TIMELINE: &str = "Timeline";
 /// The switch's words for the source, before its file's name.
@@ -691,6 +694,15 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
             .clicked()
         {
             step(s, 1);
+        }
+        // The cut, carried to the timeline by a drag (`crate::insert`).
+        if let Some(range) = range_of(&m, [mark_in, mark_out]) {
+            let handle = ui
+                .add(egui::Button::new(DRAG).sense(egui::Sense::drag()))
+                .on_hover_text(
+                    "Drag In to Out onto the timeline: an overwrite, or an insert with Ctrl",
+                );
+            handle.dnd_set_drag_payload(crate::insert::CutDrag { media: m.id, range });
         }
         ui.monospace(format!(
             "{} / {}",

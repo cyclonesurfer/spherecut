@@ -4,7 +4,9 @@
 //! selection; the search narrows the list; a media clips use isn't
 //! removed. A media opened from the bin shows its own frames, with its
 //! own playhead and marks kept per file, and the switch back shows the
-//! sequence at its playhead.
+//! sequence at its playhead. `,` and `.` and a cut dragged onto the
+//! timeline make core's insert and overwrite, one step each, on the
+//! tracks targeted.
 //!
 //! One binary for the slice's window tests, a `Why::Cost` line of the
 //! heavy set (`xtask/src/heavy.rs`): each test is a window on lavapipe
@@ -25,9 +27,11 @@ use egui_kittest::kittest::Queryable;
 use egui_tiles::Tile;
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::viewer::DrawKey;
-use spherecut_app::{Pane, SpherecutApp, media_bin, source_view};
+use spherecut_app::{Pane, SpherecutApp, insert, media_bin, source_view, timeline_pane};
+use spherecut_core::project::timeline::{self as ops, Cut};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, INITIAL_VIEW, Media, Orientation, Output, Project, Range, file,
+    Clip, ClipId, Edit, INITIAL_VIEW, Media, MediaId, Orientation, Output, Project, Range, Track,
+    TrackId, TrackKind, file,
 };
 use spherecut_core::{FrameRate, StopToken, Time};
 use spherecut_media::backend::{
@@ -711,4 +715,279 @@ fn the_source_view_shows_its_media_with_its_own_playhead_and_marks() {
     );
     let kept = h.state().state.source.kept(&grid).unwrap();
     assert_eq!(kept.marks, [Some(at(0)), None]);
+}
+
+/// The window's project is `want`.
+fn is_cut(h: &H, want: &Project) -> Result<(), String> {
+    if project(h).same_content(want) {
+        Ok(())
+    } else {
+        Err("the window's project isn't core's cut".into())
+    }
+}
+
+/// `base` with core's `insert` (or `overwrite`) of `media`'s `range` at
+/// `at` on `track`, its sound on `audio`: the project the window's cut
+/// should make, built here without the window's code.
+fn cores_cut(
+    base: &Project,
+    insert: bool,
+    media: MediaId,
+    range: Range,
+    at: Time,
+    track: TrackId,
+    audio: Option<TrackId>,
+) -> Project {
+    let cut = Cut {
+        clip: Clip {
+            id: ClipId::NEW,
+            media,
+            source: range,
+            at: Time::ZERO,
+            markers: Vec::new(),
+            view: INITIAL_VIEW.anim(range.start),
+            link: None,
+        },
+        audio,
+    };
+    let planned = if insert {
+        ops::insert(base, track, at, &cut)
+    } else {
+        ops::overwrite(base, track, at, &cut)
+    }
+    .unwrap();
+    let mut p = base.clone();
+    p.apply(&planned.edits).unwrap();
+    p
+}
+
+/// The window's project is `want`, one step named `label` after
+/// `steps`, and undo takes it back to `base`'s content. The project undo
+/// leaves gives the next cut's ids, which go on past the step undone.
+fn one_step_undone(h: &mut H, base: &Project, steps: usize, want: &Project, label: &str) {
+    is_cut(h, want).unwrap_or_else(|e| panic!("{label}: {e}"));
+    assert_eq!(cursor(h), steps + 1, "{label}: one step");
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    assert_eq!(doc.undo_label().as_deref(), Some(label));
+    h.state_mut().state.undo();
+    h.step();
+    assert!(project(h).same_content(base), "{label}: undo restores");
+    assert_eq!(cursor(h), steps);
+}
+
+/// The grid's one clip on V1, an empty A1 under it, and the tone in the
+/// bin: a project of one clip, saved in `dir`.
+fn one_clip_and_a_tone(dir: &Path, grid: &Path, tone: &Path) -> PathBuf {
+    let mut p = Project::untitled(media_of(grid), INITIAL_VIEW).unwrap();
+    let sequence = p.the_sequence().id;
+    p.apply(&[
+        Edit::AddTrack {
+            sequence,
+            track: Track {
+                id: TrackId::NEW,
+                kind: TrackKind::Audio,
+                clips: Vec::new(),
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: None,
+        },
+        Edit::AddMedia {
+            media: media_of(tone),
+        },
+    ])
+    .unwrap();
+    let path = dir.join("one.spherecut");
+    elsewhere(|| file::save(&p, &path).unwrap());
+    path
+}
+
+/// The timeline's point at sequence frame `n`, `dx` points on, in the
+/// middle of row `row` (V1 is row 0 here, A1 row 1).
+fn spot(h: &H, n: i64, dx: f32, row: usize) -> egui::Pos2 {
+    let s = &h.state().state;
+    let (rect, view) = (s.timeline.rect.unwrap(), s.timeline.view.unwrap());
+    let x = rect.left() + view.x_of(at(n)) + dx;
+    egui::pos2(
+        x,
+        rect.top() + timeline_pane::RULER_PT + timeline_pane::TRACK_PT * (row as f32 + 0.5),
+    )
+}
+
+/// A drag from `from` to `to`, in steps, let go there, with `modifiers`
+/// held from the press on; the drop is looked at by `held` before it is
+/// let go.
+fn drag_drop(
+    h: &mut H,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    modifiers: egui::Modifiers,
+    held: impl FnOnce(&H),
+) {
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.hover_at(from);
+    h.step();
+    h.drag_at(from);
+    h.step();
+    for k in 1..=6 {
+        h.hover_at(from + (to - from) * (k as f32 / 6.0));
+        h.step();
+    }
+    h.hover_at(to);
+    h.step();
+    held(h);
+    h.drop_at(to);
+    h.step();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+}
+
+/// In the source view of a project of one clip, `,` inserts the
+/// source's In to Out at the playhead on V1, its sound on A1, as core's
+/// `insert` of that cut does, one step, and the window plays the
+/// sequence it makes; undone, the one clip again, on the one player.
+/// `.` overwrites as core's `overwrite` does. With A1's target switched
+/// off in the timeline's header, `,` lays no sound. A bin row dragged
+/// over V1 near the playhead shows core's plan there, snapped to the
+/// playhead, and let go is core's overwrite, one step; the source bar's
+/// handle dragged with Ctrl is core's insert. Controls: each check fails
+/// on the project before its cut.
+#[test]
+fn insert_overwrite_and_drops_are_cores_cuts_on_the_targeted_tracks() {
+    let dir = folder("bin-insert");
+    let grid = small(&dir, "grid", Pattern::Grid, 512, 12, Audio::None);
+    let tone = small(&dir, "tone", Pattern::Seam, 256, 18, Audio::Mono);
+    let path = one_clip_and_a_tone(&dir, &grid, &tone);
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = window(&gpu, &rs, &dir, &path);
+    common::until_project(&mut h);
+    show(&mut h, Pane::Bin);
+    let (v1, a1, tone_id) = {
+        let p = project(&h);
+        let t = &p.the_sequence().tracks;
+        (t[0].id, t[1].id, p.media()[1].id)
+    };
+    // The project's playhead at frame 4 of its one clip.
+    until(&mut h, "the one clip", |a| a.state.shown.is_some());
+    h.state_mut().state.seek(at(4), SeekMode::Exact);
+    until(&mut h, "frame 4", |a| {
+        timeline_pane::playhead(&a.state) == at(4)
+    });
+    assert!(!h.state().state.sequence_mode(), "one clip, one player");
+
+    // The tone in the source view, In at 2, Out after 7, its facts in.
+    double_click(&mut h, "tone.mp4");
+    until_source_at(&mut h, &rs, at(0));
+    source_view::seek(&mut h.state_mut().state, at(2), SeekMode::Exact);
+    until_source_at(&mut h, &rs, at(2));
+    h.key_press(egui::Key::I);
+    h.step();
+    source_view::seek(&mut h.state_mut().state, at(7), SeekMode::Exact);
+    until_source_at(&mut h, &rs, at(7));
+    h.key_press(egui::Key::O);
+    h.step();
+    let range = Range {
+        start: at(2),
+        end: at(8),
+    };
+    assert_eq!(source_view::cut(&h.state().state), Some((tone_id, range)));
+    until(&mut h, "the tone's facts", |a| {
+        let m = a.state.reframe.doc.as_ref().unwrap().project.media()[1].clone();
+        a.state.bin.facts(&m).is_some_and(|f| f.audio)
+    });
+
+    // `,`: core's insert, one step, and the sequence path.
+    let base = project(&h).clone();
+    let steps = cursor(&h);
+    let want = cores_cut(&base, true, tone_id, range, at(4), v1, Some(a1));
+    must_fail("the project before `,`", is_cut(&h, &want));
+    h.key_press(egui::Key::Comma);
+    h.step();
+    until(&mut h, "the sequence path", |a| a.state.sequence_mode());
+    assert!(source_view::showing(&h.state().state), "the source stays");
+    one_step_undone(&mut h, &base, steps, &want, insert::INSERT);
+    until(&mut h, "the one player again", |a| {
+        !a.state.sequence_mode() && timeline_pane::playhead(&a.state) == at(4)
+    });
+
+    // `.`: core's overwrite, planned on the project as undo left it (its
+    // next ids go on past the step undone).
+    let base = project(&h).clone();
+    let want = cores_cut(&base, false, tone_id, range, at(4), v1, Some(a1));
+    must_fail("the project before `.`", is_cut(&h, &want));
+    h.key_press(egui::Key::Period);
+    h.step();
+    is_cut(&h, &want).unwrap();
+    assert_eq!(cursor(&h), steps + 1);
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    assert_eq!(doc.undo_label().as_deref(), Some(insert::OVERWRITE));
+
+    // In the sequence now: A1's target switched off in its header; `,`
+    // lays no sound.
+    until(&mut h, "the timeline", |a| {
+        a.state.sequence_mode() && a.state.timeline.rect.is_some()
+    });
+    until(&mut h, "the playhead", |a| {
+        a.state.sequence_time() == Some(at(4))
+    });
+    let a1_y = spot(&h, 0, 0.0, 1).y;
+    h.get_all_by_label("T")
+        .find(|n| (n.rect().center().y - a1_y).abs() < 8.0)
+        .expect("A1's target switch")
+        .click();
+    h.step();
+    h.step();
+    assert_eq!(insert::targeted(&h.state().state, TrackKind::Audio), None);
+    let base = project(&h).clone();
+    let steps = cursor(&h);
+    let want = cores_cut(&base, true, tone_id, range, at(4), v1, None);
+    must_fail(
+        "the cut with its sound",
+        is_cut(
+            &h,
+            &cores_cut(&base, true, tone_id, range, at(4), v1, Some(a1)),
+        ),
+    );
+    h.key_press(egui::Key::Comma);
+    h.step();
+    one_step_undone(&mut h, &base, steps, &want, insert::INSERT);
+
+    // A bin row dragged over V1 near the playhead: core's plan shown,
+    // snapped to the playhead; let go, core's overwrite.
+    until(&mut h, "the playhead", |a| {
+        a.state.sequence_time() == Some(at(4))
+    });
+    let base = project(&h).clone();
+    let want = cores_cut(&base, false, tone_id, range, at(4), v1, None);
+    let from = h
+        .get_by_label(&media_bin::row_label(&row(&h, "tone.mp4").unwrap()))
+        .rect()
+        .center();
+    let to = spot(&h, 4, 3.0, 0);
+    drag_drop(&mut h, from, to, egui::Modifiers::NONE, |h| {
+        let d = h.state().state.timeline.drop.as_ref().expect("a cut held");
+        assert_eq!(d.snapped, Some(at(4)), "snapped to the playhead");
+        let put = d.put.as_ref().unwrap();
+        assert_eq!(
+            (put.insert, put.at, put.track, put.audio),
+            (false, at(4), v1, None)
+        );
+        let shown = &d.planned.as_ref().unwrap().as_ref().unwrap().1;
+        assert!(shown.same_content(&want), "the preview is core's plan");
+        must_fail("the project while held", is_cut(h, &want));
+    });
+    one_step_undone(&mut h, &base, steps, &want, insert::OVERWRITE);
+
+    // The source bar's handle dragged with Ctrl: core's insert.
+    let base = project(&h).clone();
+    let want = cores_cut(&base, true, tone_id, range, at(4), v1, None);
+    let from = h.get_by_label(source_view::DRAG).rect().center();
+    let to = spot(&h, 4, -3.0, 0);
+    drag_drop(&mut h, from, to, egui::Modifiers::COMMAND, |h| {
+        let d = h.state().state.timeline.drop.as_ref().expect("a cut held");
+        assert!(d.put.as_ref().unwrap().insert, "Ctrl inserts");
+    });
+    one_step_undone(&mut h, &base, steps, &want, insert::INSERT);
 }

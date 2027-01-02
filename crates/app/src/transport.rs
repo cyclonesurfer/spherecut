@@ -12,6 +12,7 @@ use crate::view::Preset;
 /// The keys, for the Help menu.
 pub const KEYS_HELP: &str = "Space or K: play or pause\n\
     Right or .: next frame;  Left or ,: previous frame\n\
+    In the source view: , insert and . overwrite In to Out at the timeline's playhead\n\
     Shift+Right and Shift+Left: a second on or back\n\
     Home and End: the first and last frames\n\
     Drag: look around (level; with Ctrl, free)\n\

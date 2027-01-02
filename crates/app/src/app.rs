@@ -1039,7 +1039,10 @@ impl AppState {
         }
         self.forget_file();
         self.info.open(&path);
-        self.view.reset();
+        // The source view's look stays while it shows (M5.6).
+        if !crate::source_view::showing(self) {
+            self.view.reset();
+        }
         if let Some(player) = &self.player {
             player.open_streams(path, streams);
         }
@@ -1059,7 +1062,9 @@ impl AppState {
         self.forget_file();
         self.paired = Some((path.clone(), tracks));
         self.info.open(&path);
-        self.view.reset();
+        if !crate::source_view::showing(self) {
+            self.view.reset();
+        }
         self.open_camera_pair(path, tracks);
         self.reframe.span_reset();
     }
@@ -1913,12 +1918,25 @@ impl AppState {
             .as_ref()
             .is_some_and(|d| !d.selection.is_empty());
         let keyed = self.reframe.flat_output().is_some();
+        // The source view's cut onto the timeline (M5.6).
+        let source = crate::source_view::showing(self);
         type Item = (&'static str, &'static str, bool, fn(&mut AppState));
-        let items: [Item; 5] = [
-            ("Key the view", "Alt+K", keyed, AppState::key_view),
+        let items: [Item; 7] = [
+            (
+                "Key the view",
+                "Alt+K",
+                keyed && !source,
+                AppState::key_view,
+            ),
             ("Set in", "I", doc, AppState::set_in),
             ("Set out", "O", doc, AppState::set_out),
-            ("Add marker", "M", doc, AppState::add_marker),
+            ("Insert from the source", ",", source, |s| {
+                crate::insert::put_source(s, true);
+            }),
+            ("Overwrite from the source", ".", source, |s| {
+                crate::insert::put_source(s, false);
+            }),
+            ("Add marker", "M", doc && !source, AppState::add_marker),
             ("Delete keys", "Delete", selected, AppState::remove_selected),
         ];
         for (text, key, enabled, run) in items {
@@ -2070,6 +2088,15 @@ impl AppState {
         }
         if pressed(ui, Modifiers::SHIFT, Key::ArrowLeft) {
             self.jump(-1);
+        }
+        // In the source view `,` inserts and `.` overwrites its cut at the
+        // timeline's playhead (M5.6); elsewhere they step, as Left and
+        // Right do.
+        if source && pressed(ui, Modifiers::NONE, Key::Comma) {
+            crate::insert::put_source(self, true);
+        }
+        if source && pressed(ui, Modifiers::NONE, Key::Period) {
+            crate::insert::put_source(self, false);
         }
         if pressed(ui, Modifiers::NONE, Key::ArrowRight)
             || pressed(ui, Modifiers::NONE, Key::Period)
