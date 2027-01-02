@@ -361,7 +361,9 @@ impl ProjectFolder {
 
     /// Take the lock for writing `name`, waiting up to `wait` for another
     /// call that holds it. The GUI's hold is never waited for: it lasts
-    /// until Pat closes the project.
+    /// until Pat closes the project. But the GUI waits for its own, as for
+    /// a call's: its autosave worker finishing an op for a project the
+    /// window has let go of.
     pub fn lock(&self, name: &OsStr, by: By, wait: Duration) -> Result<ProjectLock, FolderError> {
         may_block("taking a project's lock");
         self.check_name(name)?;
@@ -408,7 +410,14 @@ impl ProjectFolder {
                 }
                 Err(TryLockError::WouldBlock) => {
                     let holder = read_holder(&mut file);
-                    let gui = holder.as_ref().is_some_and(|h| h.by == By::Gui);
+                    // To the window, its own hold is a moment's: its
+                    // autosave finishing a write or removal for a project
+                    // it has let go of (the M5.8 review's third finding).
+                    // It is waited for as a call's is.
+                    let own = by == By::Gui;
+                    let gui = holder
+                        .as_ref()
+                        .is_some_and(|h| h.by == By::Gui && !(own && h.pid == std::process::id()));
                     // A reader's look at the lock ([`ProjectFolder::holder`])
                     // holds it for a moment under a line a closed window
                     // left: the GUI's hold is refused once seen twice.
@@ -626,18 +635,37 @@ impl ProjectFolder {
         Ok(Some((meta, bytes)))
     }
 
-    /// A project's name is one name in the folder, short enough for the
-    /// names of its history and its autosave beside it (`.` + name +
-    /// `.autosave`, the longer) to fit in 255 bytes.
+    /// A project's name is one name in the folder, short enough for its
+    /// history's name beside it (`.` + name + `.history`) to fit in 255
+    /// bytes. Its autosave's name is a byte longer: [`autosave_fits`] says
+    /// whether it has one.
     fn check_name(&self, name: &OsStr) -> Result<(), FolderError> {
-        const ROOM: usize = 255 - ".".len() - ".autosave".len();
+        const ROOM: usize = 255 - ".".len() - ".history".len();
         if name.len() > ROOM {
             return Err(FolderError::Io {
                 path: self.path_of(name),
                 source: io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
-                        "a project's name may take at most {ROOM} bytes, so that its history and its autosave fit beside it"
+                        "a project's name may take at most {ROOM} bytes, so that its history fits beside it"
+                    ),
+                ),
+            });
+        }
+        Ok(())
+    }
+
+    /// [`ProjectFolder::check_name`], and room for the autosave's name
+    /// beside it too.
+    fn check_autosave_name(&self, name: &OsStr) -> Result<(), FolderError> {
+        self.check_name(name)?;
+        if !autosave_fits(name) {
+            return Err(FolderError::Io {
+                path: self.path_of(name),
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "the project's name is too long for an autosave beside it (at most {AUTOSAVE_ROOM} bytes)"
                     ),
                 ),
             });
@@ -809,7 +837,7 @@ impl ProjectFolder {
         _lock: &ProjectLock,
     ) -> Result<(), FolderError> {
         may_block("writing a project's autosave");
-        self.check_name(name)?;
+        self.check_autosave_name(name)?;
         let side = side(name, autosave::SIDE);
         self.refuse_link(&side)?;
         let text = self.text(project)?;
@@ -849,9 +877,20 @@ impl ProjectFolder {
     /// autosave, written by a newer build, a project that doesn't load).
     pub fn read_autosave(&self, name: &OsStr) -> Result<Option<Autosave>, String> {
         may_block("reading a project's autosave");
-        self.check_name(name).map_err(|e| e.to_string())?;
-        let side = side(name, autosave::SIDE);
-        let (_, bytes) = match self.read(&side, autosave::MAX_BYTES) {
+        self.check_autosave_name(name).map_err(|e| e.to_string())?;
+        self.read_copy(&side(name, autosave::SIDE))
+    }
+
+    /// The copy kept aside as `kept` ([`ProjectFolder::keep_autosave`]),
+    /// read and loaded as [`ProjectFolder::read_autosave`] reads one.
+    pub fn read_kept(&self, kept: &OsStr) -> Result<Autosave, String> {
+        may_block("reading an autosave kept aside");
+        self.read_copy(kept)?
+            .ok_or_else(|| format!("{} isn't there any more", self.path_of(kept).display()))
+    }
+
+    fn read_copy(&self, file: &OsStr) -> Result<Option<Autosave>, String> {
+        let (_, bytes) = match self.read(file, autosave::MAX_BYTES) {
             Ok(Some(found)) => found,
             Ok(None) => return Ok(None),
             Err(e) => return Err(e.to_string()),
@@ -869,11 +908,89 @@ impl ProjectFolder {
         }))
     }
 
+    /// Keep the autosave beside `name` aside, under `_lock`, the project's
+    /// lock the caller holds: renamed to [`kept_name`] with `stamp`, never
+    /// over a file there, so that the project's next autosave doesn't
+    /// take its place (D129: a copy not the project's holds work no file
+    /// holds). Its name in the folder.
+    pub fn keep_autosave(
+        &self,
+        name: &OsStr,
+        stamp: &str,
+        _lock: &ProjectLock,
+    ) -> Result<OsString, FolderError> {
+        may_block("keeping an autosave aside");
+        self.check_autosave_name(name)?;
+        let from = side(name, autosave::SIDE);
+        let to = kept_name(name, stamp);
+        if to.len() > 255 {
+            return Err(FolderError::Io {
+                path: self.path_of(&to),
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "the project's name is too long for a copy kept aside beside it",
+                ),
+            });
+        }
+        let renamed = rustix::fs::renameat_with(
+            &self.fd,
+            &from,
+            &self.fd,
+            &to,
+            rustix::fs::RenameFlags::NOREPLACE,
+        );
+        let renamed = match renamed {
+            // A filesystem without RENAME_NOREPLACE: nothing at the name,
+            // looked at first.
+            Err(Errno::INVAL) => {
+                match rustix::fs::statat(&self.fd, &to, AtFlags::SYMLINK_NOFOLLOW) {
+                    Err(Errno::NOENT) => rustix::fs::renameat(&self.fd, &from, &self.fd, &to),
+                    Ok(_) => Err(Errno::EXIST),
+                    Err(e) => Err(e),
+                }
+            }
+            r => r,
+        };
+        renamed.map_err(|e| self.refusal(&to, e))?;
+        if let Err(e) = crate::fs::sync_folder(&self.proc) {
+            tracing::warn!(
+                "{}'s autosave is kept aside, but its folder couldn't be flushed: {e}",
+                self.path_of(name).display()
+            );
+        }
+        Ok(to)
+    }
+
+    /// Remove the copy kept aside as `kept` beside `name`: whether it was
+    /// there. No lock is needed: nothing writes a copy kept aside, and the
+    /// window that keeps one aside removes it only once it has opened it
+    /// and the user let it go.
+    pub fn remove_kept(&self, name: &OsStr, kept: &OsStr) -> Result<bool, FolderError> {
+        may_block("removing an autosave kept aside");
+        self.check_name(name)?;
+        let mut prefix = side(name, autosave::SIDE);
+        prefix.push("-");
+        if !kept.as_bytes().starts_with(prefix.as_bytes()) {
+            return Err(FolderError::Io {
+                path: self.path_of(kept),
+                source: io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not a copy kept aside beside this project",
+                ),
+            });
+        }
+        match rustix::fs::unlinkat(&self.fd, kept, AtFlags::empty()) {
+            Ok(()) => Ok(true),
+            Err(Errno::NOENT) => Ok(false),
+            Err(e) => Err(self.refusal(kept, e)),
+        }
+    }
+
     /// Remove the autosave beside `name`, under `_lock`, the project's
     /// lock the caller holds: whether one was there.
     pub fn remove_autosave(&self, name: &OsStr, _lock: &ProjectLock) -> Result<bool, FolderError> {
         may_block("removing a project's autosave");
-        self.check_name(name)?;
+        self.check_autosave_name(name)?;
         let side = side(name, autosave::SIDE);
         match rustix::fs::unlinkat(&self.fd, &side, AtFlags::empty()) {
             Ok(()) => {
@@ -992,6 +1109,27 @@ pub fn side(name: &OsStr, what: &str) -> OsString {
     s.push(name);
     s.push(".");
     s.push(what);
+    s
+}
+
+/// The longest project name with room for its autosave's name beside it
+/// (`.` + name + `.autosave`, 255 bytes at most): a byte shorter than the
+/// longest project name, whose history's name is a byte shorter.
+pub const AUTOSAVE_ROOM: usize = 255 - ".".len() - ".autosave".len();
+
+/// Whether a project named `name` has room for an autosave beside it.
+/// Pure.
+pub fn autosave_fits(name: &OsStr) -> bool {
+    name.len() <= AUTOSAVE_ROOM
+}
+
+/// The name a copy not the project's is kept aside under beside it:
+/// `.<name>.autosave-<stamp>`, which no listing of autosaves takes for
+/// one. Pure.
+pub fn kept_name(name: &OsStr, stamp: &str) -> OsString {
+    let mut s = side(name, autosave::SIDE);
+    s.push("-");
+    s.push(stamp);
     s
 }
 
@@ -1176,19 +1314,44 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The longest name takes its autosave's name beside it (M5.8), a byte
-    /// longer than its history's.
+    /// The longest name, 246 bytes, takes its history's name beside it;
+    /// its autosave's name is a byte longer, so such a project opens,
+    /// locks and saves as before M5.8 and has no autosave (the M5.8
+    /// review's eleventh finding: the limit had moved to 245).
     #[test]
     fn a_name_too_long_for_its_history_is_refused() {
         let dir = temp_dir();
         let folder = ProjectFolder::open(&dir).unwrap();
-        let long = "x".repeat(246);
+        let long = "x".repeat(247);
         let e = folder
             .create(OsStr::new(&long), &project(), &History::new())
             .unwrap_err();
-        assert!(e.to_string().contains("at most 245 bytes"), "{e}");
+        assert!(e.to_string().contains("at most 246 bytes"), "{e}");
+        let name = OsStr::new(&long[1..]);
+        folder.create(name, &project(), &History::new()).unwrap();
+        let lock = folder.lock(name, By::Gui, Duration::ZERO).unwrap();
+        let loaded = folder.load(name).unwrap();
+        assert!(folder.holder(name).unwrap().is_some());
         folder
-            .create(OsStr::new(&long[1..]), &project(), &History::new())
+            .save(
+                name,
+                &loaded.project,
+                &History::new(),
+                Some(&loaded.identity),
+            )
+            .unwrap();
+        assert!(!autosave_fits(name));
+        let e = folder
+            .write_autosave(name, &loaded.project, &History::new(), None, 1, &lock)
+            .unwrap_err();
+        assert!(e.to_string().contains("too long for an autosave"), "{e}");
+        assert_eq!(folder.read_autosave(name).map(|a| a.is_none()).ok(), None);
+        let shorter = OsStr::new(&long[2..]);
+        assert!(autosave_fits(shorter));
+        folder.create(shorter, &project(), &History::new()).unwrap();
+        let lock = folder.lock(shorter, By::Gui, Duration::ZERO).unwrap();
+        folder
+            .write_autosave(shorter, &project(), &History::new(), None, 1, &lock)
             .unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1325,6 +1488,36 @@ mod tests {
         // The line the window left is no hold.
         assert_eq!(folder.holder(name).unwrap(), None);
         let _again = folder.lock(name, By::Mcp, Duration::ZERO).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The M5.8 review's third finding: the window's own hold, which its
+    /// autosave worker keeps for a moment after the window lets a project
+    /// go, is waited for when the window opens the project again; a
+    /// call's lock still isn't kept waiting by a GUI hold. Control: the
+    /// GUI hold still refuses an agent's lock, at once.
+    #[test]
+    fn the_window_waits_for_its_own_hold_a_moment() {
+        use spherecut_testkit::control::must_fail;
+        let dir = temp_dir();
+        let folder = ProjectFolder::open(&dir).unwrap();
+        let name = OsStr::new("a.spherecut");
+        let held = folder.lock(name, By::Gui, Duration::ZERO).unwrap();
+        let started = Instant::now();
+        must_fail(
+            "an agent's lock taken over the GUI's hold",
+            folder.lock(name, By::Mcp, Duration::from_secs(5)).is_ok(),
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+        let started = Instant::now();
+        let again = folder.lock(name, By::Gui, Duration::from_secs(5));
+        assert!(again.is_ok(), "{:?}", again.err());
+        assert!(started.elapsed() >= Duration::from_millis(100));
+        release.join().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

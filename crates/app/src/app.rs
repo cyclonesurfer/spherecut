@@ -1033,8 +1033,12 @@ impl SpherecutApp {
     pub fn take_threads(&mut self) -> Vec<JoinHandle<()>> {
         let s = &mut self.state;
         // A clean exit: the window's own copy of the open project goes
-        // (D129), after any write sent before it.
-        crate::autosave::let_go(s);
+        // (D129), after any write sent before it; but not the copy of
+        // changes the user wasn't asked about, by an exit that skipped
+        // "Save changes?" (the M5.8 review's twelfth finding).
+        if s.reframe.may_close || !s.reframe.doc.as_ref().is_some_and(crate::doc::Doc::dirty) {
+            crate::autosave::let_go(s);
+        }
         let mut threads = s.autosave.take_threads();
         threads.extend(s.recover.take_threads());
         threads.extend(s.relink.take_threads());

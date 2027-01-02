@@ -161,6 +161,9 @@ pub enum NoticeAction {
     /// The Relink window opened for the media whose file is missing
     /// (D129).
     Relink(spherecut_core::project::MediaId),
+    /// The copy beside the open project that wasn't its own, kept aside,
+    /// opened as an untitled project (D129).
+    OpenKept,
 }
 
 /// One banner.
@@ -594,6 +597,7 @@ impl Notices {
                                     NoticeAction::OpenMaster => OPEN_MASTER,
                                     NoticeAction::Recover => RECOVER_LIST,
                                     NoticeAction::Relink(_) => crate::relink::RELINK_ITEM,
+                                    NoticeAction::OpenKept => crate::recover::OPEN_KEPT,
                                 };
                                 if ui.small_button(label).clicked() {
                                     asked = Some(a);

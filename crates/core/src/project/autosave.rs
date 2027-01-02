@@ -103,38 +103,53 @@ pub enum Found {
     /// Made over the file as it is now, with changes past it: offered
     /// back.
     Newer(Box<Autosave>),
-    /// Made over an earlier state of the file, which holds as many
-    /// changes as the copy or more: most likely saved since, the copy's
-    /// removal missed. Not offered.
+    /// Made over an earlier state of the file, which the file provably
+    /// holds the copy's work past: its project is the copy's, or its
+    /// history holds the copy's steps. Most likely saved since, the copy's
+    /// removal missed. Not offered, and nothing lost when the project's
+    /// next autosave takes its place.
     Older { saved_ms: u64 },
     /// Made over another file, or none: another project's copy, an
     /// untitled project's, or this project's before something else
     /// changed the file (an agent, a text editor), which recovering it
-    /// would undo. Not offered, and left as it is.
+    /// would undo. Not offered, and kept aside, since its work is in no
+    /// file.
     Other {
         saved_ms: u64,
         /// The revision of the file it was made over, if any.
         base_revision: Option<u64>,
     },
-    /// There, but not an autosave this build reads, in words. Left as it
-    /// is.
+    /// There, but not an autosave this build reads, in words. Kept aside.
     Unreadable(String),
 }
 
 /// What `read` (the autosave beside a project file, read and loaded, or
 /// why it couldn't be) says against that file as it was loaded now,
-/// `identity` at `revision`.
-pub fn judge(read: Result<Option<Autosave>, String>, identity: &Identity, revision: u64) -> Found {
+/// `identity` holding `project`, with the history kept beside it, if one
+/// was. A copy not made over this file is older only where the file
+/// provably holds its work ([`descends`]): a revision counts steps, not
+/// where they came from, so an agent's edits after a crash reach the
+/// copy's revision without holding any of its changes.
+pub fn judge(
+    read: Result<Option<Autosave>, String>,
+    identity: &Identity,
+    project: &Project,
+    history: Option<&History>,
+) -> Found {
     let a = match read {
         Ok(None) => return Found::None,
         Ok(Some(a)) => a,
         Err(why) => return Found::Unreadable(why),
     };
+    let revision = project.revision();
     match &a.base {
         Some(b) if b.is(identity, revision) && a.project.revision() > revision => {
             Found::Newer(Box::new(a))
         }
-        Some(_) if a.project.revision() <= revision => Found::Older {
+        Some(b) if b.is(identity, revision) => Found::Older {
+            saved_ms: a.saved_ms,
+        },
+        Some(_) if descends(&a, project, history) => Found::Older {
             saved_ms: a.saved_ms,
         },
         base => Found::Other {
@@ -142,6 +157,59 @@ pub fn judge(read: Result<Option<Autosave>, String>, identity: &Identity, revisi
             base_revision: base.as_ref().map(|b| b.revision),
         },
     }
+}
+
+/// Whether the file holding `project`, with `history` beside it, holds
+/// the work of the copy `a`: its project is the copy's, or the history
+/// holds the steps the copy had done, in order, up to the last of them
+/// (as many of them as it kept, a history dropping its oldest steps
+/// first). Redo steps count: a save after undoing some still holds them.
+pub fn descends(a: &Autosave, project: &Project, history: Option<&History>) -> bool {
+    if project.same_content(&a.project) {
+        return true;
+    }
+    let done = &a.history.steps()[..a.history.cursor()];
+    let (Some(last), Some(h)) = (done.last(), history) else {
+        return false;
+    };
+    let steps = h.steps();
+    steps.iter().enumerate().any(|(j, s)| {
+        let n = (j + 1).min(done.len());
+        s == last && steps[j + 1 - n..=j] == done[done.len() - n..]
+    })
+}
+
+/// A time since the Unix epoch in milliseconds as the civil date and
+/// time in UTC: year, month (1 to 12), day (1 to 31), hours, minutes and
+/// seconds, proleptic Gregorian. Pure.
+pub fn civil(ms: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let secs = ms / 1000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    let in_day = u32::try_from(secs % 86_400).unwrap_or(0);
+    (
+        y,
+        u32::try_from(m).unwrap_or(1),
+        u32::try_from(d).unwrap_or(1),
+        in_day / 3600,
+        in_day % 3600 / 60,
+        in_day % 60,
+    )
+}
+
+/// The stamp a copy kept aside is named by, its time in UTC:
+/// `20270102T140530Z`. Pure.
+pub fn stamp(ms: u64) -> String {
+    let (y, m, d, h, min, s) = civil(ms);
+    format!("{y:04}{m:02}{d:02}T{h:02}{min:02}{s:02}Z")
 }
 
 #[derive(Serialize)]

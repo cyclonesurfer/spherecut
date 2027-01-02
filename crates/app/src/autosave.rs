@@ -27,7 +27,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use spherecut_core::project::autosave::Base;
-use spherecut_core::project::folder::{By, ProjectFolder, ProjectLock};
+use spherecut_core::project::folder::{
+    AUTOSAVE_ROOM, By, ProjectFolder, ProjectLock, autosave_fits,
+};
 use spherecut_core::project::{History, Project};
 use spherecut_media::doctor::Severity;
 
@@ -86,6 +88,10 @@ pub(crate) enum To {
         name: OsString,
         lock: Option<Arc<ProjectLock>>,
     },
+    /// A copy kept aside as `name` beside the project file `project`
+    /// (recovery keeps one that isn't the project's), for a removal only,
+    /// which needs no lock.
+    Kept { project: PathBuf, name: OsString },
 }
 
 /// What the worker is asked to do.
@@ -102,6 +108,10 @@ enum Op {
     Remove {
         to: To,
     },
+    /// The worker held until the test lets it go, so that a test sends
+    /// ops behind one under way.
+    #[cfg(test)]
+    Hold(Receiver<()>),
 }
 
 /// What became of an op.
@@ -142,8 +152,10 @@ impl Worker {
 }
 
 /// The worker's loop: each op in the order sent, until the window lets
-/// the sender go. It holds an untitled project's lock from its first
-/// write until its removal.
+/// the sender go, every op sent before then done even once no one takes
+/// the outcomes (the M5.8 review's second finding: a clean exit's removal
+/// was lost behind a write under way). It holds an untitled project's
+/// lock from its first write until its removal.
 #[expect(
     clippy::disallowed_methods,
     reason = "the autosave worker waits for its next op, off the UI thread"
@@ -168,10 +180,15 @@ fn work(ops: &Receiver<Op>, out: &Sender<Outcome>) {
                 }
                 Outcome::Removed
             }
+            #[cfg(test)]
+            Op::Hold(until) => {
+                let _ = until.recv();
+                Outcome::Removed
+            }
         };
-        if out.send(outcome).is_err() {
-            break;
-        }
+        // The window gone (a clean exit), the outcome is no one's: the
+        // ops behind it are still done.
+        let _ = out.send(outcome);
     }
 }
 
@@ -216,6 +233,7 @@ fn write(
                 .write_autosave(name, project, history, None, now, &lock)
                 .map_err(|e| e.to_string())
         }
+        To::Kept { .. } => Err("a copy kept aside is never written".to_owned()),
     }
 }
 
@@ -267,6 +285,13 @@ fn remove(to: To, untitled: &mut HashMap<OsString, Arc<ProjectLock>>) -> Result<
                 Err(_) => Ok(()),
             }
         }
+        To::Kept { project, name } => {
+            let (folder, file) = ProjectFolder::of_file(&project).map_err(|e| e.to_string())?;
+            folder
+                .remove_kept(&file, &name)
+                .map(drop)
+                .map_err(|e| e.to_string())
+        }
     }
 }
 
@@ -306,6 +331,13 @@ pub struct Autosaver {
     owned: bool,
     /// The window had the keyboard focus last pass.
     focused: bool,
+    /// A project file beside which a copy that isn't the project's sits,
+    /// not kept aside: nothing is written over it or removes it.
+    foreign: Option<PathBuf>,
+    /// A copy kept aside beside a project file that the open project was
+    /// recovered from, the window's own: the project file and its name
+    /// there. Save, a clean exit and a close remove it.
+    kept: Option<(PathBuf, OsString)>,
 }
 
 impl Default for Autosaver {
@@ -323,6 +355,8 @@ impl Default for Autosaver {
             untitled_lock: None,
             owned: false,
             focused: true,
+            foreign: None,
+            kept: None,
         }
     }
 }
@@ -359,6 +393,7 @@ impl Autosaver {
         self.untitled = None;
         self.untitled_lock = None;
         self.owned = false;
+        self.kept = None;
     }
 
     fn send(&mut self, op: Op) {
@@ -376,6 +411,7 @@ impl Autosaver {
     /// The removal of this project's copy, where it is the window's own,
     /// sent: `path` and `lock` are the project file's, if it has one.
     fn remove_own(&mut self, path: Option<&Path>, lock: Option<Arc<ProjectLock>>) {
+        self.remove_kept();
         if !self.owned {
             return;
         }
@@ -414,6 +450,29 @@ impl Autosaver {
         }
     }
 
+    /// The copy kept aside as `name` beside the project file `project`,
+    /// which the open project was recovered from: the window's own from
+    /// now on, removed by Save, a clean exit and a close.
+    pub(crate) fn adopt_kept(&mut self, project: PathBuf, name: OsString) {
+        self.kept = Some((project, name));
+    }
+
+    /// The copy kept aside that the open project came from, removed.
+    fn remove_kept(&mut self) {
+        if let Some((project, name)) = self.kept.take() {
+            self.send(Op::Remove {
+                to: To::Kept { project, name },
+            });
+        }
+    }
+
+    /// Beside the project file at `path` sits a copy that isn't the
+    /// project's and couldn't be kept aside: nothing of this window's is
+    /// written over it or removes it.
+    pub(crate) fn foreign(&mut self, path: &Path) {
+        self.foreign = Some(path.to_path_buf());
+    }
+
     /// A copy found and let go of, as recovery's Discard asks: removed in
     /// order with the window's other writes and removals.
     pub(crate) fn discard(&mut self, to: To) {
@@ -442,6 +501,16 @@ fn failed_notice(why: &str) -> Notice {
         "{}; tried again in a minute, and Save keeps them",
         crate::stitch::drawable(why)
     ))
+}
+
+/// The notice for a project the window doesn't copy at all, once.
+fn skipped_notice(why: &str) -> Notice {
+    Notice::new(
+        NoticeKind::Autosave,
+        Severity::Warning,
+        "Unsaved changes aren't autosaved",
+    )
+    .impact(format!("{why}; Save keeps them"))
 }
 
 /// The autosave, once a pass: the worker's outcomes taken, and a copy of
@@ -491,6 +560,30 @@ pub(crate) fn tick_at(s: &mut AppState, focus_lost: bool) {
     a.sent = Some(revision);
     let to = match &doc.path {
         Some(path) => {
+            // A name with no room for the copy's beside it (the M5.8
+            // review's eleventh finding), or a copy there that isn't the
+            // project's and couldn't be kept aside: no copy at all.
+            let skipped = if !path.file_name().is_some_and(autosave_fits) {
+                Some(format!(
+                    "the project's name is longer than the {AUTOSAVE_ROOM} bytes that leave room \
+                     for an autosave beside it"
+                ))
+            } else if a.foreign.as_deref() == Some(path.as_path()) {
+                Some(
+                    "an autosave that isn't this project's is where its autosave goes, and \
+                     couldn't be kept aside"
+                        .to_owned(),
+                )
+            } else {
+                None
+            };
+            if let Some(why) = skipped {
+                if !a.failed {
+                    a.failed = true;
+                    s.notices.push(skipped_notice(&why));
+                }
+                return;
+            }
             let Some(lock) = doc.lock.clone() else {
                 if !a.failed {
                     a.failed = true;
@@ -582,7 +675,9 @@ fn poll(s: &mut AppState) {
 /// the one beside the file it was saved from before (`was`). Changes
 /// made since the save began are copied afresh.
 pub(crate) fn saved(s: &mut AppState, was: Option<&Path>, path: &Path, lock: Arc<ProjectLock>) {
+    let dirty = s.reframe.doc.as_ref().is_some_and(crate::doc::Doc::dirty);
     let a = &mut s.autosave;
+    a.remove_kept();
     if was != Some(path) {
         a.remove_own(was, None);
     }
@@ -590,7 +685,13 @@ pub(crate) fn saved(s: &mut AppState, was: Option<&Path>, path: &Path, lock: Arc
     a.untitled = None;
     a.untitled_lock = None;
     a.sent = None;
-    a.due = None;
+    // Changes made while the save ran are copied again at once, after the
+    // removal, which may take a copy of them with it (the M5.8 review's
+    // tenth finding).
+    a.due = dirty.then(|| a.now());
+    if a.foreign.as_deref() == Some(path) {
+        return;
+    }
     a.send(Op::Remove {
         to: To::Beside {
             path: path.to_path_buf(),
@@ -609,4 +710,83 @@ pub(crate) fn let_go(s: &mut AppState) {
     let path = doc.path.clone();
     let lock = doc.lock.clone();
     s.autosave.remove_own(path.as_deref(), lock);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spherecut_core::project::{
+        Caps, Fingerprint, Media, MediaId, MediaVideo, Project, Source, Stabilize,
+    };
+    use spherecut_core::time::{FrameRate, Time};
+
+    /// A media entry whose file needn't be there.
+    fn media() -> Media {
+        Media {
+            id: MediaId::NEW,
+            path: "/clips/a.mp4".into(),
+            fingerprint: Fingerprint {
+                bytes: 1,
+                head: "0000000000000000".into(),
+            },
+            video: MediaVideo {
+                stream: 0,
+                width: 1024,
+                height: 512,
+                rate: FrameRate::FPS_30,
+                duration: Time::from_secs(10),
+            },
+            source: Source::default(),
+            caps: Caps::default(),
+            stabilize: Stabilize::default(),
+        }
+    }
+
+    /// The M5.8 review's second finding: at a clean exit the window lets
+    /// the worker's channels go at once, and ops sent before then still
+    /// happen. Here a removal waits behind an op under way (a large
+    /// history's write, which the reviewer's run had), held until the
+    /// channels are gone; the copy is removed all the same. It fails with
+    /// the worker that stopped at the first outcome no one took.
+    #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test writes a project and joins the worker, off any UI thread"
+    )]
+    fn ops_sent_before_a_clean_exit_are_done_after_it() {
+        let dir = std::env::temp_dir().join(format!(
+            "spherecut-app-autosave-exit-{}-{}",
+            std::process::id(),
+            spherecut_core::project::autosave::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let name = OsStr::new("trip.spherecut");
+        let folder = ProjectFolder::open(&dir).unwrap();
+        let project = Project::untitled(media(), crate::doc::INITIAL_VIEW).unwrap();
+        folder.create(name, &project, &History::new()).unwrap();
+        let lock = folder.lock(name, By::Gui, Duration::ZERO).unwrap();
+        folder
+            .write_autosave(name, &project, &History::new(), None, 1, &lock)
+            .unwrap();
+        drop(lock);
+        let side = dir.join(".trip.spherecut.autosave");
+        assert!(side.exists());
+
+        let mut a = Autosaver::default();
+        let (go, hold) = mpsc::channel();
+        a.send(Op::Hold(hold));
+        a.send(Op::Remove {
+            to: To::Beside {
+                path: dir.join(name),
+                lock: None,
+            },
+        });
+        let threads = a.take_threads();
+        go.send(()).unwrap();
+        for t in threads {
+            t.join().unwrap();
+        }
+        assert!(!side.exists(), "the copy after the exit");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -27,10 +27,11 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use spherecut_app::SpherecutApp;
 use spherecut_app::autosave::INTERVAL;
-use spherecut_app::notices::NoticeKind;
-use spherecut_app::recover::{DISCARD, RECOVER, RECOVER_FROM};
+use spherecut_app::notices::{NoticeAction, NoticeKind};
+use spherecut_app::recover::{DISCARD, OPEN_KEPT, RECOVER, RECOVER_FROM};
 use spherecut_app::relink::{RELINK_BUTTON, RELINK_FOUND, RELINK_ITEM, RELINK_PATH, RELINK_STEP};
 use spherecut_core::project::autosave::{Base, now_ms};
+use spherecut_core::project::folder::{AUTOSAVE_ROOM, Kept, Loaded};
 use spherecut_core::project::{
     By, Edit, History, INITIAL_VIEW, Origin, Project, ProjectFolder, ProjectLock,
 };
@@ -56,14 +57,19 @@ fn folder(tag: &str) -> PathBuf {
 /// A project of the grid clip saved as `trip.spherecut` in `dir`, as the
 /// window would have saved it.
 fn project_file(dir: &Path) -> PathBuf {
+    project_named(dir, "trip.spherecut")
+}
+
+/// [`project_file`] saved as `name`.
+fn project_named(dir: &Path, name: &str) -> PathBuf {
     let media =
         spherecut_app::media_bin::media_of(&FfmpegBackend::new(), common::grid_clip()).unwrap();
     let project = Project::untitled(media, INITIAL_VIEW).unwrap();
     ProjectFolder::open(dir)
         .unwrap()
-        .create(OsStr::new("trip.spherecut"), &project, &History::new())
+        .create(OsStr::new(name), &project, &History::new())
         .unwrap();
-    dir.join("trip.spherecut")
+    dir.join(name)
 }
 
 /// A window on `open`, its harness small, as the other window tests
@@ -145,6 +151,48 @@ fn with_window_lock(h: &H, path: &Path, write: impl FnOnce(&ProjectFolder, &OsSt
         .expect("the window's lock");
     let (folder, file) = ProjectFolder::of_file(path).unwrap();
     write(&folder, &file, &lock);
+}
+
+/// A copy of the project at `path` as a window that crashed left it,
+/// written under the window's lock: renamed `name` as one step over the
+/// file as it was `first` loaded, with its history then, just now.
+fn crash_copy_locked(h: &H, path: &Path, first: &Loaded, name: &str) -> Project {
+    let mut p = first.project.clone();
+    let mut hist = match &first.history {
+        Kept::Kept(hist) => hist.clone(),
+        _ => History::new(),
+    };
+    core_rename(&mut p, &mut hist, name);
+    let base = Base::of(&first.identity, first.project.revision());
+    with_window_lock(h, path, |folder, file, lock| {
+        folder
+            .write_autosave(file, &p, &hist, Some(&base), now_ms(), lock)
+            .unwrap();
+    });
+    p
+}
+
+/// The names in `dir`, sorted.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test's listing of a folder, between steps"
+)]
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The copies kept aside beside `dir`'s `trip.spherecut`.
+fn kept_copies(dir: &Path) -> Vec<PathBuf> {
+    names_in(dir)
+        .into_iter()
+        .filter(|n| n.starts_with(".trip.spherecut.autosave-"))
+        .map(|n| dir.join(n))
+        .collect()
 }
 
 /// The project at `path` opened again, the one open let go of.
@@ -230,6 +278,14 @@ fn bytes(path: &Path) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
+/// The window closed with unsaved changes, "Don't save" answered, as a
+/// clean exit with changes goes.
+fn quit_unsaved(h: &mut H) {
+    assert!(!h.state_mut().state.close_requested(), "asked first");
+    h.state_mut().state.answer_confirm(false);
+    assert!(h.state().state.reframe.may_close);
+}
+
 /// A clean exit, as `on_exit` makes it: the jobs' threads taken and
 /// joined, as `run` joins them after the event loop.
 #[expect(
@@ -295,13 +351,75 @@ fn changes_are_copied_after_the_interval_and_on_focus_loss() {
     assert!(!side.exists(), "the copy after Save");
     assert_ne!(bytes(&path), before, "saved");
 
-    // Changed again and copied, then a clean exit.
+    // Changed again and copied, then a clean exit, "Don't save" answered.
     rename(&mut h, "Three");
     lose_focus(&mut h);
     common::step_until(&mut h, WAIT, "the copy after Save", |_| side.exists());
     settle(&mut h);
+    quit_unsaved(&mut h);
     exit(&mut h);
     assert!(!side.exists(), "the copy after a clean exit");
+}
+
+/// The M5.8 review's eleventh, tenth and twelfth findings. A project
+/// whose name, 246 bytes, leaves no room for an autosave beside it opens,
+/// locks and saves as before M5.8, and says once that its changes aren't
+/// autosaved, writing none. Changes made while a save runs are copied
+/// again at once after it, the clock not moved, not an interval later.
+/// And an exit that skipped "Save changes?" leaves the copy of the
+/// changes it wasn't asked about. Control: the project is dirty at that
+/// exit, so the copy is one an asked exit would remove (the first test).
+#[test]
+fn a_long_name_a_save_under_way_and_an_unasked_exit() {
+    let dir = folder("autosave-save");
+    let long = format!("{}.spherecut", "x".repeat(246 - ".spherecut".len()));
+    assert_eq!(long.len(), AUTOSAVE_ROOM + 1);
+    let long_path = project_named(&dir, &long);
+    let mut h = window(&long_path);
+    until_open_or_offered(&mut h, &long_path);
+    rename(&mut h, "Long");
+    lose_focus(&mut h);
+    ahead(&mut h, INTERVAL + Duration::from_secs(1));
+    h.step();
+    settle(&mut h);
+    let notice = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::Autosave)
+        .cloned()
+        .expect("the long name's notice");
+    assert!(notice.what.contains("aren't autosaved"), "{notice:?}");
+    assert!(notice.impact.contains("longer than"), "{notice:?}");
+    let names = names_in(&dir);
+    assert!(names.iter().all(|n| !n.contains(".autosave")), "{names:?}");
+    h.state_mut().state.save();
+    common::step_until(&mut h, WAIT, "the long name's save", |a| {
+        !a.state.reframe.saving() && !a.state.reframe.doc.as_ref().unwrap().dirty()
+    });
+
+    // A change made while the save runs.
+    let path = project_file(&dir);
+    reopen(&mut h, &path);
+    rename(&mut h, "One");
+    h.state_mut().state.save();
+    rename(&mut h, "Two");
+    let r = revision(&h);
+    common::step_until(&mut h, WAIT, "the save", |a| !a.state.reframe.saving());
+    assert!(h.state().state.reframe.doc.as_ref().unwrap().dirty());
+    common::step_until(&mut h, WAIT, "the changes since the save copied", |_| {
+        beside(&path).is_some_and(|a| a.project.revision() == r)
+    });
+    settle(&mut h);
+
+    // An exit that didn't ask.
+    must_fail(
+        "the project clean at the exit",
+        !h.state().state.reframe.doc.as_ref().unwrap().dirty(),
+    );
+    exit(&mut h);
+    let copy = beside(&path).expect("the copy after an exit that didn't ask");
+    assert_eq!(copy.project.revision(), r);
 }
 
 /// An untitled project's copy goes in the config folder's `autosave/`,
@@ -373,6 +491,7 @@ fn an_untitled_copy_goes_to_the_config_folder_and_a_failure_is_said_once() {
     // The window holds its lock.
     assert!(folder.holder(&name).unwrap().is_some());
     // A clean exit removes it and its lock file.
+    quit_unsaved(&mut h);
     exit(&mut h);
     assert!(!side.exists());
     assert!(folder.autosaved().unwrap().is_empty());
@@ -459,17 +578,10 @@ fn a_crashs_copy_is_offered_and_recovered_or_discarded() {
     assert!(!side.exists(), "the copy after Discard");
     assert_eq!(bytes(&path), saved, "the project file");
 
-    // A copy over the file as it first was, with fewer changes than the
-    // file holds now: not offered, nothing said, left.
-    with_window_lock(&h, &path, |folder, file, lock| {
-        let mut p = first.project.clone();
-        let mut hist = History::new();
-        core_rename(&mut p, &mut hist, "Older");
-        let base = Base::of(&first.identity, first.project.revision());
-        folder
-            .write_autosave(file, &p, &hist, Some(&base), now_ms(), lock)
-            .unwrap();
-    });
+    // The first crash's copy again, over the file as it first was: the
+    // file holds its step now, so it is older, not offered, nothing said,
+    // left for the next autosave to take its place.
+    let _ = crash_copy_locked(&h, &path, &first, "Crashed");
     let older = bytes(&side);
     reopen(&mut h, &path);
     assert!(!h.state().state.recover.offered(), "an older copy offered");
@@ -483,23 +595,28 @@ fn a_crashs_copy_is_offered_and_recovered_or_discarded() {
     settle(&mut h);
     assert_eq!(bytes(&side), older, "the older copy left as it is");
 
-    // An untitled project's copy, and one that can't be read: refused in
-    // words, left as they are.
+    // A copy over the file as it first was whose step the file doesn't
+    // hold (the M5.8 review's first finding: its revision the file has
+    // passed), an untitled project's copy, and one that can't be read:
+    // refused in words and kept aside under their times, where the
+    // project's autosaves don't reach them; the two that read are offered
+    // to open as untitled projects.
     for (what, words) in [
+        ("passed", "isn't this project's"),
         ("untitled", "isn't this project's"),
         ("junk", "can't be read"),
     ] {
-        if what == "untitled" {
-            with_window_lock(&h, &path, |folder, file, lock| {
+        match what {
+            "passed" => drop(crash_copy_locked(&h, &path, &first, "Passed")),
+            "untitled" => with_window_lock(&h, &path, |folder, file, lock| {
                 let mut p = folder.load(file).unwrap().project;
                 let mut hist = History::new();
                 core_rename(&mut p, &mut hist, "Another");
                 folder
                     .write_autosave(file, &p, &hist, None, now_ms(), lock)
                     .unwrap();
-            });
-        } else {
-            std::fs::write(&side, b"{\"format\": \"not this\"}").unwrap();
+            }),
+            _ => std::fs::write(&side, b"{\"format\": \"not this\"}").unwrap(),
         }
         let left = bytes(&side);
         reopen(&mut h, &path);
@@ -512,10 +629,46 @@ fn a_crashs_copy_is_offered_and_recovered_or_discarded() {
             .cloned()
             .unwrap_or_else(|| panic!("{what}'s notice"));
         assert!(notice.what.contains(words), "{notice:?}");
-        assert!(notice.impact.contains("left as it is"), "{notice:?}");
-        settle(&mut h);
-        assert_eq!(bytes(&side), left, "{what} left as it is");
+        assert!(
+            notice.impact.contains("kept beside the project as"),
+            "{notice:?}"
+        );
+        assert!(!side.exists(), "{what} where the next autosave goes");
+        let kept = kept_copies(&dir);
+        assert_eq!(kept.len(), 1, "{what}: {kept:?}");
+        assert_eq!(bytes(&kept[0]), left, "{what} kept as it was");
         assert!(!h.state().state.reframe.doc.as_ref().unwrap().dirty());
+        if what == "junk" {
+            assert_eq!(notice.action, None);
+            std::fs::remove_file(&kept[0]).unwrap();
+            continue;
+        }
+        assert_eq!(notice.action, Some(NoticeAction::OpenKept));
+        // Open as untitled: the copy's project, unsaved, with no file.
+        h.step();
+        h.get_by_label(OPEN_KEPT).click();
+        common::step_until(&mut h, WAIT, "the kept copy opened", |a| {
+            a.state
+                .reframe
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.path.is_none())
+        });
+        let doc = h.state().state.reframe.doc.as_ref().unwrap();
+        assert!(doc.dirty(), "{what}: opened as unsaved work");
+        let name = if what == "passed" {
+            "Passed"
+        } else {
+            "Another"
+        };
+        assert_eq!(sequence_name(&h), name);
+        // It is the window's own now: let go of with "Don't save", it
+        // goes.
+        h.state_mut().state.open(path.clone());
+        h.state_mut().state.answer_confirm(false);
+        until_open_or_offered(&mut h, &path);
+        settle(&mut h);
+        assert!(kept_copies(&dir).is_empty(), "{what} kept after Don't save");
     }
 
     // Control: a copy over the file as it is now, in the same place.
@@ -642,6 +795,7 @@ fn untitled_copies_left_by_a_crash_are_listed_at_start() {
     assert!(!lock_file(&second).exists(), "the discarded copy's lock");
 
     // A clean exit removes the recovered copy, and leaves the held one.
+    quit_unsaved(&mut h);
     exit(&mut h);
     assert!(!side(&first).exists(), "the recovered copy after exit");
     assert!(side(&held).exists());

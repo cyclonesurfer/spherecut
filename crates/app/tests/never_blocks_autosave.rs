@@ -196,6 +196,25 @@ fn named(h: &H) -> String {
         .unwrap_or_default()
 }
 
+/// The revision of the copy beside the project at `path`, read on a
+/// thread of its own, since the test's is marked.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a test reads the copy on a thread of its own and waits for it, between steps"
+)]
+fn copied_revision(path: &Path) -> Option<u64> {
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        let (folder, name) = ProjectFolder::of_file(&path).unwrap();
+        folder
+            .read_autosave(&name)
+            .unwrap()
+            .map(|a| a.project.revision())
+    })
+    .join()
+    .unwrap()
+}
+
 #[test]
 fn autosave_recovery_and_relinking_never_hold_the_ui_thread() {
     let dir = common::tmp().join("nb-autosave");
@@ -252,10 +271,22 @@ fn autosave_recovery_and_relinking_never_hold_the_ui_thread() {
     let input = h.input_mut();
     input.focused = true;
     input.events.push(egui::Event::WindowFocused(true));
+    // The copy is the one of the change since the interval's (the M5.8
+    // review's sixteenth nit: the interval's copy was there already).
+    let again = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .revision();
     until(&mut h, "the copy on focus loss", |h| {
         !h.state().state.autosave.pending()
     });
     assert!(side.exists());
+    assert_eq!(copied_revision(&path), Some(again));
 
     // One clip relinked, the other found beside it.
     until(&mut h, "the offline clip", |h| {

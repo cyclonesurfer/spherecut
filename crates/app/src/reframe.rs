@@ -96,9 +96,10 @@ pub enum Pending {
     Open(PathBuf),
     Close,
     Quit,
-    /// Recover an untitled project's copy a crash left in the config
-    /// folder, by its name there (D129).
-    Recover(std::ffi::OsString),
+    /// Open a copy a crash left as an untitled project: an untitled
+    /// project's in the config folder, or one kept aside beside a project
+    /// file (D129).
+    Recover(crate::recover::Which),
 }
 
 /// The Save as window's folder and name.
@@ -139,7 +140,9 @@ struct Saving {
 /// A project file opened: the project, the history found beside it,
 /// what the file was, its lock (none in a folder the window can't write)
 /// and its media's status; and what the autosave beside it is (D129),
-/// with its project's media's status where it is offered.
+/// with its project's media's status where it is offered, and where a
+/// copy that isn't the project's was kept aside: its name beside the
+/// project, or why it couldn't be (none where it wasn't tried).
 #[derive(Debug)]
 pub(crate) struct Opened {
     pub(crate) project: Project,
@@ -149,6 +152,7 @@ pub(crate) struct Opened {
     pub(crate) status: Vec<MediaStatus>,
     pub(crate) autosave: Found,
     pub(crate) autosave_status: Vec<MediaStatus>,
+    pub(crate) kept: Option<Result<std::ffi::OsString, String>>,
 }
 
 type Loaded = Result<Opened, String>;
@@ -420,14 +424,36 @@ fn open_file(path: &Path) -> Loaded {
     let status = file::media_status(&loaded.project);
     // The copy a crash left beside it, judged against the file as it is
     // now (D129), and its media's status should it be recovered.
+    let history = match &loaded.history {
+        Kept::Kept(h) => Some(h),
+        _ => None,
+    };
     let found = autosave::judge(
         folder.read_autosave(&name),
         &loaded.identity,
-        loaded.project.revision(),
+        &loaded.project,
+        history,
     );
     let autosave_status = match &found {
         Found::Newer(a) => file::media_status(&a.project),
         _ => Vec::new(),
+    };
+    // One that isn't the project's holds work no file holds: kept aside
+    // under its time, where the project's next autosave doesn't reach it
+    // (the M5.8 review's first finding). Without the lock the window
+    // writes nothing beside the project, so it is left where it is.
+    let stamp = match &found {
+        Found::Other { saved_ms, .. } => Some(autosave::stamp(*saved_ms)),
+        Found::Unreadable(_) => Some(autosave::stamp(autosave::now_ms())),
+        _ => None,
+    };
+    let kept = match (stamp, &lock) {
+        (Some(stamp), Some(lock)) => Some(
+            folder
+                .keep_autosave(&name, &stamp, lock)
+                .map_err(|e| e.to_string()),
+        ),
+        _ => None,
     };
     Ok(Opened {
         project: loaded.project,
@@ -437,6 +463,7 @@ fn open_file(path: &Path) -> Loaded {
         status,
         autosave: found,
         autosave_status,
+        kept,
     })
 }
 
@@ -637,10 +664,10 @@ impl AppState {
                 self.reframe.may_close = true;
                 self.reframe.quit = true;
             }
-            Pending::Recover(name) => {
+            Pending::Recover(which) => {
                 self.drop_doc();
                 self.close_media();
-                crate::recover::recover_untitled(self, name);
+                crate::recover::recover_copy(self, which);
             }
         }
     }
@@ -932,6 +959,7 @@ impl AppState {
                 }
             }
             NoticeAction::Recover => crate::recover::open_window(self),
+            NoticeAction::OpenKept => crate::recover::ask_kept(self),
             NoticeAction::Relink(media) => crate::relink::open_window(self, media),
         }
     }
