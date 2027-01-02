@@ -477,6 +477,28 @@ impl AudioClock {
     pub fn ready(&self, ahead: Duration) -> bool {
         self.0.ready(ahead, Instant::now())
     }
+
+    /// A new epoch from the time shown at `at`, running or paused as
+    /// before, as a [`set`](Clock::set) to that time would start, but
+    /// even when paused there already: the audio queued for the old
+    /// epoch is dropped, and the decoder fills the ring again from the
+    /// time. For a producer whose audio changed under the playhead (a
+    /// sequence edited, m5-plan amendment 4). The callback is as before.
+    pub fn restart(&self, at: Instant) {
+        let now = self.0.nanos(at);
+        self.0.update(|s| {
+            let t = s.shown(now);
+            State {
+                epoch: s.epoch + 1,
+                base: t,
+                seek: t,
+                audio: false,
+                wall: now,
+                ..s
+            }
+        });
+        self.0.wake();
+    }
 }
 
 impl Clock for AudioClock {
@@ -560,6 +582,23 @@ impl fmt::Debug for AudioClock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_starts_an_epoch_where_a_set_to_the_time_paused_there_does_not() {
+        let now = Instant::now();
+        let (out, sink, _dev) = crate::FakeAudioDevice::new(crate::FakeConfig::default(), now);
+        let clock = out.clock();
+        let t = time_of(7, 2);
+        clock.set(t, now);
+        let epoch = sink.want().epoch;
+        clock.set(t, now);
+        clock.pause(now);
+        assert_eq!(sink.want().epoch, epoch);
+        clock.restart(now);
+        let want = sink.want();
+        assert_eq!((want.epoch, want.at), (epoch + 1, t));
+        assert!(!clock.is_running());
+    }
 
     #[test]
     fn samples_round_to_the_nearest_nanosecond() {
