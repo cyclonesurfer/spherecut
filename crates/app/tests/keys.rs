@@ -97,6 +97,20 @@ fn one_pass(h: &mut H, keys: &[egui::Key]) {
     step(h);
 }
 
+/// Steps until `time` reads less than it did at the step before: a play
+/// forward gone round its loop. On a loaded box a pass can come only
+/// after the play has passed back over the loop's first frames, so a
+/// wait for those alone could miss them.
+fn until_round(h: &mut H, what: &str, time: impl Fn(&H) -> Option<Time>) {
+    let was = std::cell::Cell::new(time(h));
+    until(h, what, |h| {
+        let t = time(h);
+        let round = matches!((was.get(), t), (Some(a), Some(b)) if b < a);
+        was.set(t.or(was.get()));
+        round
+    });
+}
+
 /// Steps until `done`, at most 10 s.
 fn until(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
     let began = Instant::now();
@@ -118,10 +132,12 @@ fn jkl_shuttles_a_clip_both_ways_steps_with_k_held_and_creeps_at_a_quarter() {
     let mut h: H = common::harness(SpherecutApp::new(parts), &rs, [960.0, 600.0], 1.0);
     common::until_shown(&mut h, &rs);
 
-    // L: 1, then doubling to 8, and no further.
+    // L: 1, then doubling to 8, and no further. Each press in one pass
+    // from the start: at 8x the three seconds last 0.375 s, which a
+    // loaded box's passes could see to the end, where the play stops.
     for want in [1, 2, 4, 8, 8] {
-        h.key_press(egui::Key::L);
-        step(&mut h);
+        h.state_mut().state.seek(at(0), SeekMode::Exact);
+        one_pass(&mut h, &[egui::Key::L]);
         assert_eq!(transport(&h), (r(want, 1), true), "L to {want}");
     }
     step(&mut h);
@@ -335,10 +351,9 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     until(&mut h, "frame 0", |h| {
         h.state().state.sequence_time() == Some(at(0))
     });
-    // L twice: forward at 2; K: stopped at 1.
-    h.key_press(egui::Key::L);
-    h.key_press(egui::Key::L);
-    step(&mut h);
+    // L twice (in one pass: at 2 the sequence lasts 0.4 s): forward at
+    // 2; K: stopped at 1.
+    one_pass(&mut h, &[egui::Key::L, egui::Key::L]);
     assert_eq!(wanted(&h), (r(2, 1), true));
     h.key_press(egui::Key::K);
     step(&mut h);
@@ -370,9 +385,7 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     until(&mut h, "past frame 13", |h| {
         h.state().state.sequence_time().is_some_and(|t| t >= at(13))
     });
-    until(&mut h, "round to In", |h| {
-        h.state().state.sequence_time().is_some_and(|t| t < at(12))
-    });
+    until_round(&mut h, "round to In", |h| h.state().state.sequence_time());
     assert!(h.state().state.play_wanted(), "the loop stopped");
     assert!(h.state().state.sequence_time().unwrap() >= at(10));
     h.key_press(egui::Key::K);
@@ -443,8 +456,8 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     until(&mut h, "the source past frame 5", |h| {
         source_frame(h).is_some_and(|k| k >= 5)
     });
-    until(&mut h, "the source round to its In", |h| {
-        source_frame(h).is_some_and(|k| k < 5)
+    until_round(&mut h, "the source round to its In", |h| {
+        spherecut_app::source_view::at(&h.state().state)
     });
     assert!(h.state().state.play_wanted(), "the source's loop stopped");
     assert!(source_frame(&h).unwrap() >= 3);
