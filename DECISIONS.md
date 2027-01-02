@@ -17388,6 +17388,19 @@ Revisit if: odin's 8K rows (risk 1) find two players' slots or their
 two frame caches too big for its 8 GB or huginn's shared memory, or a
 slip's second decoder on one file costs more than its hold would.
 
+*Updated 2027-01-02 (M5.4's review):* the sequence owns its time. A
+file that can't open plays as offline, black on the sequence's clock
+as a gap plays, with an event once, instead of pausing there with
+playback dropped: the rest of the sequence stays watchable, and the
+window can name the missing file. A file that ends before its clip
+shows its last frame while the clock runs on: the time its player is
+given is held below the file's end, so the player never ends itself.
+A keyframe seek landing outside its clip's run is sought again
+exactly. An edit that changes the sound near the playhead starts a new
+epoch of the output's clock where it stands, paused too
+(`AudioClock::restart`), and one that leaves the run under the
+playhead as it was plays on with no seek (m5-plan amendment 4).
+
 ## Open
 
 - **telemetry-parser** (Gyroflow's camera metadata parser). DJI Osmo 360

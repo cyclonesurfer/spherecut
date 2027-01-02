@@ -180,8 +180,38 @@ and what it replaces, as m3-plan.md's section 0 does.
   measure that too.
 - **Left for M5.5 and after.** The window doesn't play a sequence yet (its
   `single_clip` guard stays); an LRV proxy's offset and a pair's early end (the plan's
-  `ended`) aren't taken in the sequence player; JKL is M5.7.
-- **Tier 1.** The new tests take about 0.6 s of libtest's time (1.5 s under load), in
+  `ended`) aren't taken in the sequence player; a play span or a loop over part of a
+  sequence (the file's `PlaySpan`) has no sequence form yet; JKL is M5.7.
+- **After the review (2027-01-02).**
+  - *5.1, the sequence owns its time.* A cut is crossed only playing on into a later
+    run. A keyframe seek whose landing is outside its clip's run (its keyframe before
+    the run's first frame) is sought again exactly, at the frame asked for held to the
+    run; seeks while playing are exact, and a play during a keyframe seek seeks
+    exactly. A frame that starts before its run (a file slower than the sequence, or
+    a keyframe) is the run's clip's, not the clip before's. A player a seek took off
+    its run no longer waits for it.
+  - *5.1, a file shorter than its clip.* The time the player on screen is given is
+    held below its file's end, so it never reaches its own end and pauses the
+    sequence: its last frame stays up over the rest of the clip while the clock runs
+    on (`SequenceEvent::ClipShort`, once a run).
+  - *5.1, a file that can't open plays as offline.* Its clips show as
+    `SequenceShown::Offline` (black) on the sequence's clock, as a gap, and playback
+    goes on (`SequenceEvent::Offline`, once); `set_opens` tries again. Chosen over
+    pausing there: the rest of the sequence stays watchable with a file missing, and
+    the window can say which.
+  - *5.1, edits.* An edit that leaves the run under the playhead as it was (the same
+    media at the same offset from the same time, at the same rate) plays on with no
+    seek, and a waiting player whose run is kept keeps waiting; any other edit is a
+    seek to the playhead. Any error of `set_sequence` drops the sequence before it.
+  - *5.2, an edit's sound.* When what the plan sounds over the two seconds from the
+    playhead (past the ring's half second) changed, `set_sequence` starts a new epoch
+    of the output's clock where it stands, paused too (`AudioClock::restart`), so no
+    sound queued before the edit plays after it; an edit further off leaves the sound
+    alone.
+  - *For M5.5.* `SequenceEvent::Player` carries the media whose file the player had
+    open, `SequenceShown::Clip` the player it came from; `present` can return `None`
+    mid-sequence (a file just opened, nothing shown before it).
+- **Tier 1.** The new tests take about 1.2 s of libtest's time (1.7 s under load), in
   one binary; none is a heavy-set line.
 
 ## 1. Summary
