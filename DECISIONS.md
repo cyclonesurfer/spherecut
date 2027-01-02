@@ -119,6 +119,7 @@ Index:
 - D121. The editing operations as pure functions to lists of edits, with two new primitives
 - D122. The export's SequencePlan and decoder pool; audio across cuts re-encodes
 - D123. Playback of a sequence by two players handing over at each cut, on the sequence's audio clock
+- D125. The timeline pane from the D53 prototype's drawing, under the viewer; one clip stays on one player
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -17400,6 +17401,43 @@ exactly. An edit that changes the sound near the playhead starts a new
 epoch of the output's clock where it stands, paused too
 (`AudioClock::restart`), and one that leaves the run under the
 playhead as it was plays on with no seek (m5-plan amendment 4).
+
+## D125. The timeline pane from the D53 prototype's drawing, under the viewer; one clip stays on one player
+
+*2027-01-01, M5.0 (m5-plan section 6.1). Built in M5.5 (m5-plan amendment 5).*
+
+The window edits a sequence in `Pane::Timeline`, drawn as D53's
+prototype drew its fake timeline (its view, ruler and clip painting)
+over core's `Time` and the project's tracks: the ruler with In and Out,
+the tracks video above audio with their names and mute and lock
+switches, the clips with their files' names, link marks, pictures at
+their ends and waveforms under audio, and the playhead. It sits under
+the viewer in the viewer's column and shows while the project holds
+more than one clip (and on View ▸ Timeline). Its tools, select (V),
+razor (B), ripple (R), roll (N), slip (Y), slide (U), Delete and
+Shift+Delete, each plan core's timeline operation on the project as it
+was at the press, draw the result in place while dragged and record it
+as one undo step on release; Escape leaves it. Snapping (S) takes a
+dragged edge to the other clips' edges, the playhead and In and Out
+within 8 points. A project of more than one clip plays through
+`SequencePlayer` (D123); a project of one clip stays on the window's
+one player. The reframer's tools act on the clip in focus, the one
+selected else the one under the playhead. A job a file makes the
+pictures and peaks and caches them in the config folder; the UI thread
+only polls.
+
+Instead of: a full-width bottom row (the side panes would lose a third
+of their height in every layout, the reframer's too); every project on
+the sequence player (the camera panes, the LRV proxy, the play span and
+loop, the lock's notices and their tests are built on one player of one
+file, and a project of one clip is still most of what is opened);
+drawing thumbnails at each clip's exact ends (a decode at every trim;
+the nearest of a file's spread pictures needs none after the first).
+
+Revisit if: a sequence needs what only the one player has (a proxy, a
+loop), which then moves to the sequence player; the pane's 500-clip row
+(`gui_timeline`, not yet written) finds the drawing too slow; or Pat
+wants the timeline full width.
 
 ## Open
 

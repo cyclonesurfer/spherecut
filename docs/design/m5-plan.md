@@ -214,6 +214,59 @@ and what it replaces, as m3-plan.md's section 0 does.
 - **Tier 1.** The new tests take about 1.2 s of libtest's time (1.7 s under load), in
   one binary; none is a heavy-set line.
 
+### Amendment 5 (2027-01-02, M5.5's build)
+
+- **6.1, one clip stays on one player.** The window plays a project of more than one
+  clip through `SequencePlayer`; a project of one clip (M2's untitled project, a
+  camera's file) stays on the window's one `Player`, with everything M2 to M4 built on
+  it: the camera panes, the LRV proxy, the play span and loop, the lock's notices and
+  their never-blocks tests. An edit that makes one clip two, or two one, switches at
+  the playhead; undo switches back. The sequence player's snapshot stands in for the
+  player's in the transport and the keys.
+- **6.1, the clip in focus.** The strip, the Inspector and the camera panes act on one
+  clip: the one selected in the timeline, else the one under the playhead
+  (`Doc::focus`). The strip shows that clip's keys at its source time under the
+  playhead.
+- **6.1, under the viewer, not a bottom row.** The default layout puts the pane under
+  the viewer in the viewer's column (2 : 1), so the side panes keep their height; a
+  saved layout gets it there too where its viewer is in a row, a column or tabs, and
+  as a side pane where the viewer is in a grid. The pane is hidden in the reframer's
+  layout (a project of one clip) unless View ▸ Timeline asks for it: 6.1's "adding a
+  second clip shows the timeline pane", and every test of the reframer keeps its
+  layout.
+- **6.1, R and Delete.** R is the ripple tool only while the pane shows; R alone no
+  longer resets the view anywhere (Shift+R does, 6.3). Delete lifts the clips selected;
+  with none selected it does what it did (the strip's keys or marker). V, B, N, Y, U
+  and S are the pane's only while it shows.
+- **6.1, gestures.** A gesture is planned on the project as it was at the press, each
+  move, and recorded on release as one step labelled by its operation ("Move clips",
+  "Trim", "Ripple trim", "Roll", "Slip", "Slide"); a project changed during the drag
+  (an agent, say) drops it. Escape ends the drag as egui does, and that press starts
+  no other until let go. A slip moves the source by the pointer's motion (right
+  shows later source). A press at a cut takes the edge of the clip the pointer is on.
+- **6.1, snapping.** To the other clips' heads and tails, the playhead and In and Out;
+  not yet to markers, which M5.9 draws. The moved clips' own edges and a rolled cut's
+  two clips are no targets.
+- **6.1, In and Out.** I and O in a sequence set the window's In and Out on the
+  sequence's frame grid (Out after the frame under the playhead), drawn on the ruler
+  and snapped to; not saved, since the model holds no range before M5.9's markers. A
+  play span or loop over part of a sequence isn't built: Ctrl+L stays the one clip's.
+- **6.1, thumbnails and waveforms.** A job a file (`crate::peeks`), at most two at
+  once, makes up to 32 pictures of 64 × 32 spread over the file (one a frame when
+  fewer; decoded exactly when they are under 2 s apart, else at keyframes) and the
+  first audio stream's peaks, 50 a second, mixed to one channel at 8 kHz. A picture
+  is the frame's nearest samples turned to RGB by its matrix and range, without its
+  transfer; a pair of lenses shows as stored. The cache is one file a media under
+  `spherecut/timeline` in the config home, keyed by path, fingerprint and stream, none
+  under `--smoke`; a file that can't be read or written costs only time. A clip shows
+  the nearest pictures to its ends.
+- **Left.** Stabilisation and the caps of any clip but the one in focus, and an EAC
+  pair, aren't drawn in a sequence; markers and transitions aren't drawn (M5.9,
+  M5.10); the `gui_timeline` Tier 2 row (500 clips) isn't written.
+- **Tier 1.** About 4.5 to 4.9 s of libtest's time added (the timeline binary's two
+  everyday tests and `never_blocks_timeline`); the pane's tools test, 3.6 s alone, is a
+  `Why::Cost` line of the heavy set.
+
 ## 1. Summary
 
 M2 built the project model with room for many sequences, tracks and clips but holds it
