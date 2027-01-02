@@ -2034,8 +2034,10 @@ impl AppState {
         let keyed = self.reframe.flat_output().is_some();
         // The source view's cut onto the timeline (M5.6).
         let source = crate::source_view::showing(self);
+        // The timeline's clips selected, for links and sync (M5.9).
+        let clips = crate::timeline_pane::shown(self) && !self.timeline.selection.is_empty();
         type Item = (&'static str, Action, bool, fn(&mut AppState));
-        let items: [Item; 8] = [
+        let items: [Item; 11] = [
             (
                 "Key the view",
                 Action::KeyView,
@@ -2077,6 +2079,24 @@ impl AppState {
                 Action::Delete,
                 selected,
                 AppState::remove_selected,
+            ),
+            (
+                "Link clips",
+                Action::LinkClips,
+                clips,
+                crate::timeline_pane::link_selected,
+            ),
+            (
+                "Unlink clips",
+                Action::UnlinkClips,
+                clips,
+                crate::timeline_pane::unlink_selected,
+            ),
+            (
+                "Move into sync",
+                Action::MoveIntoSync,
+                clips,
+                crate::timeline_pane::sync_selected,
             ),
         ];
         for (text, action, enabled, run) in items {
@@ -2237,6 +2257,10 @@ impl AppState {
             Action::ToggleSnapping => self.timeline.snapping = !self.timeline.snapping,
             Action::FitTimeline => self.timeline.view = None,
             Action::RazorAtPlayhead => crate::timeline_pane::razor_at_playhead(self),
+            Action::LinkedSelection => self.timeline.linked = !self.timeline.linked,
+            Action::LinkClips => crate::timeline_pane::link_selected(self),
+            Action::UnlinkClips => crate::timeline_pane::unlink_selected(self),
+            Action::MoveIntoSync => crate::timeline_pane::sync_selected(self),
             Action::InsertFromSource => {
                 crate::insert::put_source(self, true);
             }
@@ -2299,6 +2323,8 @@ impl AppState {
             | Action::AloneDrag
             | Action::StripHandles
             | Action::TrackSwitches
+            | Action::AddTrack
+            | Action::RemoveTrack
             | Action::TimelineView
             | Action::BinAdd
             | Action::BinRemove

@@ -2,13 +2,19 @@
 //! the viewer, drawn as D53's prototype (`crate::proto`) drew its fake
 //! one, over core's `Time` and the sequence's tracks and clips.
 //!
-//! From the top: a row of the tools and the snapping switch; the ruler,
-//! with the sequence's In and Out; and a row for each track, video above
-//! audio (the topmost video track, the last, first), each with its name,
-//! which a double click renames, its target switch (where `,`, `.` and a
-//! cut dropped from the bin go, `crate::insert`, M5.6), and its mute and
-//! lock switches, each an edit. A clip is a rounded rect with its media's file name, brighter
-//! while selected, with a mark on a clip linked to another. The playhead
+//! From the top: a row of the tools and the snapping and linked
+//! selection switches; the ruler, with the sequence's In and Out; and a
+//! row for each track, video above audio (the topmost video track, the
+//! last, first), each with its name, which a double click renames, its
+//! target switch (where `,`, `.` and a cut dropped from the bin go,
+//! `crate::insert`, M5.6), its mute and lock switches, each an edit, and
+//! its remove button (an empty track only); `+V` and `+A` in the corner
+//! above the names add a track (M5.9). A clip is a rounded rect with its
+//! media's file name, brighter while selected, with a mark on a clip
+//! linked to another and, where the two are out of sync, the offset
+//! (`+3f`) on each. Every tool takes an audio clip as it takes a video
+//! one; a linked pair moves and trims together unless linked selection
+//! is off, or Alt turns it the other way for a drag. The playhead
 //! crosses the ruler and the tracks; a click or a drag on the ruler
 //! scrubs. Ctrl and the wheel, and `+` and `-` with the pointer over
 //! the pane, zoom about the pointer; the wheel and Shift and the wheel
@@ -42,7 +48,7 @@ pub const TRACK_PT: f32 = 40.0;
 /// The ruler's height.
 pub const RULER_PT: f32 = 22.0;
 /// The tracks' names and switches, left of them.
-pub const HEADER_PT: f32 = 132.0;
+pub const HEADER_PT: f32 = 156.0;
 /// The fewest seconds on screen, zoomed in all the way.
 pub const MIN_SPAN_S: f64 = 0.5;
 /// How much a `+` or `-`, or a wheel's notch with Ctrl, zooms.
@@ -301,6 +307,9 @@ pub struct TimelinePane {
     pub tool: Tool,
     /// S: edges snap to cuts, the playhead and In and Out.
     pub snapping: bool,
+    /// Linked selection (M5.9): a gesture and Delete take a clip's linked
+    /// partner with it; Alt turns a drag the other way.
+    pub linked: bool,
     /// The drag under way.
     pub gesture: Option<Gesture>,
     /// The last gesture made, with what it asked, for the tests.
@@ -346,6 +355,7 @@ impl Default for TimelinePane {
         TimelinePane {
             tool: Tool::Select,
             snapping: true,
+            linked: true,
             gesture: None,
             last: None,
             cancelled: false,
@@ -456,9 +466,42 @@ pub fn media_name(project: &Project, media: spherecut_core::project::MediaId) ->
     })
 }
 
-/// The label a clip's widget carries: its id and its media's name.
+/// The label a clip's widget carries: its id and its media's name, and
+/// its offset from its linked partner where the two are out of sync.
 pub fn clip_label(project: &Project, clip: &spherecut_core::project::Clip) -> String {
-    format!("Clip {} {}", clip.id, media_name(project, clip.media))
+    let name = format!("Clip {} {}", clip.id, media_name(project, clip.media));
+    match sync_offset(project, clip).filter(|o| *o != Time::ZERO) {
+        Some(o) => format!(
+            "{name} ({} out of sync)",
+            offset_words(o, project.the_sequence().rate)
+        ),
+        None => name,
+    }
+}
+
+/// How far `clip` is out of sync with its linked partner: the sequence
+/// time at which it plays a moment of their media, less the time its
+/// partner plays that moment (`at` less the source's start, each), so
+/// positive where it is later. Zero in sync, which a J or L cut keeps (a
+/// roll moves a clip's start in the sequence and in its source
+/// together); `None` for a clip with no partner.
+pub fn sync_offset(project: &Project, clip: &Clip) -> Option<Time> {
+    let partner = project.clip(clip.link?)?;
+    let own = clip.at.checked_sub(clip.source.start).ok()?;
+    let theirs = partner.at.checked_sub(partner.source.start).ok()?;
+    own.checked_sub(theirs).ok()
+}
+
+/// An offset as an editor shows it: signed whole frames at `rate`
+/// (`+3f`, `-12f`), or signed seconds to the millisecond where it isn't
+/// a whole number of frames.
+pub fn offset_words(offset: Time, rate: FrameRate) -> String {
+    let sign = if offset < Time::ZERO { "-" } else { "+" };
+    let size = abs(offset);
+    match rate.time_to_frame(size, Rounding::Nearest) {
+        Ok(n) if rate.frame_to_time(n).is_ok_and(|t| t == size) => format!("{sign}{n}f"),
+        _ => format!("{sign}{:.3}s", size.to_secs_f64()),
+    }
 }
 
 /// The pane.
@@ -565,6 +608,9 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
                 clip.link.is_some(),
                 track.muted,
             );
+            if let Some(o) = sync_offset(shown_project, clip).filter(|o| *o != Time::ZERO) {
+                paint_offset(&p, cr, &offset_words(o, sequence.rate));
+            }
             if let Some(media) = shown_project.media_by_id(clip.media)
                 && let Some((peek, texture)) = s.peeks.get(ui.ctx(), media)
             {
@@ -622,6 +668,17 @@ fn toolbar_ui(s: &mut AppState, ui: &mut egui::Ui) {
             .clicked()
         {
             s.timeline.snapping = !s.timeline.snapping;
+        }
+        if ui
+            .selectable_label(s.timeline.linked, "Linked")
+            .on_hover_text(s.settings.shortcuts.hint(
+                "Linked selection: a drag and Delete take a clip's linked partner too (Alt \
+                 turns a drag the other way)",
+                Action::LinkedSelection,
+            ))
+            .clicked()
+        {
+            s.timeline.linked = !s.timeline.linked;
         }
         if ui
             .button("Fit")
@@ -728,16 +785,16 @@ fn cut_at(project: &Project, track: TrackId, clip: &Clip, edge: Edge) -> Option<
     }
 }
 
-/// The gesture a press at `pos` starts with the tool in hand, if any;
-/// the select tool's move takes the selection when the clip is in it,
-/// else selects the clip alone.
+/// The gesture a press at `pos` starts with the tool in hand, if any,
+/// `alt` held or not; the select tool's move takes the selection when
+/// the clip is in it, else selects the clip alone.
 fn press(
     s: &mut AppState,
     project: &Project,
     rows: &[TrackId],
     lanes: Rect,
     view: View,
-    pos: Pos2,
+    (pos, alt): (Pos2, bool),
 ) -> Option<Gesture> {
     let (clip, track, edge) = hit_at(project, rows, lanes, view, pos)?;
     let kind = match (s.timeline.tool, edge) {
@@ -771,7 +828,14 @@ fn press(
     };
     let sequence = project.the_sequence();
     let from = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
-    let (moving, except) = snap_edges(project, &kind, clip, edge);
+    let (moving, mut except) = snap_edges(project, &kind, clip, edge);
+    // A clip's linked partner moves with it, so its edges are no target,
+    // unless the drag takes the clip alone (linked selection off, or Alt
+    // at the press), when they are what puts the two back in line.
+    let alone = s.timeline.linked == alt;
+    if alone && let Kind::Move { clips, .. } = &kind {
+        except.retain(|c| clips.contains(c));
+    }
     Some(Gesture {
         kind,
         base: project.clone(),
@@ -864,9 +928,10 @@ fn gestures(
             .input(|i| i.pointer.press_origin())
             .or_else(|| response.interact_pointer_pos());
         let fresh = s.reframe.doc.as_ref().map(|d| d.project.clone());
+        let alt = ui.input(|i| i.modifiers.alt);
         s.timeline.gesture = origin
             .zip(fresh)
-            .and_then(|(o, p)| press(s, &p, rows, lanes, view, o));
+            .and_then(|(o, p)| press(s, &p, rows, lanes, view, (o, alt)));
     }
     if response.dragged()
         && let Some(pos) = response.interact_pointer_pos()
@@ -898,7 +963,7 @@ fn gestures(
         let ask = Ask {
             kind: g.kind.clone(),
             by,
-            linked: !alt,
+            linked: s.timeline.linked != alt,
             to,
         };
         if g.ask.as_ref() != Some(&ask) {
@@ -1066,7 +1131,8 @@ pub fn trim_focused(s: &mut AppState, out: bool, t: Time) {
 }
 
 /// Delete (`ripple` false) lifts the selection, Shift+Delete ripple
-/// deletes it, with the clips' linked partners, one step.
+/// deletes it, with the clips' linked partners while linked selection is
+/// on, one step.
 pub fn delete(s: &mut AppState, ripple: bool) {
     let Some(doc) = &s.reframe.doc else {
         return;
@@ -1075,13 +1141,14 @@ pub fn delete(s: &mut AppState, ripple: bool) {
     if clips.is_empty() {
         return;
     }
+    let linked = s.timeline.linked;
     let (label, planned) = if ripple {
         (
             "Ripple delete",
-            ops::ripple_delete(&doc.project, &clips, true),
+            ops::ripple_delete(&doc.project, &clips, linked),
         )
     } else {
-        ("Lift", ops::lift(&doc.project, &clips, true))
+        ("Lift", ops::lift(&doc.project, &clips, linked))
     };
     match planned {
         Ok(planned) if !planned.edits.is_empty() => {
@@ -1092,6 +1159,208 @@ pub fn delete(s: &mut AppState, ripple: bool) {
         Ok(_) => {}
         Err(e) => refused(s, label, &e.message),
     }
+}
+
+/// Alt+L (M5.9): the two clips selected linked, a video clip and an
+/// audio clip of one media, one step, each first unlinked from another
+/// partner; refused in words for another selection, and in core's words
+/// where core refuses the pair (another media, two of one kind).
+pub fn link_selected(s: &mut AppState) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let project = &doc.project;
+    let picked: Vec<&Clip> = s
+        .timeline
+        .selection
+        .iter()
+        .filter_map(|c| project.clip(*c))
+        .collect();
+    let [a, b] = picked[..] else {
+        refused(
+            s,
+            "Link",
+            &format!(
+                "select two clips to link, a video clip and an audio clip of one media \
+                 ({} selected)",
+                picked.len()
+            ),
+        );
+        return;
+    };
+    if a.link == Some(b.id) {
+        s.notices.push(
+            Notice::new(NoticeKind::Edit, Severity::Info, "Link: nothing to do")
+                .impact(format!("clips {} and {} are linked already", a.id, b.id)),
+        );
+        return;
+    }
+    let mut edits = Vec::new();
+    if b.link.is_some() {
+        edits.push(Edit::SetLink {
+            clip: b.id,
+            link: None,
+        });
+    }
+    edits.push(Edit::SetLink {
+        clip: a.id,
+        link: Some(b.id),
+    });
+    s.edit("Link clips", &edits);
+}
+
+/// Alt+U (M5.9): the clips selected unlinked from their partners, one
+/// step; said when none is linked.
+pub fn unlink_selected(s: &mut AppState) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let project = &doc.project;
+    let mut edits = Vec::new();
+    let mut done: BTreeSet<ClipId> = BTreeSet::new();
+    for id in &s.timeline.selection {
+        let Some(c) = project.clip(*id) else {
+            continue;
+        };
+        let Some(partner) = c.link else {
+            continue;
+        };
+        if done.insert(c.id) && done.insert(partner) {
+            edits.push(Edit::SetLink {
+                clip: c.id,
+                link: None,
+            });
+        }
+    }
+    if edits.is_empty() {
+        s.notices.push(
+            Notice::new(NoticeKind::Edit, Severity::Info, "Unlink: nothing to do")
+                .impact("no clip selected is linked to another"),
+        );
+        return;
+    }
+    s.edit("Unlink clips", &edits);
+}
+
+/// Alt+S (M5.9): each clip selected that is out of sync with its linked
+/// partner moved back by its offset, alone, with core's `move_clips`
+/// (what is where it lands is overwritten, as a move's is), one step;
+/// where both clips of a pair are selected the sound moves to the
+/// picture. Refused in words where a move would start a clip before the
+/// sequence's start, which core's clamp would leave out of sync.
+pub fn sync_selected(s: &mut AppState) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let project = doc.project.clone();
+    let selection = &s.timeline.selection;
+    let mut moves: Vec<(ClipId, Time)> = Vec::new();
+    for id in selection {
+        let Some(c) = project.clip(*id) else {
+            continue;
+        };
+        let Some(offset) = sync_offset(&project, c).filter(|o| *o != Time::ZERO) else {
+            continue;
+        };
+        let video = project
+            .track_of(c.id)
+            .is_some_and(|(_, t)| t.kind == TrackKind::Video);
+        if video && c.link.is_some_and(|p| selection.contains(&p)) {
+            continue;
+        }
+        moves.push((c.id, offset));
+    }
+    if moves.is_empty() {
+        s.notices.push(
+            Notice::new(
+                NoticeKind::Edit,
+                Severity::Info,
+                "Move into sync: nothing to do",
+            )
+            .impact("the clips selected are in sync with their linked clips"),
+        );
+        return;
+    }
+    let mut work = project;
+    let mut edits = Vec::new();
+    for (clip, offset) in moves {
+        let back = Time::ZERO.checked_sub(offset).unwrap_or(Time::ZERO);
+        let planned = match ops::move_clips(&work, &[clip], back, None, false) {
+            Ok(p) => p,
+            Err(e) => return refused(s, "Move into sync", &e.message),
+        };
+        if planned.clamped != Time::ZERO {
+            return refused(
+                s,
+                "Move into sync",
+                &format!(
+                    "clip {clip} would start before the sequence's start; slip it into sync \
+                     instead (the slip tool, with Alt)"
+                ),
+            );
+        }
+        if let Err(e) = work.apply(&planned.edits) {
+            return refused(s, "Move into sync", &e.problem.message);
+        }
+        edits.extend(planned.edits);
+    }
+    s.edit("Move into sync", &edits);
+}
+
+/// `+V` or `+A` (M5.9): an empty track of `kind` added after the others,
+/// so a video track on top and an audio track at the bottom, one step;
+/// core refuses a 17th of a kind in words.
+pub fn add_track(s: &mut AppState, kind: TrackKind) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let sequence = doc.project.the_sequence().id;
+    let label = match kind {
+        TrackKind::Video => "Add video track",
+        TrackKind::Audio => "Add audio track",
+    };
+    s.edit(
+        label,
+        &[Edit::AddTrack {
+            sequence,
+            track: spherecut_core::project::Track {
+                id: TrackId::NEW,
+                kind,
+                clips: Vec::new(),
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: None,
+        }],
+    );
+}
+
+/// A track's `×` (M5.9): the track removed, one step, when it holds no
+/// clip; one that holds clips is refused in words naming it, and core
+/// refuses the last video track.
+pub fn remove_track(s: &mut AppState, track: TrackId) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let sequence = doc.project.the_sequence();
+    let Some(t) = sequence.tracks.iter().find(|t| t.id == track) else {
+        return;
+    };
+    let label = sequence.track_label(t);
+    if !t.clips.is_empty() {
+        let n = t.clips.len();
+        return refused(
+            s,
+            "Remove track",
+            &format!(
+                "{label} holds {n} clip{}: only an empty track is removed; lift or move its \
+                 clips first",
+                if n == 1 { "" } else { "s" }
+            ),
+        );
+    }
+    s.edit("Remove track", &[Edit::RemoveTrack { track }]);
 }
 
 /// An operation core refused, as the Edit notice says a refused edit.
@@ -1286,6 +1555,18 @@ fn paint_clip(
     p.rect_stroke(r, 3.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
 }
 
+/// A clip's offset from its linked partner (`+3f`), at its top right
+/// in red, where the two are out of sync.
+fn paint_offset(p: &egui::Painter, r: Rect, words: &str) {
+    let inside = p.with_clip_rect(r.shrink(1.0).intersect(p.clip_rect()));
+    let font = FontId::proportional(11.0);
+    let at = pos2(r.right().min(p.clip_rect().right()) - 3.0, r.top() + 2.0);
+    let galley = p.layout_no_wrap(words.to_owned(), font, Color32::WHITE);
+    let back = Rect::from_min_size(at - vec2(galley.size().x, 0.0), galley.size()).expand(1.0);
+    inside.rect_filled(back, 2.0, Color32::from_rgb(190, 40, 40));
+    inside.galley(back.min + vec2(1.0, 1.0), galley, Color32::WHITE);
+}
+
 /// A video clip's pictures at its two ends, under its name: its first
 /// frame's at its left and its last's at its right, each the nearest of
 /// its file's [`crate::peeks::Peek`], where the clip is wide enough.
@@ -1364,6 +1645,27 @@ fn headers_ui(
 ) {
     let sequence = project.the_sequence();
     let mut edits: Vec<(&'static str, Edit)> = Vec::new();
+    // The ruler's corner: a track added (M5.9).
+    let corner = Rect::from_min_size(header.min, vec2(header.width(), RULER_PT));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(corner.shrink2(vec2(4.0, 1.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.set_clip_rect(child.clip_rect().intersect(corner));
+    let add = |ui: &mut egui::Ui, text: &str, hover: &str| {
+        ui.add(egui::Button::new(text).small())
+            .on_hover_text(hover)
+            .clicked()
+    };
+    let mut added = None;
+    if add(&mut child, "+V", "Add a video track, on top") {
+        added = Some(TrackKind::Video);
+    }
+    if add(&mut child, "+A", "Add an audio track, at the bottom") {
+        added = Some(TrackKind::Audio);
+    }
+    let mut removed = None;
     // The headers scroll with their rows, under the ruler's corner.
     let shown = Rect::from_min_max(pos2(header.left(), header.top() + RULER_PT), header.max);
     for (row, id) in rows.iter().enumerate() {
@@ -1468,9 +1770,21 @@ fn headers_ui(
                 },
             ));
         }
+        let remove = child
+            .add(egui::Button::new("×").small().frame(false))
+            .on_hover_text(format!("Remove {label} (an empty track only)"));
+        if remove.clicked() {
+            removed = Some(track.id);
+        }
     }
     for (label, edit) in edits {
         s.edit(label, &[edit]);
+    }
+    if let Some(kind) = added {
+        add_track(s, kind);
+    }
+    if let Some(track) = removed {
+        remove_track(s, track);
     }
 }
 
@@ -1861,6 +2175,72 @@ mod tests {
         assert_eq!(end(snapped), at(147), "the trimmed clip ends on the target");
         let (old, _) = nearest(&[(clip.at, false)], by, &targets, VIEW).unwrap();
         must_fail("the head snapped", end(old) == at(147));
+    }
+
+    /// An offset is signed whole frames at the sequence's rate, or signed
+    /// seconds where it isn't a whole number of frames (M5.9); a linked
+    /// clip moved alone is out of sync by the move, its partner by the
+    /// opposite, and a clip with no partner has none. Control: a move of
+    /// the pair together leaves both in sync.
+    #[test]
+    fn a_pair_moved_apart_is_out_of_sync_by_the_move() {
+        assert_eq!(offset_words(at(3), R), "+3f");
+        assert_eq!(
+            offset_words(Time::ZERO.checked_sub(at(12)).unwrap(), R),
+            "-12f"
+        );
+        assert_eq!(offset_words(time_of_secs(0.05), R), "+0.050s");
+        assert_eq!(offset_words(Time::ZERO, R), "+0f");
+
+        let (mut p, v1, _) = project();
+        let sequence = p.the_sequence().id;
+        p.apply(&[Edit::AddTrack {
+            sequence,
+            track: Track {
+                id: TrackId::NEW,
+                kind: TrackKind::Audio,
+                clips: Vec::new(),
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: None,
+        }])
+        .unwrap();
+        let a1 = p.the_sequence().tracks[2].id;
+        let picture = p.track(v1).unwrap().1.clips[0].clone();
+        let mut sound = picture.clone();
+        sound.id = ClipId::NEW;
+        sound.view = INITIAL_VIEW.anim(Time::ZERO);
+        sound.link = Some(picture.id);
+        p.apply(&[Edit::AddClip {
+            track: a1,
+            clip: sound,
+        }])
+        .unwrap();
+        let sound = p.track(a1).unwrap().1.clips[0].id;
+        let offset = |p: &Project, c: ClipId| sync_offset(p, p.clip(c).unwrap());
+        assert_eq!(offset(&p, sound), Some(Time::ZERO));
+        let other = p.the_sequence().tracks[1].clips[0].id;
+        assert_eq!(offset(&p, other), None, "no partner");
+
+        let apart = ops::move_clips(&p, &[sound], at(3), None, false).unwrap();
+        let mut q = p.clone();
+        q.apply(&apart.edits).unwrap();
+        assert_eq!(offset(&q, sound), Some(at(3)));
+        assert_eq!(
+            offset(&q, picture.id),
+            Some(Time::ZERO.checked_sub(at(3)).unwrap())
+        );
+        assert!(clip_label(&q, q.clip(sound).unwrap()).ends_with("(+3f out of sync)"));
+
+        let together = ops::move_clips(&p, &[sound], at(3), None, true).unwrap();
+        let mut r = p.clone();
+        r.apply(&together.edits).unwrap();
+        must_fail(
+            "a pair moved together is out of sync",
+            offset(&r, sound) != Some(Time::ZERO),
+        );
     }
 
     /// Review finding 11: the rows scroll under the ruler, kept within

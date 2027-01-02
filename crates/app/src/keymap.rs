@@ -407,6 +407,12 @@ actions! {
     StripHandles,
     RazorAtPlayhead,
     TrackSwitches,
+    LinkedSelection,
+    LinkClips,
+    UnlinkClips,
+    MoveIntoSync,
+    AddTrack,
+    RemoveTrack,
     FitTimeline,
     ToggleSnapping,
     TimelineView,
@@ -491,10 +497,17 @@ const DELETE: &str = "`edit` with `lift` of the clips selected, else `remove_key
     selected or `remove_marker` of the marker";
 const TOOLS: &str = "`edit` with the operation of the same name (`move_clips`, `trim` with or \
     without `ripple`, `razor`, `roll`, `slip`, `slide`, `lift`, `ripple_delete`), `linked` \
-    false for Alt: the window plans each gesture with the same core operation";
+    false for Alt or with linked selection off: the window plans each gesture with the same core \
+    operation";
 const RAZOR_HEAD: &str = "`edit` with `razor` at the playhead's time, its `tracks` left out \
     (every track; a locked one is left alone)";
 const TRACKS: &str = "`edit` with `set_track`";
+const LINKS: &str = "`edit` with `set_link` (`link` left out to unlink); a link pairs a video \
+    clip and an audio clip of one media";
+const SYNC: &str = "`edit` with `move_clips` of the clip alone (`linked` false) by its \
+    offset's opposite: its `at` less its `source`'s `start`, against its linked clip's \
+    (`project` with `part: \"sequence\"` gives both)";
+const ADD_TRACKS: &str = "`edit` with `add_track` or `remove_track` (an empty track only)";
 const NONE_PROJECT: &str = "None: they change no project";
 const BIN_ADD: &str = "`edit` with `add_media` (its `path`) and `remove_media`; a media a clip \
     uses isn't removed (`in_use`), as the bin refuses it";
@@ -959,7 +972,8 @@ impl Action {
                 &[],
                 false,
                 Pointer,
-                "Alt with a tool's drag or click: the clip alone, not its linked partner",
+                "Alt with a tool's drag: the clip alone, not its linked partner, or with it \
+                 while linked selection is off",
                 TOOLS,
             ),
             Action::RippleDelete => info(
@@ -1002,6 +1016,69 @@ impl Action {
                 Pointer,
                 "A track's switches: its name double-clicked (rename), M (mute), L (lock)",
                 TRACKS,
+            ),
+            Action::LinkedSelection => info(
+                "linked_selection",
+                S::Timeline,
+                Timeline,
+                &["Ctrl+Shift+L"],
+                false,
+                Keys,
+                "Linked selection on or off: with it off, a tool's drag and Delete take the \
+                 clip alone, not its linked partner (Alt turns it the other way for a drag)",
+                TOOLS,
+            ),
+            Action::LinkClips => info(
+                "link_clips",
+                S::Timeline,
+                Timeline,
+                &["Alt+L"],
+                false,
+                Keys,
+                "Link the two clips selected, a video clip and an audio clip of one media",
+                LINKS,
+            ),
+            Action::UnlinkClips => info(
+                "unlink_clips",
+                S::Timeline,
+                Timeline,
+                &["Alt+U"],
+                false,
+                Keys,
+                "Unlink the clips selected from their linked partners",
+                LINKS,
+            ),
+            Action::MoveIntoSync => info(
+                "move_into_sync",
+                S::Timeline,
+                Timeline,
+                &["Alt+S"],
+                false,
+                Keys,
+                "Move the clips selected into sync with their linked partners, the offset \
+                 each shows (\"+3f\") taken back",
+                SYNC,
+            ),
+            Action::AddTrack => info(
+                "add_track",
+                S::Timeline,
+                Window,
+                &[],
+                false,
+                Pointer,
+                "The timeline's +V and +A: a video track on top, or an audio track at the \
+                 bottom",
+                ADD_TRACKS,
+            ),
+            Action::RemoveTrack => info(
+                "remove_track",
+                S::Timeline,
+                Window,
+                &[],
+                false,
+                Pointer,
+                "A track's ×: the track removed, when it holds no clip",
+                ADD_TRACKS,
             ),
             Action::FitTimeline => info(
                 "fit_timeline",
@@ -1685,6 +1762,8 @@ pub const MENU_ONLY: &[Action] = &[
     Action::AloneDrag,
     Action::StripHandles,
     Action::TrackSwitches,
+    Action::AddTrack,
+    Action::RemoveTrack,
     Action::TimelineView,
     Action::BinAdd,
     Action::BinRemove,

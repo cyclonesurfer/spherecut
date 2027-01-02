@@ -255,6 +255,14 @@ pub(crate) const HEAVY: &[Heavy] = &[
     // never_blocks_autosave (1.9 s) would pass the 3 s M5.8's everyday
     // additions may take; never_blocks_autosave and the unit tests stay.
     whole(Why::Cost, "spherecut-app", "autosave"),
+    // M5.9's audio tracks, links, J and L cuts and sequence markers in
+    // the window, lavapipe windows on a small clip's project of three
+    // linked pairs: every tool on an audio clip as core plans it, linked
+    // selection and Alt, links made, broken and refused, a pair out of
+    // sync and moved back, tracks added and removed from the header. Each
+    // test a window of some 3 to 6 s, against the 3 s M5.9's everyday
+    // additions may take; the unit tests stay.
+    whole(Why::Cost, "spherecut-app", "tracks"),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
     named(Why::Cost, "spherecut-cli", "frame", &[
