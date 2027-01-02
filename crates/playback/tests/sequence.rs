@@ -15,15 +15,16 @@ mod common;
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use spherecut_audio::{FakeAudioDevice, FakeConfig};
 use spherecut_core::project::plan::{SequencePlan, Shot};
 use spherecut_core::project::{
     Caps, Clip, ClipId, Fingerprint, INITIAL_VIEW, Media, MediaId, MediaVideo, Project, Range,
     Sequence, Source, Stabilize, Track, TrackId, TrackKind,
 };
-use spherecut_core::{Clock, FrameRate, ManualClock, Time};
+use spherecut_core::{Clock, FrameRate, ManualClock, Rational, Rounding, SystemClock, Time};
 use spherecut_media::MediaError;
 use spherecut_media::backend::{
     AudioDecode, AudioRequest, MediaBackend, SeekMode, VideoDecode, VideoRequest,
@@ -31,10 +32,10 @@ use spherecut_media::backend::{
 use spherecut_media::mp4::TrackTiming;
 use spherecut_media::probe::{ProbeError, ProbeReport};
 use spherecut_playback::{
-    Counter, MediaOpen, Player, PlayerConfig, PlayerParts, SequenceEvent, SequencePlayer,
-    SequencePresented, SequenceShown,
+    AudioDevice, CacheBudget, Counter, MediaOpen, Player, PlayerConfig, PlayerParts, SequenceEvent,
+    SequencePlayer, SequencePresented, SequenceShown,
 };
-use spherecut_synth::fake::{SyntheticBackend, SyntheticClip};
+use spherecut_synth::fake::{SyntheticAudio, SyntheticBackend, SyntheticClip, audio_sample};
 use spherecut_testkit::control::must_fail;
 
 use common::{JOIN, gpu, until};
@@ -62,18 +63,28 @@ struct Files(BTreeMap<String, SyntheticBackend>);
 
 impl Files {
     fn new() -> Files {
+        Files::at(RATE, false)
+    }
+
+    /// At `rate`, each with 11 s of [`SyntheticAudio`] if `sound`.
+    fn at(rate: FrameRate, sound: bool) -> Files {
         Files(
             (1..=3)
                 .map(|m| {
                     let clip = SyntheticClip {
                         width: width(MediaId(m)),
                         height: 32,
-                        rate: RATE,
+                        rate,
                         frames: FILE_FRAMES,
                         keyint: 8,
                         frame_cost: Duration::ZERO,
                     };
-                    (format!("{m}.synthetic"), SyntheticBackend::new(clip))
+                    let backend = if sound {
+                        SyntheticBackend::with_audio(clip, SyntheticAudio::new(Time::from_secs(11)))
+                    } else {
+                        SyntheticBackend::new(clip)
+                    };
+                    (format!("{m}.synthetic"), backend)
                 })
                 .collect(),
         )
@@ -129,14 +140,18 @@ fn opens() -> BTreeMap<MediaId, MediaOpen> {
         .collect()
 }
 
+fn config() -> PlayerConfig {
+    PlayerConfig {
+        cache: CacheBudget::Bytes(64 << 20),
+        ..PlayerConfig::default()
+    }
+}
+
 /// A sequence player of [`Files`] on `clock`, on lavapipe.
 fn sequence_player(clock: Arc<dyn Clock>) -> SequencePlayer {
     SequencePlayer::new(
         PlayerParts::new(Arc::new(Files::new()), gpu().clone(), clock),
-        PlayerConfig {
-            cache: spherecut_playback::CacheBudget::Bytes(64 << 20),
-            ..PlayerConfig::default()
-        },
+        config(),
         opens(),
     )
     .unwrap()
@@ -160,6 +175,12 @@ struct Cut {
 /// A sequence of `cuts` on one video track at 30 fps, the clips numbered
 /// from 1 in order.
 fn sequence(cuts: &[Cut]) -> Sequence {
+    sequence_at(RATE, cuts)
+}
+
+/// [`sequence`] at `rate`, the sequence's and the files'.
+fn sequence_at(rate: FrameRate, cuts: &[Cut]) -> Sequence {
+    let at = |k: u64| rate.frame_to_time(i64::try_from(k).unwrap()).unwrap();
     let media = Media {
         id: MediaId::NEW,
         path: "/clips/1.synthetic".into(),
@@ -171,7 +192,7 @@ fn sequence(cuts: &[Cut]) -> Sequence {
             stream: 0,
             width: 64,
             height: 32,
-            rate: RATE,
+            rate,
             duration: at(FILE_FRAMES),
         },
         source: Source::default(),
@@ -181,7 +202,7 @@ fn sequence(cuts: &[Cut]) -> Sequence {
     let project = Project::untitled(media, INITIAL_VIEW).unwrap();
     let mut seq = project.sequences()[0].clone();
     let template = seq.tracks[0].clips[0].clone();
-    seq.rate = RATE;
+    seq.rate = rate;
     seq.tracks = vec![Track {
         id: TrackId(900),
         kind: TrackKind::Video,
@@ -334,7 +355,8 @@ const GATE: [(u64, u64, u64); 20] = [
 ];
 
 /// The first frames of the plan's runs but the first: where the media's
-/// frames don't follow on from the frame before.
+/// frames don't follow on from the frame before (at the plan's rate,
+/// the files').
 fn cuts(plan: &SequencePlan) -> Vec<u64> {
     (1..plan.count())
         .filter(|&k| {
@@ -342,7 +364,7 @@ fn cuts(plan: &SequencePlan) -> Vec<u64> {
             else {
                 return true;
             };
-            m0 != m1 || t1 != t0.checked_add(RATE.frame_duration()).unwrap()
+            m0 != m1 || t1 != t0.checked_add(plan.rate().frame_duration()).unwrap()
         })
         .collect()
 }
@@ -477,6 +499,8 @@ fn play_through(sp: &SequencePlayer, clock: &ManualClock, seq: &Sequence) -> Ins
 
 /// A gap shows as one while the clock runs through it, at the start and
 /// between clips, and the clip after it shows its first frame on time.
+/// The files are silent, so the sequence opens no output, though it has
+/// a device, and plays on the clock a silent file plays on.
 #[test]
 fn a_gap_shows_while_the_clock_runs_and_the_next_clip_comes_on_time() {
     let seq = sequence(&[
@@ -494,8 +518,24 @@ fn a_gap_shows_while_the_clock_runs_and_the_next_clip_comes_on_time() {
         },
     ]);
     let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
-    let sp = sequence_player(clock.clone());
+    let sp = SequencePlayer::with_audio(
+        PlayerParts::new(Arc::new(Files::new()), gpu().clone(), clock.clone()),
+        config(),
+        opens(),
+        AudioDevice::Null {
+            rate: 48_000,
+            channels: 2,
+        },
+    )
+    .unwrap();
     play_through(&sp, &clock, &seq);
+    // Silent files: no output, and the sequence on the clock given.
+    assert!(
+        sp.events()
+            .iter()
+            .any(|e| matches!(e, SequenceEvent::NoAudio))
+    );
+    assert!(sp.snapshot().audio.is_none());
     join(sp);
 }
 
@@ -567,4 +607,215 @@ fn seeks_and_steps_cross_cuts_and_a_play_at_the_end_starts_again() {
     for name in ["a/upload", "b/upload"] {
         assert!(report.joined.iter().any(|j| j == name), "{report:?}");
     }
+}
+
+/// The audio test's display and device.
+const REFRESH: Duration = Duration::from_nanos(16_666_667);
+const AUDIO_RATE: u32 = 48_000;
+/// More presents than the latency's median is taken over.
+const WARM_UP: u32 = 64;
+
+/// 21 clips from the three files at 29.97 fps, a gap of three frames
+/// before the twelfth: (media, start frame, frames). At 48 kHz a frame
+/// is 1601.6 samples, so the clips' ends fall between samples.
+const SOUNDED: [(u64, u64, u64); 21] = [
+    (1, 10, 4),
+    (2, 33, 5),
+    (3, 7, 3),
+    (1, 61, 6),
+    (2, 5, 7),
+    (3, 90, 4),
+    (1, 120, 5),
+    (1, 125, 3),
+    (2, 150, 6),
+    (3, 11, 4),
+    (1, 200, 5),
+    (2, 77, 7),
+    (3, 140, 3),
+    (1, 3, 4),
+    (2, 250, 6),
+    (3, 190, 5),
+    (1, 44, 4),
+    (2, 111, 3),
+    (3, 222, 7),
+    (1, 260, 5),
+    (2, 17, 4),
+];
+
+/// Where each clip's sound goes, by the export's rule: it fills the
+/// sequence's samples `[round(at · R), round(end · R))` and reads its
+/// media from `round(start · R)`. `chained`: the control's rule, each
+/// clip's first sample at the one before's plus that one's length
+/// rounded by itself, which drifts from the cuts' exact times. Each is
+/// (first, last, its media's sample at first).
+fn placed(cuts: &[Cut], rate: FrameRate, chained: bool) -> Vec<(i64, i64, i64)> {
+    let round = |frames: u64| {
+        rate.frame_to_time(i64::try_from(frames).unwrap())
+            .unwrap()
+            .as_rational()
+            .checked_mul(Rational::from_integer(i64::from(AUDIO_RATE)))
+            .unwrap()
+            .round(Rounding::Nearest)
+    };
+    let mut first = 0;
+    cuts.iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let last = if chained {
+                if i > 0 && cuts[i - 1].at + cuts[i - 1].len == c.at {
+                    first += round(cuts[i - 1].len);
+                } else {
+                    first = round(c.at);
+                }
+                first + round(c.len)
+            } else {
+                first = round(c.at);
+                round(c.at + c.len)
+            };
+            (first, last, round(c.start))
+        })
+        .collect()
+}
+
+/// Sample `s` of the sequence with its clips `placed`: silence in a gap.
+fn sounded(placed: &[(i64, i64, i64)], s: i64) -> f32 {
+    placed
+        .iter()
+        .find(|(first, last, _)| (*first..*last).contains(&s))
+        .map_or(0.0, |(first, _, source)| audio_sample(source + (s - first)))
+}
+
+/// The sound of a sequence of 21 clips from three files, played on a
+/// device whose callbacks come at scripted instants: every sample heard
+/// is the export's (each clip's first sample at its cut rounded once,
+/// its media read from its start rounded once, silence in the gap), in
+/// one epoch, so no cut held or restarted it. The video follows the
+/// output's clock across every cut: each present shows the frame the
+/// sequence shows at the clock's time, the right clip's at the right
+/// media time. The control places each clip at the end of the one
+/// before, its length rounded, as a mixer that adds lengths up would:
+/// the samples heard are not that. Shutting down joins `audio-mix` too.
+#[test]
+fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
+    let started = Instant::now();
+    let rate = FrameRate::FPS_29_97;
+    let mut cuts = back_to_back(&SOUNDED);
+    for c in &mut cuts[11..] {
+        c.at += 3;
+    }
+    let seq = sequence_at(rate, &cuts);
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let t0 = Instant::now() + Duration::from_secs(3600);
+    let start = t0 + REFRESH * WARM_UP;
+    let cfg = FakeConfig {
+        rate: AUDIO_RATE,
+        channels: 2,
+        period: 1024,
+        latency: Duration::from_millis(20),
+    };
+    let (out, sink, mut dev) = FakeAudioDevice::new(cfg, start);
+    dev.set_wait(WAIT);
+    let sp = SequencePlayer::with_audio(
+        PlayerParts::new(
+            Arc::new(Files::at(rate, true)),
+            gpu().clone(),
+            Arc::new(SystemClock::new()),
+        ),
+        config(),
+        opens(),
+        AudioDevice::Given(Mutex::new(Some((out, sink)))),
+    )
+    .unwrap();
+    sp.set_sequence(&seq, t0).unwrap();
+    let mut events = Vec::new();
+    until(WAIT, || {
+        events.extend(sp.events());
+        let opened = events
+            .iter()
+            .any(|e| matches!(e, SequenceEvent::AudioOpened { .. }));
+        let p = sp.present(t0)?;
+        (opened && sp.settled() && check(&plan, Some(&p), 0).is_ok()).then_some(())
+    })
+    .expect("the first frame and the output never came");
+    let mut t = t0;
+    while t < start {
+        t += REFRESH;
+        let _ = sp.present(t);
+    }
+    sp.play_at(t);
+    // Each callback's first sample and its buffer's first channel.
+    let mut heard: Vec<(u64, i64, Vec<f32>)> = Vec::new();
+    let mut presents = 0;
+    while !sp.snapshot().at_end {
+        until(WAIT, || {
+            let _ = sp.present(t);
+            sp.settled().then_some(())
+        })
+        .expect("a cut never settled");
+        t += REFRESH;
+        while dev.next_callback().is_some_and(|c| c <= t) {
+            let played = dev.tick().unwrap();
+            if let Some(from) = played.rendered.from {
+                let first: Vec<f32> = dev.buffer().iter().step_by(2).copied().collect();
+                heard.push((played.rendered.epoch, from, first));
+            }
+        }
+        let mut p = sp.present(t).unwrap();
+        if check(&plan, Some(&p), p.frame).is_err() {
+            let due = p.time;
+            drop(p);
+            until(WAIT, || {
+                let _ = sp.present(t);
+                sp.frame_ready(due).then_some(())
+            })
+            .expect("a frame never came up");
+            p = sp.present(t).unwrap();
+        }
+        check(&plan, Some(&p), p.frame).unwrap();
+        assert_eq!(p.frame, plan.frame_at(p.time));
+        presents += 1;
+    }
+    assert!(sp.snapshot().audio.is_some());
+    let report = sp.join(JOIN);
+    assert!(report.is_clean(), "{report:?}");
+    assert!(report.joined.iter().any(|j| j == "audio-mix"), "{report:?}");
+    // The samples heard, up to the sequence's end.
+    let end = plan
+        .span()
+        .end
+        .as_rational()
+        .checked_mul(Rational::from_integer(i64::from(AUDIO_RATE)))
+        .unwrap()
+        .round(Rounding::Nearest);
+    let epochs: std::collections::BTreeSet<u64> = heard.iter().map(|h| h.0).collect();
+    assert_eq!(epochs.len(), 1, "the sound restarted: {epochs:?}");
+    let compare = |chained: bool| -> Result<usize, String> {
+        let placed = placed(&cuts, rate, chained);
+        let mut n = 0;
+        for (_, from, buf) in &heard {
+            for (j, v) in buf.iter().enumerate() {
+                let s = from + i64::try_from(j).unwrap();
+                if s >= end {
+                    break;
+                }
+                let want = sounded(&placed, s);
+                if *v != want {
+                    return Err(format!("sample {s}: {v}, not {want}"));
+                }
+                n += 1;
+            }
+        }
+        Ok(n)
+    };
+    let n = compare(false).unwrap();
+    assert!(
+        n as i64 >= end - 2048,
+        "{n} samples of {end} heard, {presents} presents"
+    );
+    let e = must_fail("each clip placed by lengths added up", compare(true));
+    assert!(e.starts_with("sample "), "{e}");
+    eprintln!(
+        "the sound's test took {:?}: {n} samples, {presents} presents",
+        started.elapsed()
+    );
 }

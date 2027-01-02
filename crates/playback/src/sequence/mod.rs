@@ -31,6 +31,7 @@
 //! No UI type is in here, and every method but [`join`](SequencePlayer::join)
 //! returns at once, as the [`Player`]'s do.
 
+mod audio;
 mod clock;
 mod runs;
 
@@ -38,18 +39,22 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use spherecut_audio::{Output, OutputStats};
 use spherecut_core::project::plan::{PlanError, SequencePlan, Shot, heard};
 use spherecut_core::project::{ClipId, MediaId, Sequence};
 use spherecut_core::{Clock, Rational, Time, may_block};
 use spherecut_media::backend::SeekMode;
 
+use crate::audio::AudioDevice;
 use crate::lock::LockSpec;
 use crate::player::{
     INTERVALS, MAX_LATENCY, Player, PlayerConfig, PlayerError, PlayerEvent, PlayerParts,
     PlayerSnapshot, Presented, ShutdownReport,
 };
+use audio::{MixClip, MixNews, MixPlan, SequenceAudio};
 use clock::{ClipClock, Master};
 use runs::{Run, RunShot, run_of, runs};
 
@@ -117,6 +122,14 @@ pub enum SequenceEvent {
     Player { side: usize, event: PlayerEvent },
     /// Playback reached the sequence's end, and paused on its last frame.
     Ended,
+    /// The sequence's sound plays on this output, whose clock the
+    /// sequence follows from now on.
+    AudioOpened { output: Box<OutputStats> },
+    /// The sequence has no sound: it plays on its own clock.
+    NoAudio,
+    /// The sequence's sound can't play (no output device): it plays
+    /// silently on its own clock.
+    AudioFailed { error: PlayerError },
 }
 
 /// The sequence player's state, for the GUI and the tests.
@@ -134,6 +147,8 @@ pub struct SequenceSnapshot {
     /// The player that shows the run under the playhead, if any.
     pub active: Option<usize>,
     pub players: [PlayerSnapshot; 2],
+    /// The sound's output's numbers, once it has one.
+    pub audio: Option<OutputStats>,
     /// Whether both players' snapshots were read now.
     pub fresh: bool,
 }
@@ -186,6 +201,8 @@ struct SeqUi {
     /// A test's switch: the next run's file is opened only at the cut.
     prepare_at_the_cut: bool,
     events: Vec<SequenceEvent>,
+    /// The sound's output, once `audio-mix` has opened it.
+    output: Option<Arc<Output>>,
 }
 
 /// Plays a sequence (see the module docs). Make it, give it the
@@ -194,6 +211,8 @@ pub struct SequencePlayer {
     master: Arc<Master>,
     clocks: [Arc<ClipClock>; 2],
     players: [Player; 2],
+    /// `audio-mix`, for a sequence player made with a device.
+    audio: Option<SequenceAudio>,
     ui: RefCell<SeqUi>,
 }
 
@@ -258,6 +277,7 @@ impl SequencePlayer {
             master,
             clocks,
             players,
+            audio: None,
             ui: RefCell::new(SeqUi {
                 config,
                 opens,
@@ -277,8 +297,27 @@ impl SequencePlayer {
                 ahead: None,
                 prepare_at_the_cut: false,
                 events: Vec::new(),
+                output: None,
             }),
         })
+    }
+
+    /// [`new`](Self::new), with the sequence's sound played on `device`:
+    /// the thread `audio-mix` reads every clip heard ahead across the
+    /// cuts and mixes them into the output, opened once a sequence has
+    /// sound, whose clock the sequence follows from then on (m5-plan
+    /// 5.2). With no sound, or no device, the sequence plays on
+    /// `parts.clock`.
+    pub fn with_audio(
+        parts: PlayerParts,
+        config: PlayerConfig,
+        opens: BTreeMap<MediaId, MediaOpen>,
+        device: AudioDevice,
+    ) -> Result<SequencePlayer, PlayerError> {
+        let backend = parts.backend.clone();
+        let mut sp = Self::new(parts, config, opens)?;
+        sp.audio = Some(SequenceAudio::start(backend, device)?);
+        Ok(sp)
     }
 
     /// Play `sequence` from now on, from the time the playhead is at (held
@@ -308,6 +347,9 @@ impl SequencePlayer {
             ));
         }
         let runs = runs(&plan).map_err(|e| PlayerError::new("sequence_invalid", e.to_string()))?;
+        if let Some(audio) = &self.audio {
+            audio.plan(Self::mix_plan(sequence, &plan, &ui.opens));
+        }
         let t = if ui.plan.is_some() {
             self.master.time_at(now)
         } else {
@@ -325,6 +367,38 @@ impl SequencePlayer {
         ui.aim = Some(n);
         self.go_to(ui, run, t, SeekMode::Exact, now);
         Ok(())
+    }
+
+    /// What `sequence` sounds, for `audio-mix`: its clips heard, core's
+    /// rule as the export's, with their files.
+    fn mix_plan(
+        sequence: &Sequence,
+        plan: &SequencePlan,
+        opens: &BTreeMap<MediaId, MediaOpen>,
+    ) -> MixPlan {
+        let clips = heard(sequence)
+            .filter_map(|c| {
+                let open = opens.get(&c.media)?;
+                let video = match &open.how {
+                    OpenHow::Plain => None,
+                    OpenHow::Streams(s) => s.first().copied().flatten(),
+                    OpenHow::Locked { streams, .. } => Some(streams[0]),
+                };
+                Some(MixClip {
+                    clip: c.id,
+                    media: c.media,
+                    path: open.path.clone(),
+                    video,
+                    at: c.at,
+                    end: c.end(),
+                    start: c.source.start,
+                })
+            })
+            .collect();
+        MixPlan {
+            clips,
+            end: plan.span().end,
+        }
     }
 
     /// Replace the opens: for media added to the project. Files open stay
@@ -605,6 +679,28 @@ impl SequencePlayer {
         }
     }
 
+    /// What `audio-mix` said: once it has an output, the sequence follows
+    /// its clock. Never waits.
+    fn hear(&self, ui: &mut SeqUi, now: Instant) {
+        let Some(audio) = &self.audio else {
+            return;
+        };
+        while let Some(news) = audio.news() {
+            match news {
+                MixNews::Opened(output) => {
+                    self.master.adopt(output.clock(), now);
+                    ui.ahead = None;
+                    ui.events.push(SequenceEvent::AudioOpened {
+                        output: Box::new(output.stats()),
+                    });
+                    ui.output = Some(output);
+                }
+                MixNews::NoAudio => ui.events.push(SequenceEvent::NoAudio),
+                MixNews::Failed(error) => ui.events.push(SequenceEvent::AudioFailed { error }),
+            }
+        }
+    }
+
     /// The frames to draw now, picked for the sequence's time when they
     /// will be on screen: `now` plus one UI frame. Call it once a UI
     /// frame; `None` before there is anything to show. Never waits.
@@ -620,6 +716,7 @@ impl SequencePlayer {
             }
             ui.intervals.push_back(interval);
         }
+        self.hear(ui, now);
         let (start, end, last) = {
             let plan = ui.plan.as_ref()?;
             (
@@ -853,6 +950,10 @@ impl SequencePlayer {
             clip: ui.as_ref().and_then(|u| u.shown_clip),
             active: ui.as_ref().and_then(|u| u.active),
             players,
+            audio: ui
+                .as_ref()
+                .and_then(|u| u.output.as_ref())
+                .map(|o| o.stats()),
             fresh: fresh && ui.is_some(),
         }
     }
@@ -935,23 +1036,52 @@ impl SequencePlayer {
         }
     }
 
-    /// Tell both players' threads to stop. Never waits.
+    /// Tell both players' threads, and `audio-mix`, to stop. Never
+    /// waits.
     pub fn begin_shutdown(&self) {
         for p in &self.players {
             p.begin_shutdown();
         }
+        if let Some(a) = &self.audio {
+            a.begin_shutdown();
+        }
     }
 
     /// Shut down, and wait as long as `budget` for every thread of both
-    /// players to end; each player's threads are named with its side,
-    /// `a/` or `b/`. Blocks, as [`Player::join`] does.
+    /// players and of the sound to end; each player's threads are named
+    /// with its side, `a/` or `b/`. Blocks, as [`Player::join`] does.
     #[track_caller]
     pub fn join(self, budget: Duration) -> ShutdownReport {
         may_block("joining the sequence player's threads");
         self.begin_shutdown();
         let start = Instant::now();
-        let SequencePlayer { players, .. } = self;
+        let SequencePlayer { players, audio, .. } = self;
         let mut report = ShutdownReport::default();
+        if let Some(mut audio) = audio {
+            // `audio-mix` hands the output's thread over before it ends.
+            let mut threads: Vec<JoinHandle<()>> = audio.take_thread().into_iter().collect();
+            loop {
+                threads.extend(audio.output_thread());
+                if let Some(i) = threads.iter().position(JoinHandle::is_finished) {
+                    let t = threads.swap_remove(i);
+                    let name = t.thread().name().unwrap_or("unnamed").to_owned();
+                    match t.join() {
+                        Ok(()) => report.joined.push(name),
+                        Err(_) => report.panicked.push(name),
+                    }
+                    continue;
+                }
+                if threads.is_empty() || start.elapsed() >= budget {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            report.still_running.extend(
+                threads
+                    .iter()
+                    .map(|t| t.thread().name().unwrap_or("unnamed").to_owned()),
+            );
+        }
         for (p, side) in players.into_iter().zip(["a", "b"]) {
             let r = p.join(budget.saturating_sub(start.elapsed()));
             let named = |v: Vec<String>| v.into_iter().map(move |n| format!("{side}/{n}"));

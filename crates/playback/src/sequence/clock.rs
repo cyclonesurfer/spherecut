@@ -57,7 +57,6 @@ impl Master {
     /// Follow `audio` from now on, from the time shown at `at`, playing
     /// if the clock played: the time moves over, as a file's player moves
     /// it to its audio's clock. Only the first call counts.
-    #[allow(dead_code)] // Until the sequence's sound, the next commit.
     pub fn adopt(&self, audio: Arc<dyn Clock>, at: Instant) {
         if self.audio.get().is_some() {
             return;
@@ -70,12 +69,6 @@ impl Master {
         if self.audio.set(audio).is_ok() {
             self.base.pause(at);
         }
-    }
-
-    /// Whether the sequence plays on its sound's output's clock.
-    #[allow(dead_code)] // Until the sequence's sound, the next commit.
-    pub fn on_audio(&self) -> bool {
-        self.audio.get().is_some()
     }
 }
 
@@ -253,7 +246,6 @@ mod tests {
         master.set(t(9, 4), now);
         master.play(now);
         master.adopt(audio.clone(), now);
-        assert!(master.on_audio());
         assert_eq!(audio.now(), t(9, 4));
         assert!(audio.is_running() && !base.is_running());
         master.pause(now);
