@@ -1285,16 +1285,21 @@ fn sounded(placed: &[(i64, i64, i64)], s: i64) -> f32 {
 /// media time. The control places each clip at the end of the one
 /// before, its length rounded, as a mixer that adds lengths up would:
 /// the samples heard are not that. Shutting down joins `audio-mix` too.
-#[test]
-fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
-    let started = Instant::now();
-    let rate = FrameRate::FPS_29_97;
-    let mut cuts = back_to_back(&SOUNDED);
-    for c in &mut cuts[11..] {
-        c.at += 3;
-    }
-    let seq = sequence_at(rate, &cuts);
-    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+/// What a sequence's player played on a device whose callbacks come at
+/// scripted instants, from its start to its end: each callback's epoch,
+/// first sample and first channel; the sequence's end in samples; the
+/// presents made. Each present showed the frame the sequence shows at
+/// the output clock's time, as `plan` says; the sound came in one epoch,
+/// so no cut held or restarted it; shutting down joined `audio-mix` too.
+struct Heard {
+    heard: Vec<(u64, i64, Vec<f32>)>,
+    end: i64,
+    presents: u64,
+}
+
+/// Play `seq` at `rate` through to its end, as [`Heard`] says.
+fn hear(rate: FrameRate, seq: &Sequence) -> Heard {
+    let plan = SequencePlan::new(seq, None, &|_| None).unwrap();
     let t0 = Instant::now() + Duration::from_secs(3600);
     let start = t0 + REFRESH * WARM_UP;
     let cfg = FakeConfig {
@@ -1316,7 +1321,7 @@ fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
         AudioDevice::Given(Mutex::new(Some((out, sink)))),
     )
     .unwrap();
-    sp.set_sequence(&seq, t0).unwrap();
+    sp.set_sequence(seq, t0).unwrap();
     let mut events = Vec::new();
     until(WAIT, || {
         events.extend(sp.events());
@@ -1382,24 +1387,46 @@ fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
         .round(Rounding::Nearest);
     let epochs: std::collections::BTreeSet<u64> = heard.iter().map(|h| h.0).collect();
     assert_eq!(epochs.len(), 1, "the sound restarted: {epochs:?}");
-    let compare = |chained: bool| -> Result<usize, String> {
-        let placed = placed(&cuts, rate, chained);
-        let mut n = 0;
-        for (_, from, buf) in &heard {
-            for (j, v) in buf.iter().enumerate() {
-                let s = from + i64::try_from(j).unwrap();
-                if s >= end {
-                    break;
-                }
-                let want = sounded(&placed, s);
-                if *v != want {
-                    return Err(format!("sample {s}: {v}, not {want}"));
-                }
-                n += 1;
+    Heard {
+        heard,
+        end,
+        presents,
+    }
+}
+
+/// Whether every sample in `heard` before `end` is the sequence's of
+/// clips `placed`, by [`sounded`]: how many were, or the first that
+/// isn't.
+fn heard_is(heard: &Heard, placed: &[(i64, i64, i64)]) -> Result<usize, String> {
+    let mut n = 0;
+    for (_, from, buf) in &heard.heard {
+        for (j, v) in buf.iter().enumerate() {
+            let s = from + i64::try_from(j).unwrap();
+            if s >= heard.end {
+                break;
             }
+            let want = sounded(placed, s);
+            if *v != want {
+                return Err(format!("sample {s}: {v}, not {want}"));
+            }
+            n += 1;
         }
-        Ok(n)
-    };
+    }
+    Ok(n)
+}
+
+#[test]
+fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
+    let started = Instant::now();
+    let rate = FrameRate::FPS_29_97;
+    let mut cuts = back_to_back(&SOUNDED);
+    for c in &mut cuts[11..] {
+        c.at += 3;
+    }
+    let seq = sequence_at(rate, &cuts);
+    let heard = hear(rate, &seq);
+    let (end, presents) = (heard.end, heard.presents);
+    let compare = |chained: bool| heard_is(&heard, &placed(&cuts, rate, chained));
     let n = compare(false).unwrap();
     assert!(
         n as i64 >= end - 2048,
@@ -1410,6 +1437,85 @@ fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
     eprintln!(
         "the sound's test took {:?}: {n} samples, {presents} presents",
         started.elapsed()
+    );
+}
+
+/// [`sequence_at`] of `video` with an audio track of `sound` under it,
+/// clip k of each linked to clip k of the other, the sound's numbered
+/// from 101.
+fn with_sound(rate: FrameRate, video: &[Cut], sound: &[Cut]) -> Sequence {
+    let at = |k: u64| rate.frame_to_time(i64::try_from(k).unwrap()).unwrap();
+    let mut seq = sequence_at(rate, video);
+    let template = seq.tracks[0].clips[0].clone();
+    for (c, id) in seq.tracks[0].clips.iter_mut().zip(101..) {
+        c.link = Some(ClipId(id));
+    }
+    let clips = sound
+        .iter()
+        .zip(1..)
+        .map(|(c, id)| Clip {
+            id: ClipId(100 + id),
+            media: MediaId(c.media),
+            at: at(c.at),
+            source: Range {
+                start: at(c.start),
+                end: at(c.start + c.len),
+            },
+            link: Some(ClipId(id)),
+            ..template.clone()
+        })
+        .collect();
+    seq.tracks.push(Track {
+        id: TrackId(901),
+        kind: TrackKind::Audio,
+        clips,
+        name: String::new(),
+        muted: false,
+        locked: false,
+    });
+    seq
+}
+
+/// A J cut and an L cut's sound as played (M5.9): three linked pairs of
+/// 12 frames from three files, the sound's cut at frame 12 rolled four
+/// frames on (an L cut) and the one at 24 four frames back (a J cut),
+/// each pair still in sync. Every sample heard is the export's placing of
+/// the audio track's clips, the rolled sound's (by the mix's rule that a
+/// picture linked to sound is heard through it), and the pictures follow
+/// the picture's cuts, which stay at 12 and 24.
+///
+/// Control: the samples heard are not those of the sound cut with the
+/// picture.
+#[test]
+fn a_j_and_an_l_cuts_sound_plays_the_rolled_sound() {
+    let started = Instant::now();
+    let cut = |media, at, start, len| Cut {
+        media,
+        at,
+        start,
+        len,
+    };
+    let picture = [cut(1, 0, 10, 12), cut(2, 12, 100, 12), cut(3, 24, 200, 12)];
+    let rolled = [cut(1, 0, 10, 16), cut(2, 16, 104, 4), cut(3, 20, 196, 16)];
+    let seq = with_sound(RATE, &picture, &rolled);
+    let heard = hear(RATE, &seq);
+    let n = heard_is(&heard, &placed(&rolled, RATE, false)).unwrap();
+    assert!(
+        n as i64 >= heard.end - 2048,
+        "{n} samples of {} heard, {} presents",
+        heard.end,
+        heard.presents
+    );
+    let e = must_fail(
+        "the sound cut with the picture",
+        heard_is(&heard, &placed(&picture, RATE, false)),
+    );
+    assert!(e.starts_with("sample "), "{e}");
+    eprintln!("control: {e}");
+    eprintln!(
+        "the split edit's sound took {:?}: {n} samples, {} presents",
+        started.elapsed(),
+        heard.presents
     );
 }
 

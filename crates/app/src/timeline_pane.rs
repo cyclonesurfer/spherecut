@@ -301,6 +301,40 @@ pub struct Gesture {
     pub snapped: Option<Time>,
 }
 
+impl Gesture {
+    /// The step's label: the kind's, but for a roll that leaves the cut
+    /// apart from its linked clips' cut, a J cut or an L cut (M5.9,
+    /// [`split_label`]).
+    pub fn label(&self) -> &'static str {
+        match (&self.kind, &self.planned) {
+            (Kind::Roll { clip }, Some(Ok((_, after)))) => {
+                split_label(after, *clip).unwrap_or(self.kind.label())
+            }
+            _ => self.kind.label(),
+        }
+    }
+}
+
+/// Whether the cut at `clip`'s end in `project` is a split edit, and
+/// which (M5.9): an L cut where the outgoing sound plays on over the
+/// incoming picture (the sound's cut later than the picture's), a J cut
+/// where the incoming sound starts under the outgoing picture (earlier);
+/// `None` where `clip` has no linked clip or the two cuts are together.
+pub fn split_label(project: &Project, clip: ClipId) -> Option<&'static str> {
+    let c = project.clip(clip)?;
+    let partner = project.clip(c.link?)?;
+    let (_, track) = project.track_of(clip)?;
+    let (sound, picture) = match track.kind {
+        TrackKind::Audio => (c.end(), partner.end()),
+        TrackKind::Video => (partner.end(), c.end()),
+    };
+    match sound.cmp(&picture) {
+        std::cmp::Ordering::Greater => Some("L cut"),
+        std::cmp::Ordering::Less => Some("J cut"),
+        std::cmp::Ordering::Equal => None,
+    }
+}
+
 /// The pane's own state.
 #[derive(Debug)]
 pub struct TimelinePane {
@@ -718,11 +752,11 @@ fn gesture_words(g: &Gesture) -> Option<String> {
     Some(match g.planned.as_ref()? {
         Ok((planned, _)) if planned.clamped != Time::ZERO => format!(
             "{} {sign}{by} (held back {})",
-            g.kind.label(),
+            g.label(),
             crate::transport::format_time(abs(planned.clamped))
         ),
-        Ok(_) => format!("{} {sign}{by}", g.kind.label()),
-        Err(why) => format!("{}: {why}", g.kind.label()),
+        Ok(_) => format!("{} {sign}{by}", g.label()),
+        Err(why) => format!("{}: {why}", g.label()),
     })
 }
 
@@ -994,6 +1028,7 @@ fn gestures(
         let Some(g) = g else {
             return;
         };
+        let label = g.label();
         let (Some(ask), Some(Ok((planned, _)))) = (g.ask, g.planned) else {
             return;
         };
@@ -1005,14 +1040,10 @@ fn gestures(
         if !same {
             // Something else edited the project during the drag (an agent,
             // say): its plan is of a project that is no longer there.
-            refused(
-                s,
-                g.kind.label(),
-                "the project changed during the drag; drag again",
-            );
+            refused(s, label, "the project changed during the drag; drag again");
             return;
         }
-        if !planned.edits.is_empty() && s.edit(g.kind.label(), &planned.edits) {
+        if !planned.edits.is_empty() && s.edit(label, &planned.edits) {
             s.timeline.last = Some(ask);
         }
         return;

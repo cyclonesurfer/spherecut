@@ -364,6 +364,53 @@ fn an_unlinked_trim_makes_a_j_cut() {
     assert!(p.track(A1).unwrap().1.clips[0].link.is_some());
 }
 
+/// A roll of the sound's cut alone is a split edit (M5.9): with the
+/// picture cut at frame 300 on V1 and its sound on A1, a roll of the
+/// sound's cut 20 frames later leaves the picture's cut where it was
+/// and plays the outgoing sound 20 frames into the incoming picture (an
+/// L cut), one earlier plays the incoming sound first (a J cut), and
+/// each pair stays in sync, since a roll moves a clip's start in the
+/// sequence and in its source together; undo restores it. Control: the
+/// same roll linked moves the picture's cut too.
+#[test]
+fn a_roll_of_the_sound_alone_is_an_l_or_j_cut() {
+    let mut p = project();
+    let c = cut(&p, MediaId(8), 30, 330, Some(A1));
+    let planned = overwrite(&p, V2, f(0), &c).unwrap();
+    apply(&mut p, &planned);
+    let planned = razor(&p, f(150), &[V2]).unwrap();
+    apply(&mut p, &planned);
+    let [sound, _] = [0, 1].map(|i| p.track(A1).unwrap().1.clips[i].id);
+    let in_sync = |p: &Project| {
+        p.the_sequence()
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| {
+                let partner = p.clip(c.link?)?;
+                let d = |x: &Clip| x.at.checked_sub(x.source.start).unwrap();
+                Some(d(c) == d(partner))
+            })
+            .all(|same| same)
+    };
+    assert!(in_sync(&p));
+    let before = p.clone();
+    for (by, sound_cut) in [(20, 170), (-20, 130)] {
+        let mut q = before.clone();
+        let planned = roll(&q, sound, f(by), false).unwrap();
+        let applied = q.apply(&planned.edits).unwrap();
+        assert_eq!(spans(&q, V2), [(0, 150, 8), (150, 300, 8)]);
+        assert_eq!(spans(&q, A1), [(0, sound_cut, 8), (sound_cut, 300, 8)]);
+        assert!(in_sync(&q), "a split edit keeps each pair in sync");
+        q.apply(&applied.inverse).unwrap();
+        assert!(q.same_content(&before));
+        let linked = roll(&before, sound, f(by), true).unwrap();
+        let mut r = before.clone();
+        r.apply(&linked.edits).unwrap();
+        assert_ne!(spans(&r, V2), spans(&q, V2), "control: the linked roll");
+    }
+}
+
 #[test]
 fn links_that_do_not_pair_are_refused() {
     let mut p = project();

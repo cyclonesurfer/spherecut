@@ -4,7 +4,9 @@
 //! a linked pair; links are made and broken, refused in core's words
 //! where core refuses them; a pair out of sync shows its offset on both
 //! clips and moves back into sync; tracks are added and removed from the
-//! pane's header, one with clips refused in words.
+//! pane's header, one with clips refused in words. A roll of the sound's
+//! cut alone (or the picture's) is a J or an L cut, core's roll with
+//! `linked: false`, previewed while dragged, one step, with snapping.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -664,4 +666,114 @@ fn links_sync_and_tracks_from_the_pane() {
         "{words}"
     );
     let _ = (c2, a1);
+}
+
+/// A J cut and an L cut by gesture (M5.9): the roll tool with Alt on
+/// the sound's cut at frame 8, dragged two frames on, is core's roll of
+/// the audio clip alone (`linked: false`), drawn while dragged, one step
+/// labelled "L cut" with the picture's cut where it was; at frame 16 two
+/// frames back, a "J cut"; with linked selection off the picture's cut
+/// rolled alone two frames on is a "J cut". With the L cut made and the
+/// pane zoomed out (a frame 5 points), the picture's cut dragged a frame
+/// on snaps to the sound's two frames on, a "Roll" that joins the cuts
+/// again; without snapping it stops a frame on, an "L cut". Control: the
+/// gesture with Alt isn't the linked roll.
+#[test]
+fn a_j_and_an_l_cut_by_gesture_are_cores_roll_of_one_side() {
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = opened(&gpu, &rs, "split-edits");
+    let p = project_of(&h);
+    let seq = p.the_sequence();
+    let [c1, _, _] = [0, 1, 2].map(|k| seq.tracks[0].clips[k].id);
+    let [a1, a2, _] = [0, 1, 2].map(|k| seq.tracks[1].clips[k].id);
+    const V: usize = 0;
+    const A: usize = 1;
+    let cut_of = |p: &Project, c: ClipId| p.clip(c).unwrap().end();
+
+    // The L cut, dragged by hand so that the preview can be looked at.
+    h.key_press(egui::Key::N);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    let planned = ops::roll(&base, a1, by(2), false).unwrap();
+    let want = applied(&base, &planned.edits);
+    assert_eq!(cut_of(&want, c1), at(8), "the picture's cut stays");
+    assert_eq!(cut_of(&want, a1), at(10));
+    must_fail(
+        "the split roll is the linked one",
+        planned == ops::roll(&base, a1, by(2), true).unwrap(),
+    );
+    let (from, to) = (spot(&h, A, 8.0, 2.0), spot(&h, A, 10.0, 2.0));
+    h.drag_at(from);
+    h.step();
+    for k in 1..=2 {
+        h.hover_at(from + (to - from) * (k as f32 / 2.0));
+        h.step();
+    }
+    let g = h.state().state.timeline.gesture.as_ref().unwrap();
+    let (_, preview) = g.planned.as_ref().unwrap().as_ref().unwrap();
+    assert!(preview.same_content(&want), "the drag draws core's plan");
+    assert_eq!(g.label(), "L cut");
+    assert_eq!(cursor(&h), steps, "nothing kept while dragged");
+    h.drop_at(to);
+    h.step();
+    assert!(!h.state().state.timeline.last.as_ref().unwrap().linked);
+    one_step(&mut h, &base, steps, &want, "L cut");
+
+    // The J cut at the second cut.
+    drag_is_plan(
+        &mut h,
+        egui::Key::N,
+        A,
+        ((16.0, 2.0), (14.0, 2.0)),
+        "J cut",
+        |p| ops::roll(p, a2, by(-2), false).unwrap(),
+    );
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+
+    // The picture alone, linked selection off: its cut after the sound's.
+    h.key_press_modifiers(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::L);
+    h.step();
+    assert!(!h.state().state.timeline.linked);
+    drag_is_plan(
+        &mut h,
+        egui::Key::N,
+        V,
+        ((8.0, 2.0), (10.0, 2.0)),
+        "J cut",
+        |p| ops::roll(p, c1, by(2), false).unwrap(),
+    );
+
+    // Snapping to the other side's cut: the L cut made and kept.
+    let base = project_of(&h);
+    let l_cut = applied(&base, &ops::roll(&base, a1, by(2), false).unwrap().edits);
+    h.state_mut()
+        .state
+        .edit("L cut", &ops::roll(&base, a1, by(2), false).unwrap().edits);
+    h.step();
+    assert!(project_of(&h).same_content(&l_cut));
+    h.state_mut().state.timeline.view = Some(timeline_pane::View {
+        left_s: 0.0,
+        pt_per_s: 150.0,
+    });
+    h.step();
+    let frame_pt = 150.0 / 30.0;
+    assert!(frame_pt < f64::from(timeline_pane::SNAP_PT));
+    for (snap, frames, label) in [(true, 2, "Roll"), (false, 1, "L cut")] {
+        if h.state().state.timeline.snapping != snap {
+            h.key_press(egui::Key::S);
+            h.step();
+        }
+        drag_is_plan(
+            &mut h,
+            egui::Key::N,
+            V,
+            ((8.0, 1.0), (9.0, 1.0)),
+            label,
+            |p| ops::roll(p, c1, by(frames), false).unwrap(),
+        );
+    }
 }

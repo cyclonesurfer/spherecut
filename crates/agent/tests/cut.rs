@@ -328,6 +328,63 @@ fn each_operation_is_cores_plan_as_one_step_that_undo_takes_back() {
     }
 }
 
+/// A J cut and an L cut (M5.9): with clip 4 and its sound cut at 2 s, a
+/// `roll` of the sound's clip with `linked: false` moves the sound's cut
+/// alone: 10 frames back is a J cut (the next clip's sound comes in under
+/// clip 4's picture), 10 frames on an L cut; each is core's roll of the
+/// audio clip alone, one step labelled "Roll" that `undo` takes back, the
+/// picture's cut staying at 2 s and each pair in sync. Control: the same
+/// roll linked moves the picture's cut too.
+#[test]
+fn a_roll_of_the_sound_alone_is_a_j_or_an_l_cut() {
+    let dir = TempDir::new("split");
+    let tools = dir.tools();
+    let p = dir.timeline("a.spherecut");
+    ok(
+        &tools,
+        "edit",
+        edit(&p, json!([{"op": "razor", "at": "2", "tracks": [3, 13]}])),
+    );
+    let cuts = |p: &Project| -> (Time, Time) {
+        let end = |t: TrackId| p.track(t).unwrap().1.clips[0].end();
+        (end(V1), end(A1))
+    };
+    let in_sync = |p: &Project| {
+        let d = |c: &Clip| c.at.checked_sub(c.source.start).unwrap();
+        p.the_sequence()
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .filter_map(|c| Some(d(c) == d(p.clip(c.link?)?)))
+            .all(|same| same)
+    };
+    let before = load(&p);
+    assert_eq!(cuts(&before), (s(2), s(2)));
+    for (by, d, sound) in [("-10f", f(-10), f(50)), ("10f", f(10), f(70))] {
+        let n = steps(&tools, &p);
+        let r = ok(
+            &tools,
+            "edit",
+            edit(
+                &p,
+                json!([{"op": "roll", "clip": 23, "by": by, "linked": false}]),
+            ),
+        );
+        let after = load(&p);
+        let want = applied(&before, timeline::roll(&before, SOUND, d, false));
+        assert!(after.same_content(&want), "{by}: not core's plan: {r}");
+        assert_eq!(cuts(&after), (s(2), sound), "{by}");
+        assert!(in_sync(&after), "{by}: a pair out of sync");
+        assert_eq!(r["label"], "Roll", "{r}");
+        assert_eq!(steps(&tools, &p), n + 1, "{by}: one step");
+        let linked = applied(&before, timeline::roll(&before, SOUND, d, true));
+        must_fail("the linked roll", cuts(&linked).0 == s(2));
+        let u = ok(&tools, "undo", json!({"file": p}));
+        assert_eq!(u["undone"], "Roll", "{u}");
+        assert!(load(&p).same_content(&before), "{by}: undo");
+    }
+}
+
 /// The ids each wire edit made: an insert's clip first, then its linked
 /// sound, then the second halves of the clips it cut; a razor's second
 /// halves; none for an operation that adds nothing. An operation is

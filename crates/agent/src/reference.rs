@@ -296,14 +296,16 @@ pub const OPS: &[Op] = &[
         does: "Move clip's edge, head or tail, by by. With ripple (false if left out) what \
                follows on every unlocked track moves with the clip's end; without, the edge \
                stops at a neighbour. A linked clip's edge at the same time moves too unless \
-               linked is false (J and L cuts).",
+               linked is false (which leaves the pair out of sync; for a J or L cut, roll).",
         example: r#"{"op": "trim", "clip": 4, "edge": "tail", "by": "-10f"}"#,
     },
     Op {
         op: "roll",
         does: "Move the cut between clip and the clip that starts where it ends by by: one's \
                out and the other's in together, the linked clips' cut too unless linked is \
-               false.",
+               false. A roll of an audio clip with linked false is a split edit, each pair kept \
+               in sync: by later is an L cut (this clip's sound plays on under the next \
+               picture), earlier a J cut (the next clip's sound comes in under this one's).",
         example: r#"{"op": "roll", "clip": 4, "by": "-10f"}"#,
     },
     Op {
