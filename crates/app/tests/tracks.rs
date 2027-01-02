@@ -7,6 +7,9 @@
 //! pane's header, one with clips refused in words. A roll of the sound's
 //! cut alone (or the picture's) is a J or an L cut, core's roll with
 //! `linked: false`, previewed while dragged, one step, with snapping.
+//! The sequence's own markers are added, gone to, moved (snapping),
+//! renamed and removed, each one step; I and O are the sequence's saved
+//! In and Out, which the loop and the Export window take.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -23,10 +26,10 @@ use spherecut_app::notices::NoticeKind;
 use spherecut_app::timeline_pane;
 use spherecut_core::project::timeline::{self as ops};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, INITIAL_VIEW, Media, Project, Track, TrackId, TrackKind, file,
+    Clip, ClipId, Edit, INITIAL_VIEW, InOut, Media, Project, Track, TrackId, TrackKind, file,
 };
 use spherecut_core::{FrameRate, Time};
-use spherecut_media::backend::{FfmpegBackend, MediaBackend, VideoRequest};
+use spherecut_media::backend::{FfmpegBackend, MediaBackend, SeekMode, VideoRequest};
 use spherecut_media::project::project_media;
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self, Codec, Spec};
@@ -776,4 +779,273 @@ fn a_j_and_an_l_cut_by_gesture_are_cores_roll_of_one_side() {
             |p| ops::roll(p, c1, by(frames), false).unwrap(),
         );
     }
+}
+
+/// Where frame `n` of the sequence is on the pane's ruler, `dx` points
+/// on.
+fn ruler_spot(h: &H, n: f64, dx: f32) -> egui::Pos2 {
+    let s = &h.state().state;
+    let (rect, view) = (s.timeline.rect.unwrap(), s.timeline.view.unwrap());
+    let x = rect.left() + ((n / 30.0 - view.left_s) * view.pt_per_s) as f32 + dx;
+    egui::pos2(x, rect.top() + timeline_pane::RULER_PT / 2.0)
+}
+
+/// The sequence's playhead put on frame `k`, and the player settled
+/// there.
+fn seek(h: &mut H, k: i64) {
+    h.state_mut().state.seek_sequence(at(k), SeekMode::Exact);
+    common::step_until(h, Duration::from_secs(20), "the seek", |a| {
+        a.state.sequence_time() == Some(at(k))
+    });
+}
+
+/// A key pressed with `modifiers`, and the window stepped.
+fn press_key(h: &mut H, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.step();
+    h.step();
+}
+
+/// The label of the step undo takes back next.
+fn undo_label(h: &H) -> Option<String> {
+    h.state().state.reframe.doc.as_ref().unwrap().undo_label()
+}
+
+/// The sequence's own markers (M5.9, D130): M in a sequence adds one at
+/// the playhead's frame, one step, selected, and none on a clip; Shift+M
+/// and Ctrl+Shift+M go to the next and the previous; a drag on the ruler
+/// moves one, one step; zoomed out (a frame 5 points) a drag let go a
+/// frame past a cut snaps onto it, and without snapping lands where it
+/// was let go; a double click renames one, Enter keeping the name as one
+/// step; a click selects one and Delete removes it, one step; a clip
+/// clicked after it is the last selection, which Delete lifts. Each step
+/// undoes to what was there. Control: the unsnapped drag isn't the
+/// snapped one.
+#[test]
+fn sequence_markers_are_added_gone_to_moved_renamed_and_removed() {
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = opened(&gpu, &rs, "markers");
+    let none = egui::Modifiers::NONE;
+
+    // M at frame 5, then at frame 20.
+    let steps = cursor(&h);
+    seek(&mut h, 5);
+    press_key(&mut h, none, egui::Key::M);
+    let p = project_of(&h);
+    let markers = &p.the_sequence().markers;
+    assert_eq!(markers.iter().map(|m| m.at).collect::<Vec<_>>(), [at(5)]);
+    assert!(
+        p.the_sequence()
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .all(|c| c.markers.is_empty())
+    );
+    assert_eq!(cursor(&h), steps + 1);
+    assert_eq!(undo_label(&h).as_deref(), Some("Add marker"));
+    let m5 = markers[0].id;
+    assert_eq!(h.state().state.timeline.marker, Some(m5), "selected");
+    h.get_by_label(&timeline_pane::marker_label(&markers[0]));
+    seek(&mut h, 20);
+    press_key(&mut h, none, egui::Key::M);
+    assert_eq!(project_of(&h).the_sequence().markers.len(), 2);
+
+    // The next and the previous.
+    seek(&mut h, 0);
+    let shift = egui::Modifiers::SHIFT;
+    for (modifiers, want) in [
+        (shift, 5),
+        (shift, 20),
+        (egui::Modifiers::COMMAND | shift, 5),
+    ] {
+        press_key(&mut h, modifiers, egui::Key::M);
+        common::step_until(&mut h, Duration::from_secs(20), "the marker", |a| {
+            a.state.sequence_time() == Some(at(want))
+        });
+    }
+
+    // A drag on the ruler moves it.
+    seek(&mut h, 0);
+    let moved = |p: &Project, n: i64| {
+        applied(
+            p,
+            &[Edit::SetMarker {
+                marker: m5,
+                at: Some(at(n)),
+                name: None,
+            }],
+        )
+    };
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    let (from, to) = (ruler_spot(&h, 5.0, 0.0), ruler_spot(&h, 11.0, 0.0));
+    common::drag_line(&mut h, from, to, 3);
+    one_step(&mut h, &base, steps, &moved(&base, 11), "Move marker");
+
+    // Snapping, zoomed out: let go at frame 9, a frame past the cut at 8.
+    h.state_mut().state.timeline.view = Some(timeline_pane::View {
+        left_s: 0.0,
+        pt_per_s: 150.0,
+    });
+    h.step();
+    let mut landed = Vec::new();
+    for (snap, want) in [(true, 8), (false, 9)] {
+        if h.state().state.timeline.snapping != snap {
+            press_key(&mut h, none, egui::Key::S);
+        }
+        let base = project_of(&h);
+        let steps = cursor(&h);
+        let (from, to) = (ruler_spot(&h, 5.0, 0.0), ruler_spot(&h, 9.0, 0.0));
+        common::drag_line(&mut h, from, to, 3);
+        landed.push(project_of(&h).the_sequence().marker(m5).unwrap().at);
+        one_step(&mut h, &base, steps, &moved(&base, want), "Move marker");
+    }
+    must_fail("the unsnapped drag lands on the cut", landed[1] == at(8));
+    press_key(&mut h, none, egui::Key::S);
+    assert!(h.state().state.timeline.snapping);
+
+    // A double click renames it.
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    let pos = ruler_spot(&h, 5.0, 0.0);
+    h.hover_at(pos);
+    h.step();
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: none,
+        });
+    }
+    h.step();
+    h.step();
+    assert!(
+        h.state().state.timeline.marker_rename.is_some(),
+        "the field"
+    );
+    h.event(egui::Event::Text("the drop".into()));
+    h.step();
+    press_key(&mut h, none, egui::Key::Enter);
+    let renamed = applied(
+        &base,
+        &[Edit::Rename {
+            id: m5.0,
+            name: "the drop".into(),
+        }],
+    );
+    one_step(&mut h, &base, steps, &renamed, "Rename marker");
+
+    // A click selects it, and Delete removes it.
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    let pos = ruler_spot(&h, 5.0, 0.0);
+    click(&mut h, pos, none);
+    assert_eq!(h.state().state.timeline.marker, Some(m5));
+    assert!(h.state().state.timeline.selection.is_empty());
+    press_key(&mut h, none, egui::Key::Delete);
+    let removed = applied(&base, &[Edit::RemoveMarker { marker: m5 }]);
+    one_step(&mut h, &base, steps, &removed, "Delete marker");
+
+    // A clip clicked after it takes Delete.
+    let pos = ruler_spot(&h, 5.0, 0.0);
+    click(&mut h, pos, none);
+    assert_eq!(h.state().state.timeline.marker, Some(m5));
+    click_on(&mut h, 0, 12.0, none);
+    assert_eq!(h.state().state.timeline.marker, None);
+    let steps = cursor(&h);
+    press_key(&mut h, none, egui::Key::Delete);
+    assert_eq!(cursor(&h), steps + 1);
+    assert_eq!(undo_label(&h).as_deref(), Some("Lift"));
+    assert!(project_of(&h).the_sequence().marker(m5).is_some());
+}
+
+/// I and O in a sequence are its saved In and Out (M5.9, D130), one
+/// step each; an In after the Out takes the Out away. Ctrl+L loops In to
+/// Out; the Export window opens to "In to Out" and exports those nine
+/// frames; Alt+X clears them, one step, and the window then opens to all
+/// of the sequence. Control: the export isn't the sequence's 24 frames.
+#[test]
+fn i_and_o_are_saved_and_the_loop_and_the_export_take_them() {
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = opened(&gpu, &rs, "in-out");
+    let none = egui::Modifiers::NONE;
+    let range = |h: &H| project_of(h).the_sequence().range;
+    let steps = cursor(&h);
+    seek(&mut h, 4);
+    press_key(&mut h, none, egui::Key::I);
+    seek(&mut h, 12);
+    press_key(&mut h, none, egui::Key::O);
+    let marked = InOut {
+        start: Some(at(4)),
+        end: Some(at(13)),
+    };
+    assert_eq!(range(&h), marked);
+    assert_eq!(cursor(&h), steps + 2, "one step each");
+    assert_eq!(undo_label(&h).as_deref(), Some("Set out"));
+    // An In after the Out: the Out goes.
+    seek(&mut h, 20);
+    press_key(&mut h, none, egui::Key::I);
+    assert_eq!(
+        range(&h),
+        InOut {
+            start: Some(at(20)),
+            end: None
+        }
+    );
+    h.state_mut().state.undo();
+    h.step();
+    assert_eq!(range(&h), marked);
+
+    // The loop.
+    press_key(&mut h, egui::Modifiers::COMMAND, egui::Key::L);
+    common::step_until(&mut h, Duration::from_secs(20), "the loop", |a| {
+        a.state.seq.as_ref().and_then(|q| q.looped()) == Some((at(4), at(13)))
+    });
+    press_key(&mut h, egui::Modifiers::COMMAND, egui::Key::L);
+
+    // The Export window opens to In to Out, and exports nine frames.
+    press_key(&mut h, egui::Modifiers::COMMAND, egui::Key::E);
+    assert!(h.state().state.export.open);
+    assert_eq!(
+        h.state().state.export.span,
+        spherecut_app::export::Span::Range
+    );
+    h.get_by_label_contains("In to Out, ");
+    // Into the project's folder, which outlives the run: an earlier
+    // run's file would be in the way.
+    let dir = common::tmp().join("in-out");
+    elsewhere(|| std::fs::remove_file(dir.join("in-out.mp4")).ok());
+    h.state_mut().state.files.list(dir.clone());
+    h.state_mut().state.export.name = "in-out.mp4".into();
+    h.step();
+    h.get_by_label("Start").click();
+    h.step();
+    common::step_until(&mut h, Duration::from_secs(60), "the export", |a| {
+        !a.state.export.running() && a.state.export.last.is_some()
+    });
+    let frames = match &h.state().state.export.last {
+        Some(Ok(r)) => r.frames,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(frames, 9);
+    must_fail("the export of all 24 frames", frames == 24);
+    assert!(elsewhere(|| dir.join("in-out.mp4").exists()));
+    h.get_by_label("Close").click();
+    h.step();
+
+    // Alt+X clears them; the window then opens to all of it.
+    let steps = cursor(&h);
+    press_key(&mut h, egui::Modifiers::ALT, egui::Key::X);
+    assert!(range(&h).is_empty());
+    assert_eq!(cursor(&h), steps + 1);
+    assert_eq!(undo_label(&h).as_deref(), Some("Clear In and Out"));
+    press_key(&mut h, egui::Modifiers::COMMAND, egui::Key::E);
+    assert_eq!(
+        h.state().state.export.span,
+        spherecut_app::export::Span::Trim
+    );
+    h.get_by_label_contains("All of the sequence, ");
 }

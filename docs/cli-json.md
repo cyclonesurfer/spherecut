@@ -985,7 +985,10 @@ for this run and is not saved (`spherecut render --help` lists them):
 (`h264`, `hevc`, `av1`), `--encoder` (`auto`, `vaapi`, `software`),
 `--quality` (`high`, `medium`, `small`), `--range IN..OUT` (the part of
 the sequence, each end as frame's `--time` takes it, such as `2..7.5`,
-`1:00..90f`, `5..` or `..10`), `--draft` (half each side, rounded up to
+`1:00..90f`, `5..` or `..10`, `..` for all of it; without it, the
+sequence's saved In and Out, held to its end, or all of it when none
+is saved (M5.9); a saved In at or past the end is `out_of_range`),
+`--draft` (half each side, rounded up to
 a multiple of 8, with the encoder's fastest settings), `--audio`
 (`copy`, `aac`, `none`), `--motion-blur`, `--eight-bit` (8-bit from a
 10-bit source), `--decoder` (`auto`, VA-API on the rendering GPU's node
@@ -1059,7 +1062,7 @@ before the last have `ok` true and no warnings.
 | `size` | object | `width`, `height`: the picture's, the preset's or (with `--draft`) its draft's |
 | `draft` | bool | `--draft` |
 | `rate` | rational | The sequence's frame rate |
-| `range` | object | `start`, `end` (times, in sequence time): the part exported, all of the sequence or `--range` |
+| `range` | object | `start`, `end` (times, in sequence time): the part exported, all of the sequence, `--range` or the sequence's saved In and Out |
 | `frames` | integer | Frames the export writes: the range's length at the rate, rounded up |
 | `duration` | time | `frames / rate` |
 | `codec` | string | `h264`, `hevc` or `av1` |

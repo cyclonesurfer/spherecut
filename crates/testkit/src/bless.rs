@@ -1,7 +1,7 @@
 //! Whether a run blesses: one rule for every variable that turns a
 //! blessing on (the project review's F055). [`UPDATE_GOLDENS`] blesses the
 //! render goldens, the pipeline goldens and the instrument's floors;
-//! [`BLESS_PROJECT`] blesses core's schema 5 fixture, the current schema's;
+//! [`BLESS_PROJECT`] blesses core's schema 6 fixture, the current schema's;
 //! [`BLESS_DOCS`] writes `docs/agents.md`'s list of the window's actions.
 //! Unset, empty and "0" are off, and any other value is on; [`LOWER`] is
 //! on, and also lets a blessing lower a floor by more than its drop.
@@ -17,8 +17,8 @@ use std::ffi::{OsStr, OsString};
 /// floors.
 pub const UPDATE_GOLDENS: &str = "SPHERECUT_UPDATE_GOLDENS";
 
-/// Blesses core's schema 5 fixture, `schema5.spherecut`, the current
-/// schema's; `schema1.spherecut` to `schema4.spherecut` are frozen.
+/// Blesses core's schema 6 fixture, `schema6.spherecut`, the current
+/// schema's; `schema1.spherecut` to `schema5.spherecut` are frozen.
 pub const BLESS_PROJECT: &str = "SPHERECUT_BLESS_PROJECT";
 
 /// Writes `docs/agents.md`'s list of the window's actions from the app's

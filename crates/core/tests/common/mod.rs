@@ -129,6 +129,7 @@ pub fn ids(p: &Project) -> Vec<(u64, &'static str)> {
     }
     for s in p.sequences() {
         out.push((s.id.0, "sequence"));
+        out.extend(s.markers.iter().map(|m| (m.id.0, "sequence marker")));
         for t in &s.tracks {
             out.push((t.id.0, "track"));
             for c in &t.clips {

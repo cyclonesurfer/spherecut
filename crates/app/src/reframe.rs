@@ -1954,8 +1954,23 @@ impl AppState {
         }
     }
 
-    /// `M`: a marker at the frame on screen.
+    /// `Alt+X`: the sequence's saved In and Out cleared, or the source
+    /// view's marks; a clip's trim stays.
+    pub fn clear_range(&mut self) {
+        if crate::source_view::showing(self) {
+            crate::source_view::clear_marks(self);
+        } else if self.sequence_mode() {
+            crate::timeline_pane::clear_range(self);
+        }
+    }
+
+    /// `M`: a marker at the frame on screen, the sequence's in a
+    /// sequence (M5.9), else the clip's.
     pub fn add_marker(&mut self) {
+        if self.sequence_mode() {
+            crate::timeline_pane::add_marker(self);
+            return;
+        }
         let t = self.frame_time();
         if let Some(edits) = self.reframe.doc.as_ref().map(|d| d.add_marker(t)) {
             self.edit("Add marker", &edits);

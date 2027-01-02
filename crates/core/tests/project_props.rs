@@ -82,7 +82,15 @@ fn make(p: &Project, s: &Seed) -> Edit {
     let c = clip(p);
     let seq = sequence(p);
     let keys = all_keys(p);
-    let markers: Vec<MarkerId> = p.the_clip().markers.iter().map(|m| m.id).collect();
+    // The clip's markers and the sequence's (M5.9): set_marker,
+    // remove_marker and rename take either by id.
+    let markers: Vec<MarkerId> = p
+        .the_clip()
+        .markers
+        .iter()
+        .chain(&p.the_sequence().markers)
+        .map(|m| m.id)
+        .collect();
     let targets: Vec<TargetId> = p.targets().iter().map(|t| t.id).collect();
     let projection = [
         Projection::Rectilinear,
@@ -97,7 +105,7 @@ fn make(p: &Project, s: &Seed) -> Edit {
         fov_key: KeyId::NEW,
     };
     let media: Vec<MediaId> = p.media().iter().map(|m| m.id).collect();
-    match s.op % 22 {
+    match s.op % 24 {
         0 => Edit::AddKey {
             clip: c,
             key: orientation_key(time(s.a), ypr(s.x, s.y * 0.9, s.z / 10.0)),
@@ -277,6 +285,37 @@ fn make(p: &Project, s: &Seed) -> Edit {
                 audio: [AudioChoice::Copy, AudioChoice::Aac, AudioChoice::None]
                     [(s.b / 3 % 3) as usize],
                 motion_blur: s.a.is_multiple_of(2),
+            },
+        },
+        // A sequence marker (M5.9, D130): past the sequence's end
+        // allowed, a frame before its start and a bad name refused.
+        22 => Edit::AddSequenceMarker {
+            sequence: if s.b.is_multiple_of(11) {
+                SequenceId(999)
+            } else {
+                seq
+            },
+            marker: Marker {
+                id: MarkerId::NEW,
+                at: if s.b.is_multiple_of(7) {
+                    spherecut_core::Time::ZERO.checked_sub(frame(1)).unwrap()
+                } else {
+                    time(s.a)
+                },
+                name: if s.b.is_multiple_of(13) {
+                    "bad\n".into()
+                } else {
+                    format!("s{}", s.b % 100)
+                },
+            },
+        },
+        // The saved range, either end left out: an In at or after the
+        // Out, or an Out at 0, refused.
+        23 => Edit::SetRange {
+            sequence: seq,
+            range: InOut {
+                start: (s.a % 3 != 1).then(|| time(s.a / 3)),
+                end: (s.a % 3 != 2).then(|| time(s.b)),
             },
         },
         _ => {

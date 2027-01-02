@@ -32,7 +32,8 @@ pub const IDS: &str = "The examples name media 1, sequence 2, track 3, clip 4 (t
 /// How times are written, word for word everywhere a time is described.
 pub const TIMES: &str = "A time (at, start, end) is the file's time, not the render's: \"12.5\", \
                          \"1:02.5\", \"30000/1001\", \"120f\" (frames at the media's rate; a \
-                         sequence's rate for add_clip's, set_clip's and the operations' at), \
+                         sequence's rate for add_clip's, set_clip's and the operations' at, \
+                         and for the sequence's own markers and range, which are in its time), \
                          [num, den], or {\"exact\": \"25/2\"} as project gives them. A bare \
                          number is refused. by, the operations' change, is a signed time in the \
                          sequence, frames at its rate: \"-10f\" is ten frames earlier.";
@@ -179,12 +180,13 @@ pub const OPS: &[Op] = &[
     },
     Op {
         op: "set_marker",
-        does: "Move or rename a marker.",
+        does: "Move or rename a marker, a clip's (at in its file's time) or the sequence's \
+               (in the sequence's).",
         example: r#"{"op": "set_marker", "marker": 9, "at": "3.5", "name": "landing"}"#,
     },
     Op {
         op: "remove_marker",
-        does: "Remove a marker.",
+        does: "Remove a marker, a clip's or the sequence's.",
         example: r#"{"op": "remove_marker", "marker": 9}"#,
     },
     Op {
@@ -205,7 +207,7 @@ pub const OPS: &[Op] = &[
     },
     Op {
         op: "rename",
-        does: "Rename the sequence, a marker or a target.",
+        does: "Rename the sequence, a marker (a clip's or the sequence's) or a target.",
         example: r#"{"op": "rename", "id": 2, "name": "Cliff jump"}"#,
     },
     Op {
@@ -246,6 +248,21 @@ pub const OPS: &[Op] = &[
                it must hold the same video (stream, size, rate, length within a frame); \
                another copy or encode of it applies with a warning.",
         example: r#"{"op": "set_media_path", "media": 12, "path": "moved/cam.insv"}"#,
+    },
+    Op {
+        op: "add_sequence_marker",
+        does: "A named moment in the sequence, at in its time; it may lie past the end. \
+               set_marker, remove_marker and rename take it by id. project's part sequence \
+               lists them.",
+        example: r#"{"op": "add_sequence_marker", "sequence": 2, "marker": {"at": "4", "name": "the drop"}}"#,
+    },
+    Op {
+        op: "set_range",
+        does: "The sequence's saved In and Out, in its time, both replaced: start alone marks \
+               to the end, end alone from 0, {} clears them, start before end. render without \
+               a range renders it (range {} renders all), as the window's Export and loop \
+               take it.",
+        example: r#"{"op": "set_range", "sequence": 2, "range": {"start": "1", "end": "9.5"}}"#,
     },
     Op {
         op: "apply_profile",

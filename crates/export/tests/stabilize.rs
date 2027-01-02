@@ -307,7 +307,7 @@ fn sha256(bytes: &[u8]) -> String {
 
 /// `project` written as schema 3 wrote it: `"schema": 3` and no media's
 /// `stabilize`, then loaded, which migrates it. Today's writer labels it
-/// [`file::SCHEMA`] (5 since M5.1), whose keys a one-clip project
+/// [`file::SCHEMA`] (6 since M5.9), whose keys a one-clip project
 /// doesn't write.
 fn through_schema_3(project: &Project, dir: &Path) -> Project {
     let text = file::to_json(project, dir).unwrap();

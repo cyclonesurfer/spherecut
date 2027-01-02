@@ -55,7 +55,7 @@ pub use validate::{Code, Problem, bounds};
 pub mod limits {
     /// Keys per track, and per target's path.
     pub const MAX_KEYS: usize = 10_000;
-    /// Markers per clip.
+    /// Markers per clip, and per sequence.
     pub const MAX_MARKERS: usize = 1_000;
     /// Look-at targets per project.
     pub const MAX_TARGETS: usize = 100;
@@ -215,6 +215,42 @@ pub struct Sequence {
     /// Video and audio tracks in any order; a frame shows the topmost
     /// video clip under it, the last video track's first (D120).
     pub tracks: Vec<Track>,
+    /// The sequence's own markers, in its time, sorted by time, then id.
+    /// One may lie past the sequence's end, which edits move. Schema 6
+    /// (D130).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub markers: Vec<Marker>,
+    /// The saved In and Out, in the sequence's time: what the window's
+    /// loop, its Export window and a render without a range take.
+    /// Schema 6 (D130).
+    #[serde(default, skip_serializing_if = "InOut::is_empty")]
+    pub range: InOut,
+}
+
+/// A sequence's saved In and Out, either or both left out: In alone
+/// marks from it to the sequence's end, Out alone from its start (D130).
+/// When both are set In is before Out. Either may lie past the
+/// sequence's end, which edits move.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InOut {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<Time>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Time>,
+}
+
+impl InOut {
+    /// Neither In nor Out.
+    pub const NONE: InOut = InOut {
+        start: None,
+        end: None,
+    };
+
+    /// Whether neither is set.
+    pub fn is_empty(&self) -> bool {
+        self.start.is_none() && self.end.is_none()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -525,6 +561,8 @@ impl Project {
             rate,
             output: Output::DEFAULT,
             export: ExportSettings::default_for(&Output::DEFAULT),
+            markers: Vec::new(),
+            range: InOut::NONE,
             tracks: vec![Track {
                 id: track,
                 kind: TrackKind::Video,
@@ -733,6 +771,25 @@ impl Sequence {
             TrackKind::Video => format!("V{n}"),
             TrackKind::Audio => format!("A{n}"),
         }
+    }
+
+    /// The part of the sequence its saved In and Out mark, held to the
+    /// sequence: from In (its start without one) to Out (its end without
+    /// one, or where Out lies past it). `None` with neither set, or when
+    /// they mark no time of the sequence: an In at or past its end.
+    pub fn marked(&self) -> Option<Range> {
+        if self.range.is_empty() {
+            return None;
+        }
+        let end = self.end();
+        let start = self.range.start.unwrap_or(Time::ZERO);
+        let end = self.range.end.map_or(end, |out| out.min(end));
+        (start < end).then_some(Range { start, end })
+    }
+
+    /// The sequence's marker `id`.
+    pub fn marker(&self, id: MarkerId) -> Option<&Marker> {
+        self.markers.iter().find(|m| m.id == id)
     }
 
     /// The topmost video clip whose span holds `t`, with the time in its

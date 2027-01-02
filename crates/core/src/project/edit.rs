@@ -17,7 +17,7 @@ use thiserror::Error;
 use super::anim::{AimDir, Ease, Key, KeyTrack, Orient, OrientMode, Orientation, Target};
 use super::validate::{Code, Problem, check_fov};
 use super::{
-    Caps, Clip, ClipId, ExportSettings, Fingerprint, Gains, KeyId, Marker, MarkerId, Media,
+    Caps, Clip, ClipId, ExportSettings, Fingerprint, Gains, InOut, KeyId, Marker, MarkerId, Media,
     MediaId, Output, ProfileRef, Project, SequenceId, Source, Stabilize, TargetId, Track, TrackId,
 };
 use crate::time::{FrameRate, Time};
@@ -157,6 +157,8 @@ pub enum Edit {
         clip: ClipId,
         marker: Marker,
     },
+    /// Move or rename a marker, a clip's (in its source's time) or the
+    /// sequence's (in the sequence's).
     SetMarker {
         marker: MarkerId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +166,7 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Remove a marker, a clip's or the sequence's.
     RemoveMarker {
         marker: MarkerId,
     },
@@ -235,6 +238,19 @@ pub enum Edit {
         media: MediaId,
         path: PathBuf,
         fingerprint: Fingerprint,
+    },
+    /// Add a marker to the sequence, at a time in the sequence (M5.9,
+    /// D130); `set_marker`, `remove_marker` and `rename` take it by id as
+    /// they take a clip's. Its inverse removes it.
+    AddSequenceMarker {
+        sequence: SequenceId,
+        marker: Marker,
+    },
+    /// Replace the sequence's saved In and Out, both at once (M5.9,
+    /// D130): `{}` clears them. Its inverse is what was there.
+    SetRange {
+        sequence: SequenceId,
+        range: InOut,
     },
 }
 
@@ -357,11 +373,13 @@ impl Edit {
             Edit::SetCaps { .. } => "set_caps",
             Edit::SetStabilize { .. } => "set_stabilize",
             Edit::SetMediaPath { .. } => "set_media_path",
+            Edit::AddSequenceMarker { .. } => "add_sequence_marker",
+            Edit::SetRange { .. } => "set_range",
         }
     }
 
     /// Every `op` name, in the enum's order.
-    pub const OPS: [&'static str; 31] = [
+    pub const OPS: [&'static str; 33] = [
         "add_media",
         "remove_media",
         "add_clip",
@@ -393,6 +411,8 @@ impl Edit {
         "set_caps",
         "set_stabilize",
         "set_media_path",
+        "add_sequence_marker",
+        "set_range",
     ];
 }
 
@@ -609,6 +629,14 @@ impl Project {
 
     fn find_marker(&self, id: MarkerId) -> Option<ClipId> {
         self.clips().find(|c| c.marker(id).is_some()).map(|c| c.id)
+    }
+
+    /// The sequence holding marker `id` among its own, its index there.
+    fn find_sequence_marker(&self, id: MarkerId) -> Option<(SequenceId, usize)> {
+        self.sequences.iter().find_map(|s| {
+            let i = s.markers.iter().position(|m| m.id == id)?;
+            Some((s.id, i))
+        })
     }
 
     /// Apply one edit, filling in its new ids, and return what undoes it.
@@ -1029,16 +1057,15 @@ impl Project {
                     return fail(Code::Invalid, "set_marker needs `at`, `name` or both");
                 }
                 let id = *marker;
-                let Some(clip) = self.find_marker(id) else {
+                let markers = if let Some(clip) = self.find_marker(id) {
+                    &mut self.clip_or_fail(clip)?.markers
+                } else if let Some((sequence, _)) = self.find_sequence_marker(id) {
+                    &mut self.sequence_or_fail(sequence)?.markers
+                } else {
                     return fail(Code::NotFound, format!("there is no marker {id}"));
                 };
-                let c = self.clip_or_fail(clip)?;
-                let i = c
-                    .markers
-                    .iter()
-                    .position(|m| m.id == id)
-                    .unwrap_or_default();
-                let mut m = c.markers.remove(i);
+                let i = markers.iter().position(|m| m.id == id).unwrap_or_default();
+                let mut m = markers.remove(i);
                 let old = m.clone();
                 if let Some(at) = at {
                     m.at = *at;
@@ -1046,8 +1073,8 @@ impl Project {
                 if let Some(name) = name {
                     m.name.clone_from(name);
                 }
-                let i = c.markers.partition_point(|o| (o.at, o.id) < (m.at, m.id));
-                c.markers.insert(i, m);
+                let i = markers.partition_point(|o| (o.at, o.id) < (m.at, m.id));
+                markers.insert(i, m);
                 vec![Edit::SetMarker {
                     marker: id,
                     at: Some(old.at),
@@ -1056,6 +1083,13 @@ impl Project {
             }
             Edit::RemoveMarker { marker } => {
                 let id = *marker;
+                if let Some((sequence, i)) = self.find_sequence_marker(id) {
+                    let s = self.sequence_or_fail(sequence)?;
+                    return Ok(vec![Edit::AddSequenceMarker {
+                        sequence,
+                        marker: s.markers.remove(i),
+                    }]);
+                }
                 let Some(clip) = self.find_marker(id) else {
                     return fail(Code::NotFound, format!("there is no marker {id}"));
                 };
@@ -1215,6 +1249,24 @@ impl Project {
                     fingerprint: old_fingerprint,
                 }]
             }
+            Edit::AddSequenceMarker { sequence, marker } => {
+                self.give(&mut marker.id.0, ids, "marker")?;
+                let s = self.sequence_or_fail(*sequence)?;
+                let i = s
+                    .markers
+                    .partition_point(|m| (m.at, m.id) < (marker.at, marker.id));
+                s.markers.insert(i, marker.clone());
+                vec![Edit::RemoveMarker { marker: marker.id }]
+            }
+            Edit::SetRange { sequence, range } => {
+                let id = *sequence;
+                let s = self.sequence_or_fail(id)?;
+                let old = std::mem::replace(&mut s.range, *range);
+                vec![Edit::SetRange {
+                    sequence: id,
+                    range: old,
+                }]
+            }
         })
     }
 
@@ -1348,6 +1400,10 @@ impl Project {
             if let Some(m) = c.markers.iter_mut().find(|m| m.id.0 == id) {
                 return Ok(std::mem::replace(&mut m.name, name.to_owned()));
             }
+        }
+        if let Some((sequence, i)) = self.find_sequence_marker(MarkerId(id)) {
+            let s = self.sequence_or_fail(sequence)?;
+            return Ok(std::mem::replace(&mut s.markers[i].name, name.to_owned()));
         }
         fail(
             Code::NotFound,

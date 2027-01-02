@@ -385,6 +385,130 @@ fn a_roll_of_the_sound_alone_is_a_j_or_an_l_cut() {
     }
 }
 
+/// The sequence's own markers and saved range through `edit` (M5.9,
+/// D130), in the sequence's time: a dry run of add_sequence_marker gives
+/// its id and saves nothing; applied it is one step, its id in the
+/// answer, that `undo` takes back; set_marker, rename and remove_marker
+/// take it by id; set_range saves In and Out, `{}` clearing them; an In
+/// after the Out, a marker before the start and a sequence that isn't
+/// there are refused at `edits[i]`, saving nothing. `project`'s part
+/// sequence lists the markers and the range, a null for an end not set.
+/// Control: the clip's marker 9 of the reference isn't in the sequence's
+/// list (none is here), and the list is empty before the add.
+#[test]
+fn sequence_markers_and_the_saved_range_through_edit() {
+    let dir = TempDir::new("marks");
+    let tools = dir.tools();
+    let p = dir.timeline("a.spherecut");
+    let sequence = load(&p).the_sequence().id.0;
+    let part = |tools: &Spherecut| ok(tools, "project", json!({"file": p, "part": "sequence"}));
+    let listed = part(&tools);
+    assert_eq!(listed["markers"], json!([]), "{listed}");
+    assert_eq!(listed["range"], json!({"start": null, "end": null}));
+    let add = json!([{"op": "add_sequence_marker", "sequence": sequence,
+                      "marker": {"at": "60f", "name": "the drop"}}]);
+    let bytes = std::fs::read(&p).unwrap();
+    let mut args = edit(&p, add.clone());
+    args["dry_run"] = json!(true);
+    let r = ok(&tools, "edit", args);
+    assert_eq!(r["ids"][0]["ids"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(std::fs::read(&p).unwrap(), bytes, "a dry run saved");
+
+    let before = load(&p);
+    let n = steps(&tools, &p);
+    let r = ok(&tools, "edit", edit(&p, add.clone()));
+    assert_eq!(r["label"], "Add sequence marker", "{r}");
+    assert_eq!(steps(&tools, &p), n + 1);
+    let after = load(&p);
+    let markers = &after.the_sequence().markers;
+    assert_eq!(markers.len(), 1);
+    assert_eq!(
+        (markers[0].at, markers[0].name.as_str()),
+        (s(2), "the drop")
+    );
+    let id = markers[0].id.0;
+    assert_eq!(r["ids"][0]["ids"][0], id, "{r}");
+    let u = ok(&tools, "undo", json!({"file": p}));
+    assert_eq!(u["undone"], "Add sequence marker", "{u}");
+    assert!(load(&p).same_content(&before));
+    let r = ok(&tools, "edit", edit(&p, add));
+    let id = r["ids"][0]["ids"][0].as_u64().unwrap();
+
+    // By id, as a clip's marker is taken.
+    ok(
+        &tools,
+        "edit",
+        edit(&p, json!([{"op": "set_marker", "marker": id, "at": "3"}])),
+    );
+    ok(
+        &tools,
+        "edit",
+        edit(&p, json!([{"op": "rename", "id": id, "name": "landing"}])),
+    );
+    let m = load(&p).the_sequence().markers[0].clone();
+    assert_eq!((m.at, m.name.as_str()), (s(3), "landing"));
+
+    // The saved range.
+    ok(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([{"op": "set_range", "sequence": sequence, "range": {"start": "1", "end": "90f"}}]),
+        ),
+    );
+    let saved = load(&p).the_sequence().range;
+    assert_eq!((saved.start, saved.end), (Some(s(1)), Some(s(3))));
+    let listed = part(&tools);
+    assert_eq!(listed["markers"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["markers"][0]["id"], id);
+    assert_eq!(listed["markers"][0]["name"], "landing");
+    assert_eq!(listed["marker_count"], 1);
+    assert_eq!(listed["range"]["start"]["exact"], "1", "{listed}");
+    assert_eq!(listed["range"]["end"]["exact"], "3", "{listed}");
+
+    // Refusals, saving nothing.
+    let bytes = std::fs::read(&p).unwrap();
+    for (edits, at) in [
+        (
+            json!([{"op": "set_range", "sequence": sequence, "range": {"start": "3", "end": "1"}}]),
+            "edits[0]",
+        ),
+        (
+            json!([{"op": "add_sequence_marker", "sequence": sequence, "marker": {"at": "1"}},
+                   {"op": "set_marker", "marker": id, "at": {"exact": "-1"}}]),
+            "edits[1]",
+        ),
+        (
+            json!([{"op": "add_sequence_marker", "sequence": 99, "marker": {"at": "1"}}]),
+            "edits[0]",
+        ),
+    ] {
+        let e = call(&tools, "edit", edit(&p, edits.clone())).unwrap_err();
+        assert_eq!(e.argument.as_deref(), Some(at), "{edits}: {e:?}");
+        assert_eq!(std::fs::read(&p).unwrap(), bytes, "{edits}: saved");
+    }
+
+    // Cleared, and the marker removed.
+    ok(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([{"op": "set_range", "sequence": sequence, "range": {}},
+                   {"op": "remove_marker", "marker": id}]),
+        ),
+    );
+    let done = load(&p);
+    assert!(done.the_sequence().range.is_empty());
+    must_fail(
+        "a marker left on the sequence",
+        !done.the_sequence().markers.is_empty(),
+    );
+    let listed = part(&tools);
+    assert_eq!(listed["range"], json!({"start": null, "end": null}));
+}
+
 /// The ids each wire edit made: an insert's clip first, then its linked
 /// sound, then the second halves of the clips it cut; a razor's second
 /// halves; none for an operation that adds nothing. An operation is

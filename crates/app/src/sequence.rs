@@ -122,6 +122,14 @@ pub struct SeqPlay {
     looped: Option<(Time, Time)>,
 }
 
+impl SeqPlay {
+    /// The loop last given to the player, In to Out: for the tests.
+    #[doc(hidden)]
+    pub fn looped(&self) -> Option<(Time, Time)> {
+        self.looped
+    }
+}
+
 /// Whether `project` plays as a sequence: anything but M2's one clip.
 pub fn wants(project: &Project) -> bool {
     project.single_clip("the window").is_err()
@@ -333,15 +341,21 @@ pub(crate) fn tick(s: &mut AppState) {
 }
 
 /// The loop the sequence player keeps to (M5.7): while Ctrl+L loops, the
-/// sequence's In to Out, or its start and end where either isn't set.
+/// sequence's saved In to Out (M5.9), or its start and end where either
+/// isn't set or they mark none of it (an In past the end).
 fn sync_loop(s: &mut AppState) {
     let end = s.sequence_duration();
-    let [mark_in, mark_out] = s.timeline.marks;
+    let [mark_in, mark_out] = crate::timeline_pane::marks(s);
     let want = end.filter(|_| s.reframe.looping).map(|end| {
-        (
+        let span = (
             mark_in.unwrap_or(Time::ZERO),
             mark_out.unwrap_or(end).min(end),
-        )
+        );
+        if span.0 < span.1 {
+            span
+        } else {
+            (Time::ZERO, end)
+        }
     });
     let Some(q) = &mut s.seq else {
         return;

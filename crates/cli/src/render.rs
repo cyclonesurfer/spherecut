@@ -98,7 +98,8 @@ pub struct RenderArgs {
     pub quality: Option<QualityArg>,
     /// The part of the sequence to export, in sequence time: IN..OUT,
     /// each as frame's --time takes it (12.5, 1:02.5, 370f), either left
-    /// out for the sequence's start or end [default: all of it]
+    /// out for the sequence's start or end; .. is all of it [default: the
+    /// sequence's saved In and Out, or all of it]
     #[arg(long, value_name = "IN..OUT", value_parser = range, allow_hyphen_values = true)]
     pub range: Option<RangeArg>,
     /// Half the size, rounded up to a multiple of 8, with the encoder's
@@ -290,7 +291,7 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
     }
 
     // Step 4.
-    let range = changes(&mut project, args)?;
+    let (range, ranged) = changes(&mut project, args)?;
     let sequence = project.the_sequence();
     let preset = Preset::of(&sequence.output).ok_or_else(|| {
         let (w, h) = sequence.output.size();
@@ -350,7 +351,7 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
         output: args.output.clone(),
         overwrite: args.overwrite,
         settings,
-        range: args.range.map(|_| Range {
+        range: ranged.then_some(Range {
             start: range.start,
             end: range.end,
         }),
@@ -805,8 +806,10 @@ fn superseded_message(path: &Path, s: &Superseded) -> String {
 /// Step 4's changes to the project, made with its own edits so that its
 /// rules hold: `--preset`. The part of the sequence exported, in its
 /// time: `--range`'s, which the export's job takes (m5-plan 4), within
-/// the sequence from 0 to its end, or all of it.
-fn changes(project: &mut Project, args: &RenderArgs) -> Result<TimeRange, Failure> {
+/// the sequence from 0 to its end; without one the sequence's saved In
+/// and Out (M5.9, D130), held to its end; or all of it. Whether the job
+/// takes a range, the second value.
+fn changes(project: &mut Project, args: &RenderArgs) -> Result<(TimeRange, bool), Failure> {
     let sequence = project.the_sequence();
     let mut edits = Vec::new();
     if let Some(p) = args.preset {
@@ -862,7 +865,21 @@ fn changes(project: &mut Project, args: &RenderArgs) -> Result<TimeRange, Failur
                 shown(range.end)
             )));
         }
+    } else if !sequence.range.is_empty() {
+        let Some(marked) = sequence.marked() else {
+            return Err(out_of_range(format!(
+                "the sequence's saved In at {} s is at or past its end at {} s; give --range \
+                 (.. for all of it)",
+                seconds(sequence.range.start.unwrap_or(Time::ZERO)),
+                seconds(length)
+            )));
+        };
+        range = TimeRange {
+            start: marked.start,
+            end: marked.end,
+        };
     }
+    let ranged = args.range.is_some() || !sequence.range.is_empty();
     if !edits.is_empty() {
         project.apply(&edits).map_err(|e| {
             failure(
@@ -871,7 +888,7 @@ fn changes(project: &mut Project, args: &RenderArgs) -> Result<TimeRange, Failur
             )
         })?;
     }
-    Ok(range)
+    Ok((range, ranged))
 }
 
 fn out_of_range(message: String) -> Failure {

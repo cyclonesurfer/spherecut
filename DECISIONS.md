@@ -122,6 +122,7 @@ Index:
 - D124. The shortcut map of scoped actions; rates in the clock, reverse play at what the decoder reaches, scrub grains
 - D125. The timeline pane from the D53 prototype's drawing, under the viewer; one clip stays on one player
 - D129. Autosave beside the file, recovery on open by the file's contents, `SetMediaPath` with no new schema
+- D130. Schema 6: a sequence's own markers and its saved In and Out, which the loop, Export and `render` take
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -17689,3 +17690,67 @@ amendment 8).
 - **Attach socket** (A3): Pat to confirm that a local socket the GUI
   opens only when Pat turns attach on (mode 0600, Pat's user only) is
   IPC, not the network access Pat's rule forbids. Before A3 (D23).
+
+## D130. Schema 6: a sequence's own markers and its saved In and Out, which the loop, Export and `render` take
+
+*2027-01-02, M5.9 (m5-plan 3.2 and 6; amendment 9).*
+
+A sequence holds markers of its own, in its time, beside its clips'
+(`Sequence.markers`: each an `id`, an `at` and a `name`, at most 1000,
+sorted by time and id, none before the sequence's start), and a saved
+In and Out (`Sequence.range`: `start` and `end`, each optional, the In
+before the Out, an Out at the start refused). Each is written only
+when set. Both may lie past the sequence's end, since an edit moves the
+end; `Sequence::marked` holds the pair to the end, and an In at or
+past it marks nothing. Two ops make them: `add_sequence_marker`
+(undone by `remove_marker`) and `set_range`, which sets the whole pair
+(`{}` clears it) and is undone by the pair it replaced. `set_marker`,
+`remove_marker` and `rename` find a sequence marker by its id as they
+find a clip's, ids being unique in a project. 33 ops.
+
+The project schema becomes 6. Probed at 77941e6, a schema 5 build
+meeting `markers` in a file marked 5 refuses it as malformed ("unknown
+field `markers`, expected one of ...", at a line and column), which
+blames the file; the same file marked 6 is refused as "saved by a newer
+Spherecut (schema 6); this one reads schemas up to 5", which tells the
+user what to do. So the keys take a schema of their own, though they
+default. Schema 6 writes 6 on every save, as each bump before did, and
+a file marked 1 to 5 holding either key is refused in words that say
+to mark it 6 if it is one. Older files load with nothing rewritten.
+`schema5.spherecut` is frozen and `schema6.spherecut` is the blessed
+fixture.
+
+In the window, I and O in a sequence set the saved pair, one undo step
+each; an In at or after the Out takes the Out away, and an Out at or
+before the In the In; Alt+X clears both in one step. The loop and the
+Export window take the pair: Export opens to "In to Out" when it marks
+any of the sequence, else to all of it. M in a sequence adds a sequence
+marker at the playhead (in a project of one clip, the clip's marker as
+before). The ruler draws them as flags: a click selects one (Delete
+removes it when no clip is selected), a drag moves it, snapping, and a
+double click renames it. Shift+M and Ctrl+Shift+M go to the next and
+the previous marker, the sequence's in a sequence. Snapping takes the
+sequence's markers and its saved In and Out. Agents' `project` part
+`sequence` lists the markers (20 a page, `SEQUENCE_MARKERS`) and the
+pair as `range`; agents' `render` and `spherecut render` without a range
+render the saved pair (`range: {}` or `--range ..` for all of it) and
+refuse a saved In at or past the end as out of range; the agents'
+answer says `range.saved`.
+
+Instead of: the keys under schema 5 with a default, as amendment 1
+expected of later slices' keys (a schema 5 build would refuse a file
+holding one as broken, not as newer); writing the lowest schema that
+holds a file's keys (the number would change with the contents, and the
+window, the export tests and the fixtures read one number); an In and
+Out in the window alone, as M5.7 had them (the brief asks for them
+saved, and the loop, Export and `render` then agree); new ops to move,
+rename and remove a sequence marker (the clip marker's ops take an id
+already, and the reference's bytes stay within its budget); a colour on
+each marker (not cheap in the pane or the file for this slice);
+`render` ignoring the saved pair (the window's Export takes it, and an
+agent or a script would render something else from the same file).
+
+Revisit if: Pat wants coloured or ranged markers, or more than one
+saved range; an agent's `render` of only the saved part surprises (its
+answer's `range.saved` says so); or the sequence markers' page needs
+more than 20 beside the clips.

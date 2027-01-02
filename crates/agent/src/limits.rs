@@ -223,6 +223,11 @@ pub const SUMMARY_CLIPS: usize = 20;
 /// a page always lists some (M5.3).
 pub const SEQUENCE_CLIPS: usize = 100;
 
+/// The most of the sequence's own markers `project`'s sequence part
+/// lists at once, beside its clips (M5.9): few enough that the page's
+/// clips always have room.
+pub const SEQUENCE_MARKERS: usize = 20;
+
 /// How long a call waits for another call's hold of a project's lock
 /// (a2-plan 3.2). The GUI's is never waited for.
 pub const LOCK_WAIT: Duration = Duration::from_secs(2);

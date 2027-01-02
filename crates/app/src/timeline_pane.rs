@@ -33,7 +33,9 @@ use std::collections::BTreeSet;
 
 use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
 use spherecut_core::project::timeline::{self as ops, Edge, Planned};
-use spherecut_core::project::{Clip, ClipId, Edit, Project, Sequence, TrackId, TrackKind};
+use spherecut_core::project::{
+    Clip, ClipId, Edit, InOut, Marker, MarkerId, Project, Sequence, TrackId, TrackKind,
+};
 use spherecut_core::{FrameRate, Rational, Rounding, Time};
 use spherecut_media::backend::SeekMode;
 use spherecut_media::doctor::Severity;
@@ -59,6 +61,11 @@ const NAME_FROM_PT: f32 = 36.0;
 pub const EDGE_PT: f32 = 6.0;
 /// How near, in points, a dragged edge or the razor snaps to a target.
 pub const SNAP_PT: f32 = 8.0;
+/// How near a press on the ruler is to a sequence marker to take it, in
+/// points either side (M5.9).
+pub const MARKER_HIT_PT: f32 = 6.0;
+/// A sequence marker's flag's height on the ruler, in points.
+const MARKER_PT: f32 = 9.0;
 const GAP_PT: f32 = 2.0;
 
 /// What part of the sequence is on screen (the prototype's [`crate::proto::View`],
@@ -355,9 +362,14 @@ pub struct TimelinePane {
     pub view: Option<View>,
     /// The clips selected.
     pub selection: BTreeSet<ClipId>,
-    /// The sequence's In and Out, the window's marks (not saved: the
-    /// project holds no sequence range before M5.9's markers).
-    pub marks: [Option<Time>; 2],
+    /// The sequence marker selected on the ruler (M5.9): the last
+    /// selection while no clip is, which Delete removes.
+    pub marker: Option<MarkerId>,
+    /// A sequence marker dragged on the ruler: it, where it was, and
+    /// where it is drawn now; kept as one step when let go.
+    pub marker_drag: Option<(MarkerId, Time, Time)>,
+    /// The sequence marker being renamed, and its name so far.
+    pub marker_rename: Option<(MarkerId, String)>,
     /// View ▸ Timeline: the pane shown for one clip too.
     pub shown: bool,
     /// A drag of the ruler under way, and whether playback went on after.
@@ -395,7 +407,9 @@ impl Default for TimelinePane {
             cancelled: false,
             view: None,
             selection: BTreeSet::new(),
-            marks: [None; 2],
+            marker: None,
+            marker_drag: None,
+            marker_rename: None,
             shown: false,
             scrub: None,
             rename: None,
@@ -474,7 +488,9 @@ pub(crate) fn prune(s: &mut AppState) {
         s.timeline.generation = generation;
         s.timeline.selection.clear();
         s.timeline.view = None;
-        s.timeline.marks = [None; 2];
+        s.timeline.marker = None;
+        s.timeline.marker_drag = None;
+        s.timeline.marker_rename = None;
         s.timeline.targets = [crate::insert::Target::First; 2];
         s.timeline.drop = None;
         s.timeline.seek_after = None;
@@ -482,6 +498,13 @@ pub(crate) fn prune(s: &mut AppState) {
     s.timeline
         .selection
         .retain(|c| doc.project.clip(*c).is_some());
+    let sequence = doc.project.the_sequence();
+    if s.timeline
+        .marker
+        .is_some_and(|m| sequence.marker(m).is_none())
+    {
+        s.timeline.marker = None;
+    }
     // After the path the last edit chose is taken (`sequence::tick` runs
     // first): a seek of the sequence player that a switch to it just
     // made, or of the one player.
@@ -977,7 +1000,7 @@ fn gestures(
         g.snapped = None;
         if s.timeline.snapping {
             let from: Vec<Time> = g.moving.iter().map(|(t, _)| *t).collect();
-            let targets = targets(&g.base, &g.except, &from, playhead(s), &s.timeline.marks);
+            let targets = targets(&g.base, &g.except, &from, playhead(s));
             if let Some((snapped, line)) = nearest(&g.moving, by, &targets, view) {
                 by = snapped;
                 g.snapped = Some(line);
@@ -1060,7 +1083,7 @@ fn gestures(
                 let sequence = project.the_sequence();
                 let mut at = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
                 if s.timeline.snapping {
-                    at = razor_snap(project, track, at, (playhead(s), &s.timeline.marks), view);
+                    at = razor_snap(project, track, at, playhead(s), view);
                 }
                 razor(s, at, track);
             }
@@ -1521,6 +1544,9 @@ fn select(s: &mut AppState, hit: Option<ClipId>, shift: bool) {
     if hit.is_some() {
         unselect_keys(s);
     }
+    if hit.is_some() || !shift {
+        s.timeline.marker = None;
+    }
     let sel = &mut s.timeline.selection;
     match (hit, shift) {
         (Some(c), true) => {
@@ -1858,8 +1884,8 @@ fn ruler_ui(s: &mut AppState, ui: &mut egui::Ui, ruler: Rect, view: View) {
         }
         k += 1;
     }
-    // The In and Out, and the span between them shaded.
-    let [mark_in, mark_out] = s.timeline.marks;
+    // The saved In and Out, and the span between them shaded.
+    let [mark_in, mark_out] = marks(s);
     let mx = |t: Time| ruler.left() + view.x_of(t);
     if let (Some(a), Some(b)) = (mark_in, mark_out) {
         let span = Rect::from_x_y_ranges(mx(a)..=mx(b), ruler.y_range());
@@ -1885,65 +1911,317 @@ fn ruler_ui(s: &mut AppState, ui: &mut egui::Ui, ruler: Rect, view: View) {
     let Some(doc) = &s.reframe.doc else {
         return;
     };
-    let rate = doc.project.the_sequence().rate;
+    let project = doc.project.clone();
+    let sequence = project.the_sequence();
+    let rate = sequence.rate;
     let time_at = |pos: Pos2| on_rate(rate, time_of_secs(view.secs_at(pos.x - ruler.left())));
-    if response.drag_started() {
-        let playing = s.snapshot.want_play;
-        s.end_look();
-        if playing {
-            s.toggle_play();
+    // The sequence's markers (M5.9): a flag each, the one dragged where
+    // it is drawn now, the one selected lit, a name beside it.
+    let drawn_at = |m: &Marker| match s.timeline.marker_drag {
+        Some((id, _, to)) if id == m.id => to,
+        _ => m.at,
+    };
+    for m in &sequence.markers {
+        let x = mx(drawn_at(m));
+        if x < ruler.left() - MARKER_HIT_PT || x > ruler.right() + MARKER_HIT_PT {
+            continue;
         }
-        s.timeline.scrub = Some(playing);
+        let selected = s.timeline.marker == Some(m.id);
+        let fill = if selected {
+            Color32::from_rgb(255, 210, 120)
+        } else {
+            Color32::from_rgb(230, 150, 40)
+        };
+        let top = ruler.top() + 1.0;
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                pos2(x - 5.0, top),
+                pos2(x + 5.0, top),
+                pos2(x, top + MARKER_PT),
+            ],
+            fill,
+            Stroke::new(1.0, if selected { Color32::WHITE } else { fill }),
+        ));
+        if !m.name.is_empty() {
+            p.text(
+                pos2(x + 6.0, top),
+                egui::Align2::LEFT_TOP,
+                &m.name,
+                FontId::proportional(9.0),
+                Color32::from_rgb(255, 220, 160),
+            );
+        }
+        // A hover-only widget per marker, for its name in the tree.
+        let r = Rect::from_center_size(
+            pos2(x, ruler.center().y),
+            vec2(2.0 * MARKER_HIT_PT, ruler.height()),
+        )
+        .intersect(ruler);
+        let label = marker_label(m);
+        let w = ui.interact(
+            r,
+            egui::Id::unique(("timeline-marker", m.id)),
+            egui::Sense::hover(),
+        );
+        w.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+    }
+    // The marker under a point of the ruler: the nearest within reach.
+    let hit = |pos: Pos2| -> Option<&Marker> {
+        sequence
+            .markers
+            .iter()
+            .map(|m| (m, (mx(m.at) - pos.x).abs()))
+            .filter(|(_, d)| *d <= MARKER_HIT_PT)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(m, _)| m)
+    };
+    rename_marker_ui(s, ui, ruler, view, &project);
+    let pressed = ui.input(|i| i.pointer.press_origin());
+    if response.drag_started() {
+        if let Some(m) = pressed.and_then(&hit) {
+            s.timeline.selection.clear();
+            s.timeline.marker = Some(m.id);
+            s.timeline.marker_drag = Some((m.id, m.at, m.at));
+        } else {
+            let playing = s.snapshot.want_play;
+            s.end_look();
+            if playing {
+                s.toggle_play();
+            }
+            s.timeline.scrub = Some(playing);
+        }
     }
     if response.dragged()
         && let Some(pos) = response.interact_pointer_pos()
     {
-        let t = time_at(pos);
-        seek_to(s, t, SeekMode::Keyframe);
+        if let Some((id, from, _)) = s.timeline.marker_drag {
+            let mut to = time_at(pos).max(Time::ZERO);
+            if s.timeline.snapping {
+                let mut targets = targets(&project, &[], &[], playhead(s));
+                // Not onto where it was.
+                if let Some(k) = targets.iter().position(|t| *t == from) {
+                    targets.remove(k);
+                }
+                if let Some((by, _)) = nearest(&[(to, false)], Time::ZERO, &targets, view) {
+                    to = to.checked_add(by).unwrap_or(to).max(Time::ZERO);
+                }
+            }
+            s.timeline.marker_drag = Some((id, from, to));
+        } else if s.timeline.scrub.is_some() {
+            let t = time_at(pos);
+            seek_to(s, t, SeekMode::Keyframe);
+        }
     }
     if response.drag_stopped() {
-        if let Some(pos) = response.interact_pointer_pos() {
-            let t = time_at(pos);
-            seek_to(s, t, SeekMode::Exact);
+        if let Some((marker, from, to)) = s.timeline.marker_drag.take() {
+            if to != from {
+                s.edit(
+                    "Move marker",
+                    &[Edit::SetMarker {
+                        marker,
+                        at: Some(to),
+                        name: None,
+                    }],
+                );
+            }
+        } else {
+            if let Some(pos) = response.interact_pointer_pos() {
+                let t = time_at(pos);
+                seek_to(s, t, SeekMode::Exact);
+            }
+            if s.timeline.scrub.take() == Some(true) {
+                s.toggle_play();
+            }
         }
-        if s.timeline.scrub.take() == Some(true) {
-            s.toggle_play();
-        }
+    } else if response.double_clicked()
+        && let Some(m) = response.interact_pointer_pos().and_then(&hit)
+    {
+        s.timeline.marker = Some(m.id);
+        s.timeline.marker_rename = Some((m.id, m.name.clone()));
     } else if response.clicked()
         && let Some(pos) = response.interact_pointer_pos()
     {
-        let t = time_at(pos);
-        seek_to(s, t, SeekMode::Exact);
+        if let Some(m) = hit(pos) {
+            // A click on a marker selects it: Delete takes it off.
+            s.timeline.selection.clear();
+            unselect_keys(s);
+            s.timeline.marker = Some(m.id);
+        } else {
+            let t = time_at(pos);
+            seek_to(s, t, SeekMode::Exact);
+        }
     }
 }
 
-/// `I` and `O` in a sequence: the sequence's In and Out at the playhead
-/// (Out at the end of the frame under it, so that frame is the last in).
+/// How a sequence marker is named in the window's tree: "Marker 3 at
+/// 0:01.000" and its name, if any.
+pub fn marker_label(m: &Marker) -> String {
+    let at = crate::transport::format_time(m.at);
+    if m.name.is_empty() {
+        format!("Marker {} at {at}", m.id)
+    } else {
+        format!("Marker {} at {at}: {}", m.id, m.name)
+    }
+}
+
+/// The name field of the sequence marker being renamed, over the ruler
+/// at the marker: Enter keeps it as one step, Escape or a click away
+/// leaves it.
+fn rename_marker_ui(
+    s: &mut AppState,
+    ui: &mut egui::Ui,
+    ruler: Rect,
+    view: View,
+    project: &Project,
+) {
+    let Some((id, _)) = &s.timeline.marker_rename else {
+        return;
+    };
+    let Some(m) = project.the_sequence().marker(*id) else {
+        s.timeline.marker_rename = None;
+        return;
+    };
+    let x = (ruler.left() + view.x_of(m.at)).clamp(ruler.left(), ruler.right() - 120.0);
+    let r = Rect::from_min_size(pos2(x, ruler.top()), vec2(120.0, ruler.height()));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r));
+    let Some((_, name)) = &mut s.timeline.marker_rename else {
+        return;
+    };
+    let field = child.add(
+        egui::TextEdit::singleline(name)
+            .desired_width(116.0)
+            .hint_text("Marker name"),
+    );
+    if field.lost_focus() {
+        let keep = child.input(|i| i.key_pressed(egui::Key::Enter));
+        let name = std::mem::take(name);
+        s.timeline.marker_rename = None;
+        if keep && name != m.name {
+            s.edit("Rename marker", &[Edit::Rename { id: m.id.0, name }]);
+        }
+    } else {
+        field.request_focus();
+    }
+}
+
+/// The sequence's saved In and Out (M5.9, D130): what I and O set, and
+/// what the loop and the Export window take.
+pub fn marks(s: &AppState) -> [Option<Time>; 2] {
+    s.reframe.doc.as_ref().map_or([None; 2], |d| {
+        let r = d.project.the_sequence().range;
+        [r.start, r.end]
+    })
+}
+
+/// `I` and `O` in a sequence: the sequence's saved In or Out at the
+/// playhead (Out at the end of the frame under it, so that frame is the
+/// last in), one step each. An In at or after the Out takes the Out
+/// away, and an Out at or before the In the In, so the pair stays a span.
 pub fn set_mark(s: &mut AppState, out: bool) {
     let Some(doc) = &s.reframe.doc else {
         return;
     };
     let sequence = doc.project.the_sequence();
     let t = on_grid(sequence, playhead(s));
-    let t = if out {
-        t.checked_add(sequence.rate.frame_duration()).unwrap_or(t)
+    let mut range = sequence.range;
+    if out {
+        let t = t.checked_add(sequence.rate.frame_duration()).unwrap_or(t);
+        range.end = Some(t);
+        if range.start.is_some_and(|a| a >= t) {
+            range.start = None;
+        }
     } else {
-        t
+        range.start = Some(t);
+        if range.end.is_some_and(|b| b <= t) {
+            range.end = None;
+        }
+    }
+    if range == sequence.range {
+        return;
+    }
+    let edit = Edit::SetRange {
+        sequence: sequence.id,
+        range,
     };
-    s.timeline.marks[usize::from(out)] = Some(t);
+    s.edit(if out { "Set out" } else { "Set in" }, &[edit]);
+}
+
+/// Alt+X in a sequence: its saved In and Out cleared, one step.
+pub fn clear_range(s: &mut AppState) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let sequence = doc.project.the_sequence();
+    if sequence.range.is_empty() {
+        return;
+    }
+    let edit = Edit::SetRange {
+        sequence: sequence.id,
+        range: InOut::NONE,
+    };
+    s.edit("Clear In and Out", &[edit]);
+}
+
+/// `M` in a sequence (M5.9): a marker of the sequence's at the
+/// playhead's frame, unnamed, one step; it is selected, so Delete takes
+/// it back off.
+pub fn add_marker(s: &mut AppState) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let sequence = doc.project.the_sequence();
+    let at = on_grid(sequence, playhead(s));
+    let edit = Edit::AddSequenceMarker {
+        sequence: sequence.id,
+        marker: Marker {
+            id: MarkerId::NEW,
+            at,
+            name: String::new(),
+        },
+    };
+    if s.edit("Add marker", &[edit])
+        && let Some(doc) = &s.reframe.doc
+    {
+        // The newest id is the one just given.
+        let made = doc
+            .project
+            .the_sequence()
+            .markers
+            .iter()
+            .map(|m| m.id)
+            .max();
+        s.timeline.selection.clear();
+        s.timeline.marker = made;
+    }
+}
+
+/// Delete with a sequence marker the last selection: it removed, one
+/// step.
+pub fn delete_marker(s: &mut AppState) {
+    let Some(marker) = s.timeline.marker else {
+        return;
+    };
+    if s.edit("Delete marker", &[Edit::RemoveMarker { marker }]) {
+        s.timeline.marker = None;
+    }
+}
+
+/// The sequence's markers' times, for the previous and next marker keys
+/// and the snaps.
+pub fn marker_times(project: &Project) -> Vec<Time> {
+    project
+        .the_sequence()
+        .markers
+        .iter()
+        .map(|m| m.at)
+        .collect()
 }
 
 /// The times a snap lands on: each clip's head and tail, but those of
 /// `except` and those where a `moving` edge started (the clips at a cut
 /// a roll moves, a moved clip's linked partner), the `playhead` on its
-/// frame, and the sequence's In and Out, `marks`.
-fn targets(
-    project: &Project,
-    except: &[ClipId],
-    moving: &[Time],
-    playhead: Time,
-    marks: &[Option<Time>; 2],
-) -> Vec<Time> {
+/// frame, the sequence's saved In and Out, and its markers (M5.9).
+fn targets(project: &Project, except: &[ClipId], moving: &[Time], playhead: Time) -> Vec<Time> {
     let sequence = project.the_sequence();
     let mut out: Vec<Time> = sequence
         .tracks
@@ -1957,33 +2235,25 @@ fn targets(
     // frames, and an edge snapped there would be off the grid (review
     // finding 8).
     out.push(on_grid(sequence, playhead));
-    out.extend(marks.iter().flatten());
+    out.extend([sequence.range.start, sequence.range.end].iter().flatten());
+    out.extend(marker_times(project));
     out
 }
 
 /// The times a cut dropped from the bin snaps to: every clip's head and
-/// tail, the playhead on its frame, and In and Out (M5.6).
-pub(crate) fn snap_targets(
-    project: &Project,
-    playhead: Time,
-    marks: &[Option<Time>; 2],
-) -> Vec<Time> {
-    targets(project, &[], &[], playhead, marks)
+/// tail, the playhead on its frame, the saved In and Out (M5.6), and
+/// the sequence's markers (M5.9).
+pub(crate) fn snap_targets(project: &Project, playhead: Time) -> Vec<Time> {
+    targets(project, &[], &[], playhead)
 }
 
 /// Where the razor clicked at `at` on `track` cuts, snapped: to a target
 /// within reach, but none of the track's own heads and tails, where
-/// core's razor cuts nothing (review finding 8). `(playhead, marks)` as
-/// [`targets`] takes them.
-fn razor_snap(
-    project: &Project,
-    track: TrackId,
-    at: Time,
-    (playhead, marks): (Time, &[Option<Time>; 2]),
-    view: View,
-) -> Time {
+/// core's razor cuts nothing (review finding 8). `playhead` as
+/// [`targets`] takes it.
+fn razor_snap(project: &Project, track: TrackId, at: Time, playhead: Time, view: View) -> Time {
     let edges = track_edges(project, track);
-    let mut targets = targets(project, &[], &[], playhead, marks);
+    let mut targets = targets(project, &[], &[], playhead);
     targets.retain(|t| !edges.contains(t));
     match nearest(&[(at, false)], Time::ZERO, &targets, view) {
         Some((by, _)) => at.checked_add(by).unwrap_or(at),
@@ -2144,9 +2414,8 @@ mod tests {
     fn the_razor_snaps_where_it_cuts_on_the_grid() {
         let (p, v1, v2) = project();
         let sequence = p.the_sequence();
-        let none = [None; 2];
         let clicked = at(181);
-        let t = razor_snap(&p, v1, clicked, (Time::ZERO, &none), VIEW);
+        let t = razor_snap(&p, v1, clicked, Time::ZERO, VIEW);
         assert_eq!(t, clicked, "the razor snapped onto its track's cut");
         assert!(cuts(&p, t, v1));
         let old = old_razor_snap(&p, clicked, Time::ZERO);
@@ -2154,19 +2423,13 @@ mod tests {
         must_fail("the old razor beside its cut", cuts(&p, old, v1));
 
         // Another track's head is a target: V2's at frame 90.
-        assert_eq!(
-            razor_snap(&p, v1, at(92), (Time::ZERO, &none), VIEW),
-            at(90)
-        );
+        assert_eq!(razor_snap(&p, v1, at(92), Time::ZERO, VIEW), at(90));
         // And V1's cut is one for V2.
-        assert_eq!(
-            razor_snap(&p, v2, at(181), (Time::ZERO, &none), VIEW),
-            at(180)
-        );
+        assert_eq!(razor_snap(&p, v2, at(181), Time::ZERO, VIEW), at(180));
 
         // The playhead between frames 120 and 121, as playing leaves it.
         let playhead = time_of_secs(4.012);
-        let t = razor_snap(&p, v1, at(122), (playhead, &none), VIEW);
+        let t = razor_snap(&p, v1, at(122), playhead, VIEW);
         assert_eq!(t, at(120));
         assert_eq!(on_grid(sequence, t), t);
         let old = old_razor_snap(&p, at(122), playhead);

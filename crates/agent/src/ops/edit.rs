@@ -1393,8 +1393,14 @@ pub(crate) fn wire(arg: &str, mut v: Value, project: &Project) -> Result<Edit, T
     let (media, sequence) = rates(&op, obj, project);
     let clip_at = format!("{arg}.clip.at");
     let own_at = format!("{arg}.at");
+    // The sequence's own markers and range are in its time (M5.9): a
+    // set_marker of a sequence marker has no media and the sequence's
+    // rate.
+    let in_sequence = matches!(op.as_str(), "add_sequence_marker" | "set_range")
+        || (op == "set_marker" && media.is_none());
     let rate = |at: &str| {
-        if (op == "add_clip" && at == clip_at) || (op == "set_clip" && at == own_at) {
+        if in_sequence || (op == "add_clip" && at == clip_at) || (op == "set_clip" && at == own_at)
+        {
             sequence
         } else {
             media
@@ -1419,8 +1425,9 @@ fn bare_auto(gains: &Value) -> bool {
 }
 
 /// The rates an edit's times are counted at: its media's, and for
-/// `add_clip`'s `at` its sequence's. `None` where the edit names nothing
-/// there is, which the edit's own check refuses.
+/// `add_clip`'s `at`, a sequence marker's and the saved range its
+/// sequence's. `None` where the edit names nothing there is, which the
+/// edit's own check refuses.
 fn rates(
     op: &str,
     obj: &Map<String, Value>,
@@ -1473,6 +1480,15 @@ fn rates(
         "set_clip" => id("clip")
             .and_then(|c| p.track_of(ClipId(c)))
             .map(|(s, _)| s.rate),
+        "add_sequence_marker" | "set_range" => {
+            id("sequence").and_then(|s| p.sequences().iter().find(|q| q.id.0 == s).map(|q| q.rate))
+        }
+        "set_marker" => id("marker").and_then(|m| {
+            p.sequences()
+                .iter()
+                .find(|q| q.marker(MarkerId(m)).is_some())
+                .map(|q| q.rate)
+        }),
         _ => None,
     };
     (media, sequence)
@@ -1562,7 +1578,9 @@ fn made(edits: &[Edit], spans: &[usize], leads: &[usize]) -> (Vec<Value>, usize)
                 AnyKey::Fov(k) => k.id.0,
                 AnyKey::Projection(k) => k.id.0,
             }],
-            Edit::AddMarker { marker, .. } => vec![marker.id.0],
+            Edit::AddMarker { marker, .. } | Edit::AddSequenceMarker { marker, .. } => {
+                vec![marker.id.0]
+            }
             Edit::AddTarget { target } => vec![target.id.0],
             Edit::SetKeys { keys, .. } => match keys {
                 AnyKeys::Orientation(k) => ids(k),
@@ -1973,6 +1991,67 @@ mod tests {
         // still asks each axis for its own.
         assert_eq!(clip.at.to_secs_f64(), 2.0);
         assert_eq!(clip.source.end.to_secs_f64(), 2.0);
+    }
+
+    /// The sequence's own markers and range are in its time (M5.9):
+    /// frames count at the sequence's rate, 25 fps here against the
+    /// media's 30, for add_sequence_marker, set_range and a set_marker
+    /// of a sequence marker; a clip's marker still counts at its media's.
+    /// Control: the media's rate would put 50 frames at 5/3 s, not 2 s.
+    #[test]
+    fn sequence_marks_count_the_sequences_frames() {
+        let mut p = project();
+        let sequence = p.the_sequence().id;
+        p.apply(&[
+            Edit::SetRate {
+                sequence,
+                rate: FrameRate::FPS_25,
+            },
+            Edit::AddSequenceMarker {
+                sequence,
+                marker: spherecut_core::project::Marker {
+                    id: MarkerId::NEW,
+                    at: Time::ZERO,
+                    name: String::new(),
+                },
+            },
+        ])
+        .unwrap();
+        let ours = p.the_sequence().markers[0].id.0;
+        let secs = |v: Value| -> Vec<f64> {
+            match wire("edits[0]", v, &p).unwrap() {
+                Edit::AddSequenceMarker { marker, .. } => vec![marker.at.to_secs_f64()],
+                Edit::SetRange { range, .. } => [range.start, range.end]
+                    .iter()
+                    .flatten()
+                    .map(|t| t.to_secs_f64())
+                    .collect(),
+                Edit::SetMarker { at, .. } => at.iter().map(|t| t.to_secs_f64()).collect(),
+                e => panic!("{e:?}"),
+            }
+        };
+        let added = secs(json!({"op": "add_sequence_marker", "sequence": 2,
+                                "marker": {"at": "50f"}}));
+        assert_eq!(added, [2.0]);
+        must_fail("50 frames at the media's rate", added == [50.0 / 30.0]);
+        assert_eq!(
+            secs(json!({"op": "set_range", "sequence": 2,
+                        "range": {"start": "25f", "end": "100f"}})),
+            [1.0, 4.0]
+        );
+        assert_eq!(
+            secs(json!({"op": "set_marker", "marker": ours, "at": "75f"})),
+            [3.0]
+        );
+        // The clip's marker 9, in its media's 30 fps.
+        assert_eq!(
+            secs(json!({"op": "set_marker", "marker": 9, "at": "75f"})),
+            [2.5]
+        );
+        assert_eq!(
+            secs(json!({"op": "set_range", "sequence": 2, "range": {}})),
+            Vec::<f64>::new()
+        );
     }
 
     #[test]

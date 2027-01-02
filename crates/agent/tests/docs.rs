@@ -388,6 +388,7 @@ fn limit_values() -> Vec<(&'static str, String)> {
         ("SUMMARY_MARKERS", n(SUMMARY_MARKERS)),
         ("SUMMARY_CLIPS", n(SUMMARY_CLIPS)),
         ("SEQUENCE_CLIPS", n(SEQUENCE_CLIPS)),
+        ("SEQUENCE_MARKERS", n(SEQUENCE_MARKERS)),
         ("LOCK_WAIT", time(LOCK_WAIT)),
         ("QUEUED_RENDERS", n(QUEUED_RENDERS)),
         ("FINISHED_JOBS", n(FINISHED_JOBS)),

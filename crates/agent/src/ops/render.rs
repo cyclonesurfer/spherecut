@@ -10,7 +10,8 @@
 //! frame lock refuses); the output's folder beneath the write root, with
 //! nothing at the name and no render waiting to write it; the range
 //! within the trim (one clip at the sequence's start, in its file's
-//! time) or the sequence (any other, in its time); the preset, frames
+//! time) or the sequence (any other, in its time), or without one the
+//! sequence's saved In and Out (M5.9, D130), held to its end; the preset, frames
 //! and encoder as [`spherecut_export::prepare`] finds them; and room on
 //! the output's disk. The job then holds the media and the folder by
 //! descriptor, so the export reads and writes what was checked (5.3).
@@ -78,8 +79,25 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     }
     let out = cx.roots.output("output", &req.output)?;
 
-    // The part of the sequence the export takes, in its time.
+    // The part of the sequence the export takes, in its time: without a
+    // range, the sequence's saved In and Out (M5.9, D130), as the
+    // window's Export takes them, or all of it.
+    let saved = req.range.is_none() && !project.the_sequence().range.is_empty();
     let span = match (&req.range, project.single_clip("")) {
+        (None, _) if saved => match project.the_sequence().marked() {
+            Some(r) => Some(r),
+            None => {
+                return Err(ToolError::new(
+                    codes::OUT_OF_RANGE,
+                    "the sequence's saved In is at or past its end, so it marks nothing",
+                )
+                .at("range")
+                .next(
+                    "give a range ({} renders all of it), or move or clear the saved one with \
+                       edit's set_range",
+                ));
+            }
+        },
         (None, _) => None,
         (Some(r), Ok(clip)) => {
             let rate = media
@@ -218,6 +236,11 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
         "estimate_bytes": needed / 2,
         "ahead": ahead,
     });
+    if let Some(r) = span {
+        // The part rendered, in the sequence's time, and whether it is
+        // the saved In and Out.
+        v["range"] = json!({"from": time(r.start), "to": time(r.end), "saved": saved});
+    }
     if !warnings.is_empty() {
         v["warnings"] = json!(warnings);
     }

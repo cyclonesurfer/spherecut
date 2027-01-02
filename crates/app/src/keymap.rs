@@ -382,6 +382,8 @@ actions! {
     NextKey,
     PrevCut,
     NextCut,
+    PrevMarker,
+    NextMarker,
     LookAround,
     ZoomIn,
     ZoomOut,
@@ -394,7 +396,9 @@ actions! {
     KeyView,
     SetIn,
     SetOut,
+    ClearRange,
     AddMarker,
+    RulerMarkers,
     Delete,
     ToolSelect,
     ToolRazor,
@@ -482,6 +486,8 @@ actions! {
 const LOOK_AT_TIME: &str = "`look` at the time (with `project`, the render's)";
 const LOOK_THERE: &str =
     "`look` at that time; `project` with `part: \"view\"` lists the keys' times";
+const LOOK_MARKER: &str = "`look` at that time; `project` with `part: \"sequence\"` lists the \
+                           sequence's markers, `part: \"markers\"` a clip's";
 const LOOK_CUT: &str =
     "`look` at that time; `project` with `part: \"sequence\"` lists the clips' times";
 const LOOK_VIEW: &str =
@@ -490,11 +496,16 @@ const ZOOM_LENS: &str = "`look` with a view's `fov` and `projection` (the defaul
     reset); to keep it, `edit` with a key on the `fov` or `projection` track";
 const CURVES: &str = "`edit` with `set_key` and its `ease`";
 const KEY_VIEW: &str = "`edit` with `add_key` at the time, or `set_key` of the key there";
-const MARKS: &str = "`edit` with `set_trim` for one clip; none in a sequence or the source \
-    view, whose In and Out are the window's and not saved";
-const MARKER: &str = "`edit` with `add_marker`";
-const DELETE: &str = "`edit` with `lift` of the clips selected, else `remove_key` of the keys \
-    selected or `remove_marker` of the marker";
+const MARKS: &str = "`edit` with `set_trim` for one clip, `set_range` in a sequence (the \
+    saved In and Out, which `render` takes without a `range`); none in the source view, whose \
+    In and Out are the window's and not saved";
+const CLEAR_RANGE: &str = "`edit` with `set_range` and `range: {}`";
+const MARKER: &str = "`edit` with `add_sequence_marker` in a sequence, else `add_marker` on \
+    the clip";
+const RULER_MARKERS: &str = "`edit` with `set_marker` (`at` to move, `name` to rename) or \
+    `remove_marker`; `project` with `part: \"sequence\"` lists the sequence's markers";
+const DELETE: &str = "`edit` with `lift` of the clips selected, else `remove_marker` of the \
+    sequence marker selected, else `remove_key` of the keys selected";
 const TOOLS: &str = "`edit` with the operation of the same name (`move_clips`, `trim` with or \
     without `ripple`, `razor`, `roll`, `slip`, `slide`, `lift`, `ripple_delete`), `linked` \
     false for Alt or with linked selection off: the window plans each gesture with the same core \
@@ -765,6 +776,26 @@ impl Action {
                  source's Out or end in the source view",
                 LOOK_CUT,
             ),
+            Action::PrevMarker => info(
+                "previous_marker",
+                S::Transport,
+                Window,
+                &["Ctrl+Shift+M"],
+                true,
+                Keys,
+                "The marker before: the sequence's in a sequence, else the clip's",
+                LOOK_MARKER,
+            ),
+            Action::NextMarker => info(
+                "next_marker",
+                S::Transport,
+                Window,
+                &["Shift+M"],
+                true,
+                Keys,
+                "The marker after: the sequence's in a sequence, else the clip's",
+                LOOK_MARKER,
+            ),
             Action::LookAround => info(
                 "look_around",
                 S::View,
@@ -872,7 +903,8 @@ impl Action {
                 &["I"],
                 false,
                 Keys,
-                "In at the frame: the clip's for one clip, else the sequence's or the source's",
+                "In at the frame: the clip's for one clip, else the sequence's (saved, what \
+                 the loop and Export take) or the source's",
                 MARKS,
             ),
             Action::SetOut => info(
@@ -885,6 +917,16 @@ impl Action {
                 "Out at the frame's end",
                 MARKS,
             ),
+            Action::ClearRange => info(
+                "clear_in_out",
+                S::Edit,
+                Window,
+                &["Alt+X"],
+                false,
+                Keys,
+                "Clear In and Out: the sequence's saved pair, or the source's",
+                CLEAR_RANGE,
+            ),
             Action::AddMarker => info(
                 "add_marker",
                 S::Edit,
@@ -892,8 +934,19 @@ impl Action {
                 &["M"],
                 false,
                 Keys,
-                "A marker at the frame",
+                "A marker at the frame: the sequence's in a sequence, else the clip's",
                 MARKER,
+            ),
+            Action::RulerMarkers => info(
+                "ruler_markers",
+                S::Timeline,
+                Window,
+                &[],
+                false,
+                Pointer,
+                "A sequence marker on the timeline's ruler: click selects it (Delete removes \
+                 it), a drag moves it (snapping), a double click renames it",
+                RULER_MARKERS,
             ),
             Action::Delete => info(
                 "delete",
@@ -902,7 +955,8 @@ impl Action {
                 &["Delete", "Backspace"],
                 false,
                 Keys,
-                "Delete: lift the timeline's clips selected, else the keys selected",
+                "Delete: lift the timeline's clips selected, else the sequence marker \
+                 selected, else the keys selected",
                 DELETE,
             ),
             Action::ToolSelect => info(
@@ -1764,6 +1818,7 @@ pub const MENU_ONLY: &[Action] = &[
     Action::TrackSwitches,
     Action::AddTrack,
     Action::RemoveTrack,
+    Action::RulerMarkers,
     Action::TimelineView,
     Action::BinAdd,
     Action::BinRemove,

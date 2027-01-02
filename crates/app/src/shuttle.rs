@@ -337,6 +337,40 @@ pub fn seek_cut(s: &mut AppState, after: bool) {
     }
 }
 
+/// Shift+M and Ctrl+Shift+M (M5.9): the playhead to the next or the
+/// previous marker, the sequence's in a sequence, else the clip's inside
+/// its trim.
+pub fn seek_marker(s: &mut AppState, after: bool) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    if s.sequence_mode() {
+        let Some(at) = s.sequence_time() else {
+            return;
+        };
+        let end = doc.project.the_sequence().end();
+        let times: Vec<Time> = crate::timeline_pane::marker_times(&doc.project)
+            .into_iter()
+            .filter(|t| *t <= end)
+            .collect();
+        if let Some(t) = nearest(&times, at, after) {
+            s.seek_sequence(t, SeekMode::Exact);
+        }
+        return;
+    }
+    let clip = doc.clip();
+    let times: Vec<Time> = clip
+        .markers
+        .iter()
+        .map(|m| m.at)
+        .filter(|t| *t >= clip.source.start && *t < clip.source.end)
+        .collect();
+    let at = s.frame_time();
+    if let Some(t) = nearest(&times, at, after) {
+        s.seek(t, SeekMode::Exact);
+    }
+}
+
 /// The nearest of `edges` after `at` (`after`), or before it.
 fn nearest(edges: &[Time], at: Time, after: bool) -> Option<Time> {
     let it = edges.iter().copied();

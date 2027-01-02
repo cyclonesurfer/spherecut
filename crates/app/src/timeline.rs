@@ -524,8 +524,10 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
         match a {
             Action::Seek(t) => s.seek(t, SeekMode::Exact),
             Action::Select(id, toggle) => {
-                // The keys selected last take Delete (review finding 7).
+                // The keys selected last take Delete (review finding 7),
+                // before a sequence marker too (M5.9).
                 s.timeline.selection.clear();
+                s.timeline.marker = None;
                 if let Some(doc) = &mut s.reframe.doc {
                     if !toggle {
                         doc.selection.clear();

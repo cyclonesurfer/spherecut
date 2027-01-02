@@ -813,6 +813,234 @@ fn markers() {
     );
 }
 
+/// The sequence's own markers (M5.9, D130): `add_sequence_marker` adds
+/// one in the sequence's time, kept in time order, then id; `set_marker`,
+/// `rename` and `remove_marker` take it by id as they take a clip's; each
+/// is one step whose inverse undoes it, and a removal's inverse adds it
+/// back with its id. A marker past the sequence's end is allowed (edits
+/// move the end without a look at the markers), one before its start
+/// refused, as are a bad name, a missing sequence and more than
+/// `MAX_MARKERS`.
+#[test]
+fn sequence_markers() {
+    let mut p = project();
+    let s = sequence(&p);
+    let marker = |n, name: &str| Marker {
+        id: MarkerId::NEW,
+        at: frame(n),
+        name: name.into(),
+    };
+    let end = p.the_sequence().end();
+    let after = round_trip(
+        &mut p,
+        vec![
+            Edit::AddSequenceMarker {
+                sequence: s,
+                marker: marker(90, "b"),
+            },
+            Edit::AddSequenceMarker {
+                sequence: s,
+                marker: marker(30, "a"),
+            },
+            // Past the sequence's end (300 frames).
+            Edit::AddSequenceMarker {
+                sequence: s,
+                marker: marker(400, ""),
+            },
+        ],
+    );
+    let seq = after.the_sequence();
+    let names: Vec<&str> = seq.markers.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["a", "b", ""], "in time order");
+    assert!(seq.markers[2].at > end);
+    assert!(after.the_clip().markers.is_empty(), "none on the clip");
+    let b = seq.markers[1].id;
+    let after = round_trip(
+        &mut p,
+        vec![Edit::SetMarker {
+            marker: b,
+            at: Some(frame(0)),
+            name: Some("start".into()),
+        }],
+    );
+    assert_eq!(after.the_sequence().markers[0].id, b);
+    assert_eq!(after.the_sequence().markers[0].name, "start");
+    round_trip(
+        &mut p,
+        vec![Edit::Rename {
+            id: b.0,
+            name: "first".into(),
+        }],
+    );
+    assert_eq!(p.the_sequence().marker(b).unwrap().name, "first");
+    let before = p.clone();
+    let applied = p.apply(&[Edit::RemoveMarker { marker: b }]).unwrap();
+    assert_eq!(
+        applied.inverse,
+        [Edit::AddSequenceMarker {
+            sequence: s,
+            marker: Marker {
+                id: b,
+                at: frame(0),
+                name: "first".into(),
+            },
+        }]
+    );
+    p = before;
+    round_trip(&mut p, vec![Edit::RemoveMarker { marker: b }]);
+    assert!(p.the_sequence().marker(b).is_none());
+    let a = p.the_sequence().markers[0].id;
+    for (edit, code) in [
+        (
+            Edit::SetMarker {
+                marker: a,
+                at: None,
+                name: Some("two\nlines".into()),
+            },
+            Code::Invalid,
+        ),
+        (
+            Edit::SetMarker {
+                marker: a,
+                at: Some(Time::ZERO.checked_sub(frame(1)).unwrap()),
+                name: None,
+            },
+            Code::OutOfRange,
+        ),
+        (
+            Edit::AddSequenceMarker {
+                sequence: s,
+                marker: Marker {
+                    at: Time::ZERO.checked_sub(frame(1)).unwrap(),
+                    ..marker(0, "")
+                },
+            },
+            Code::OutOfRange,
+        ),
+        (
+            Edit::AddSequenceMarker {
+                sequence: SequenceId(999),
+                marker: marker(1, ""),
+            },
+            Code::NotFound,
+        ),
+        (
+            Edit::AddSequenceMarker {
+                sequence: s,
+                marker: Marker {
+                    id: MarkerId(a.0),
+                    ..marker(1, "")
+                },
+            },
+            Code::IdGiven,
+        ),
+    ] {
+        refused(&mut p, vec![edit], 0, code);
+    }
+    // At most MAX_MARKERS.
+    let many: Vec<Edit> = (0..limits::MAX_MARKERS)
+        .map(|n| Edit::AddSequenceMarker {
+            sequence: s,
+            marker: marker(n as i64, ""),
+        })
+        .collect();
+    let e = p.apply(&many).unwrap_err();
+    assert_eq!(e.code(), Code::Limit, "{e}");
+}
+
+/// The saved In and Out (M5.9, D130): `set_range` replaces both at once,
+/// `{}` clearing them, one step whose inverse is what was there. In alone
+/// marks from it to the sequence's end, Out alone from its start, and an
+/// Out past the end is held to it; an In at or past the end marks
+/// nothing. An In at or after the Out, an Out at 0 and a time before the
+/// start are refused.
+///
+/// Control: the In after the Out, refused, is a range the check would
+/// take for one if it didn't look.
+#[test]
+fn the_saved_range() {
+    let mut p = project();
+    let s = sequence(&p);
+    let end = p.the_sequence().end();
+    let range = |a: Option<i64>, b: Option<i64>| InOut {
+        start: a.map(frame),
+        end: b.map(frame),
+    };
+    let set = |r: InOut| Edit::SetRange {
+        sequence: s,
+        range: r,
+    };
+    assert_eq!(p.the_sequence().marked(), None);
+    let after = round_trip(&mut p, vec![set(range(Some(30), Some(90)))]);
+    assert_eq!(
+        after.the_sequence().marked(),
+        Some(Range {
+            start: frame(30),
+            end: frame(90)
+        })
+    );
+    let applied = p.apply(&[set(range(Some(60), None))]).unwrap();
+    assert_eq!(applied.inverse, [set(range(Some(30), Some(90)))]);
+    assert_eq!(
+        p.the_sequence().marked(),
+        Some(Range {
+            start: frame(60),
+            end
+        }),
+        "In alone: to the end"
+    );
+    round_trip(&mut p, vec![set(range(None, Some(400)))]);
+    assert_eq!(
+        p.the_sequence().marked(),
+        Some(Range {
+            start: Time::ZERO,
+            end
+        }),
+        "an Out past the end is held to it"
+    );
+    round_trip(&mut p, vec![set(range(Some(350), None))]);
+    assert_eq!(p.the_sequence().marked(), None, "an In past the end");
+    round_trip(&mut p, vec![set(InOut::NONE)]);
+    assert!(p.the_sequence().range.is_empty());
+    let cleared: Edit = serde_json::from_str(&format!(
+        r#"{{"op": "set_range", "sequence": {}, "range": {{}}}}"#,
+        s.0
+    ))
+    .unwrap();
+    assert_eq!(cleared, set(InOut::NONE), "{{}} clears");
+    for (r, code) in [
+        (range(Some(90), Some(30)), Code::OutOfRange),
+        (range(Some(30), Some(30)), Code::OutOfRange),
+        (range(None, Some(0)), Code::OutOfRange),
+        (range(Some(-1), None), Code::OutOfRange),
+    ] {
+        let e = refused(&mut p, vec![set(r)], 0, code);
+        if r.start == Some(frame(90)) {
+            assert!(e.to_string().contains("is not before the Out"), "{e}");
+        }
+    }
+    refused(
+        &mut p,
+        vec![Edit::SetRange {
+            sequence: SequenceId(999),
+            range: range(Some(1), None),
+        }],
+        0,
+        Code::NotFound,
+    );
+    // Control.
+    let mut q = p.clone();
+    q.apply(&[set(range(Some(30), Some(90)))]).unwrap();
+    must_fail(
+        "the In after the Out taken for a range",
+        q.the_sequence()
+            .range
+            .start
+            .zip(q.the_sequence().range.end)
+            .is_some_and(|(a, b)| a > b),
+    );
+}
+
 #[test]
 fn targets_belong_to_their_media() {
     let mut p = project();
@@ -1174,16 +1402,32 @@ fn every_op_is_named_as_serde_writes_it() {
                 head: "0000000000000000".into(),
             },
         },
+        Edit::AddSequenceMarker {
+            sequence: SequenceId(2),
+            marker: Marker {
+                id: MarkerId::NEW,
+                at: frame(1),
+                name: "x".into(),
+            },
+        },
+        Edit::SetRange {
+            sequence: SequenceId(2),
+            range: InOut {
+                start: Some(frame(1)),
+                end: None,
+            },
+        },
     ];
     assert_eq!(samples.len(), Edit::OPS.len());
-    // M5.8's op is the last (D129), after M4.7's (design 3.5); M5.1's
-    // five come after remove_clip (D121), which makes 31.
-    assert_eq!(Edit::OPS.len(), 31);
-    assert_eq!(Edit::OPS.last(), Some(&"set_media_path"));
+    // M5.9's two are the last (D130), after M5.8's (D129) and M4.7's
+    // (design 3.5); M5.1's five come after remove_clip (D121), which
+    // makes 33.
+    assert_eq!(Edit::OPS.len(), 33);
+    assert_eq!(Edit::OPS.last(), Some(&"set_range"));
     // Control: the samples without it don't name every op.
     let named: Vec<&str> = samples[..samples.len() - 1].iter().map(Edit::op).collect();
     must_fail(
-        "the samples less set_media_path name every op",
+        "the samples less set_range name every op",
         Edit::OPS.iter().all(|op| named.contains(op)),
     );
     for (e, op) in samples.iter().zip(Edit::OPS) {

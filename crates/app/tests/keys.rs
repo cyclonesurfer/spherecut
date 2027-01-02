@@ -376,7 +376,10 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     };
     mark(&mut h, 10, egui::Key::I);
     mark(&mut h, 14, egui::Key::O);
-    assert_eq!(h.state().state.timeline.marks, [Some(at(10)), Some(at(15))]);
+    assert_eq!(
+        spherecut_app::timeline_pane::marks(&h.state().state),
+        [Some(at(10)), Some(at(15))]
+    );
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
     step(&mut h);
     assert!(h.state().state.reframe.looping);

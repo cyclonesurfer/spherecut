@@ -93,6 +93,72 @@ fn fail<T>(code: Code, message: impl Into<String>) -> Result<T, Problem> {
     Err(Problem::new(code, message))
 }
 
+/// A sequence's markers and saved range (D130): at most [`MAX_MARKERS`]
+/// markers, in time order, none before the sequence's start, each name
+/// as a clip marker's; In and Out at the start or later, and In before
+/// Out when both are set. Either may lie past the sequence's end, which
+/// an edit moves without a look at them.
+fn check_marks(s: &super::Sequence) -> Result<(), Problem> {
+    if s.markers.len() > MAX_MARKERS {
+        return fail(
+            Code::Limit,
+            format!("more than {MAX_MARKERS} markers on the sequence"),
+        );
+    }
+    if !s.markers.is_sorted_by_key(|m| (m.at, m.id)) {
+        return fail(
+            Code::Invalid,
+            "the sequence's markers are not in time order",
+        );
+    }
+    for m in &s.markers {
+        check_name("a marker", &m.name, true)?;
+        if m.at < Time::ZERO {
+            return fail(
+                Code::OutOfRange,
+                format!(
+                    "marker {} at {:.3} s is before the sequence's start",
+                    m.id,
+                    m.at.to_secs_f64()
+                ),
+            );
+        }
+    }
+    let super::InOut { start, end } = s.range;
+    for (t, word) in [(start, "In"), (end, "Out")] {
+        if let Some(t) = t
+            && t < Time::ZERO
+        {
+            return fail(
+                Code::OutOfRange,
+                format!(
+                    "the {word} at {:.3} s is before the sequence's start",
+                    t.to_secs_f64()
+                ),
+            );
+        }
+    }
+    if let (Some(a), Some(b)) = (start, end)
+        && a >= b
+    {
+        return fail(
+            Code::OutOfRange,
+            format!(
+                "the In at {:.3} s is not before the Out at {:.3} s",
+                a.to_secs_f64(),
+                b.to_secs_f64()
+            ),
+        );
+    }
+    if end == Some(Time::ZERO) {
+        return fail(
+            Code::OutOfRange,
+            "an Out at the sequence's start marks nothing",
+        );
+    }
+    Ok(())
+}
+
 /// A name's rules: at most [`MAX_NAME_CHARS`] characters, no control
 /// characters, and not empty unless `may_be_empty`.
 pub(crate) fn check_name(what: &str, name: &str, may_be_empty: bool) -> Result<(), Problem> {
@@ -273,6 +339,7 @@ impl Project {
                 _ => {}
             }
             self.check_tracks(s)?;
+            check_marks(s)?;
         }
         Ok(())
     }
@@ -408,6 +475,9 @@ impl Project {
         }
         for s in &self.sequences {
             add("a sequence", s.id.0)?;
+            for m in &s.markers {
+                add("a marker", m.id.0)?;
+            }
             for t in &s.tracks {
                 add("a track", t.id.0)?;
                 for c in &t.clips {

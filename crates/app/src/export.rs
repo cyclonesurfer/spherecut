@@ -37,7 +37,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use spherecut_core::project::{
-    AudioChoice, Codec, Edit, EncoderChoice, Orientation, Output, Project, Quality, Stabilize,
+    AudioChoice, Codec, Edit, EncoderChoice, Orientation, Output, Project, Quality, Range,
+    Stabilize,
 };
 use spherecut_core::time::Time;
 use spherecut_export::source::{Refusal, lock_field, refusal};
@@ -52,13 +53,16 @@ use crate::jobs::{Job, Poll, Threads};
 use crate::notices::{Notice, NoticeKind};
 use crate::transport::format_time;
 
-/// What the window exports: the trim, or from the first selected key to
-/// the end of the last one's frame.
+/// What the window exports: the trim (in a sequence, all of it), from
+/// the first selected key to the end of the last one's frame, or in a
+/// sequence its saved In to Out (M5.9, D130), which the window opens to
+/// when they are set.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Span {
     #[default]
     Trim,
     Selection,
+    Range,
 }
 
 /// Frames the viewer has ready beyond the one it shows before the
@@ -152,13 +156,17 @@ enum Check {
 pub struct Replace {
     pub path: PathBuf,
     project: Project,
+    /// The part of the sequence it exports, as Start found it.
+    range: Option<Range>,
 }
 
 #[derive(Debug)]
 struct Running {
     output: PathBuf,
-    /// The project the export was given, kept for "Replace it?".
+    /// The project the export was given, and the part of its sequence,
+    /// kept for "Replace it?".
     project: Project,
+    range: Option<Range>,
     state: Run,
     /// Cancel asked for: an export waiting to start doesn't, and one
     /// still starting is cancelled once it has.
@@ -238,6 +246,16 @@ impl AppState {
         };
         if self.export.name.is_empty() {
             self.export.name = default_name(&doc.name());
+        }
+        // A sequence's saved In and Out, when set, are what it opens to
+        // (M5.9); otherwise all of it. One clip keeps the span last
+        // chosen.
+        if !self.export.running() && self.sequence_mode() {
+            self.export.span = if doc.project.the_sequence().marked().is_some() {
+                Span::Range
+            } else {
+                Span::Trim
+            };
         }
         self.export.open = true;
     }
@@ -321,6 +339,7 @@ impl AppState {
                     ui.replace = Some(Replace {
                         path,
                         project: run.project.clone(),
+                        range: run.range,
                     });
                     ui.run = None;
                     return;
@@ -360,6 +379,14 @@ impl AppState {
     fn start_export(&mut self, output: PathBuf, overwrite: bool) {
         let span = match (&self.reframe.doc, self.export.span) {
             (Some(doc), Span::Selection) => selection_span(doc),
+            (Some(doc), Span::Range) => {
+                let Some(range) = doc.project.the_sequence().marked() else {
+                    return;
+                };
+                let project = doc.project.clone();
+                self.export_project(project, Some(range), output, overwrite);
+                return;
+            }
             _ => None,
         };
         self.export_span(output, span, overwrite);
@@ -395,18 +422,25 @@ impl AppState {
                 return;
             }
         }
-        self.export_project(project, output, overwrite);
+        self.export_project(project, None, output, overwrite);
     }
 
-    /// Start exporting `project` to `output`, replacing a file there if
-    /// `overwrite`.
-    fn export_project(&mut self, project: Project, output: PathBuf, overwrite: bool) {
+    /// Start exporting `project` to `output`, `range` of its sequence
+    /// (all of it for `None`), replacing a file there if `overwrite`.
+    fn export_project(
+        &mut self,
+        project: Project,
+        range: Option<Range>,
+        output: PathBuf,
+        overwrite: bool,
+    ) {
         if self.export.running() {
             return;
         }
         let window = self.gpu.clone();
         let media = project.media_by_id(project.the_clip().media).cloned();
         let mut job = self.export_job(project.clone(), &output, overwrite);
+        job.range = range;
         let device = self.export.device;
         let pace = self.export.pace.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -449,6 +483,7 @@ impl AppState {
         self.export.run = Some(Running {
             output,
             project,
+            range,
             state: Run::Starting(starting),
             cancelled,
         });
@@ -841,6 +876,8 @@ fn settings_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let mut settings = doc.project.the_sequence().export;
     let before = settings;
     let selection = selection_span(doc);
+    let sequence = s.sequence_mode();
+    let marked = doc.project.the_sequence().marked();
     let audio_why = match s.export.audio.as_ref().map(|a| &a.state) {
         Some(Check::Done(why)) => why.clone(),
         _ => None,
@@ -942,6 +979,30 @@ fn settings_ui(s: &mut AppState, ui: &mut egui::Ui) {
 
                 ui.label("Range");
                 ui.vertical(|ui| {
+                    if sequence {
+                        // A sequence (M5.9): all of it, or its saved In
+                        // to Out.
+                        ui.radio_value(
+                            &mut s.export.span,
+                            Span::Trim,
+                            format!(
+                                "All of the sequence, 0:00 to {}",
+                                format_time(doc.project.the_sequence().end())
+                            ),
+                        );
+                        let text = match marked {
+                            Some(r) => format!(
+                                "In to Out, {} to {}",
+                                format_time(r.start),
+                                format_time(r.end)
+                            ),
+                            None => "In to Out (set them with I and O)".to_owned(),
+                        };
+                        ui.add_enabled_ui(marked.is_some(), |ui| {
+                            ui.radio_value(&mut s.export.span, Span::Range, text);
+                        });
+                        return;
+                    }
                     let clip = doc.clip();
                     ui.radio_value(
                         &mut s.export.span,
@@ -984,7 +1045,10 @@ fn settings_ui(s: &mut AppState, ui: &mut egui::Ui) {
     if settings != before {
         edit = Some(("Export settings", doc.set_export(settings)));
     }
-    if selection.is_none() && s.export.span == Span::Selection {
+    if (selection.is_none() || sequence) && s.export.span == Span::Selection {
+        s.export.span = Span::Trim;
+    }
+    if (marked.is_none() || !sequence) && s.export.span == Span::Range {
         s.export.span = Span::Trim;
     }
     if let Some((label, edits)) = edit
@@ -1109,7 +1173,7 @@ fn replace_window(s: &mut AppState, ctx: &egui::Context) {
     match answer {
         Some(true) => {
             if let Some(r) = s.export.replace.take() {
-                s.export_project(r.project, r.path, true);
+                s.export_project(r.project, r.range, r.path, true);
             }
         }
         Some(false) => s.export.replace = None,

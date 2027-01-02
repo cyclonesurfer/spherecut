@@ -1,5 +1,5 @@
 //! The project file (M2 plan sections 5 and 11, M3 plan 11.2): save and
-//! load, the checked-in schema 1 to 4 files, frozen, schema 5's
+//! load, the checked-in schema 1 to 5 files, frozen, schema 6's
 //! fixture, each opening to its project (M5.8), refusals, relative
 //! paths, and media that has moved or changed.
 
@@ -222,6 +222,46 @@ fn with_timeline() -> Project {
         muted: None,
         locked: Some(true),
     }])
+    .unwrap();
+    p
+}
+
+/// The schema 6 fixture's project (M5.9, D130): [`with_timeline`] with
+/// each of schema 6's sequence keys once: a marker named "the turn" at
+/// 1 s, an unnamed one a second past the sequence's end, and a saved In
+/// at 1 s and Out at 2.5 s.
+fn with_marks() -> Project {
+    let mut p = with_timeline();
+    let s = sequence(&p);
+    let past = p
+        .the_sequence()
+        .end()
+        .checked_add(spherecut_core::Time::from_secs(1))
+        .unwrap();
+    let marker = |at, name: &str| Marker {
+        id: MarkerId::NEW,
+        at,
+        name: name.into(),
+    };
+    p.apply(&[
+        Edit::AddSequenceMarker {
+            sequence: s,
+            marker: marker(spherecut_core::Time::from_secs(1), "the turn"),
+        },
+        Edit::AddSequenceMarker {
+            sequence: s,
+            marker: marker(past, ""),
+        },
+        Edit::SetRange {
+            sequence: s,
+            range: InOut {
+                start: Some(spherecut_core::Time::from_secs(1)),
+                end: Some(spherecut_core::Time::seconds(
+                    spherecut_core::Rational::new(5, 2).unwrap(),
+                )),
+            },
+        },
+    ])
     .unwrap();
     p
 }
@@ -465,24 +505,27 @@ fn the_checked_in_schema_1_file_loads_unchanged() {
     assert!(on_disk.ends_with("}\n"));
 }
 
-/// The schema 5 fixture, `schema5.spherecut` (M5.1, D120: tracks with a
-/// name, a mute and a lock, audio tracks and linked clips; M4.7's
-/// `stabilize` block, M3 plan 11.2's source and F021's translation
-/// convention before them), holds three tracks, a linked pair and a
-/// dual-fisheye source at Lock, and loads and saves the same; it alone may
-/// be blessed, through F055's `testkit::bless` (F063). `schema2.spherecut`
-/// to `schema4.spherecut` are frozen as `schema1.spherecut` is: no switch
-/// rewrites them ([`a_schema_2_file_migrates_to_schema_3`] and
-/// [`a_schema_4_file_migrates_to_schema_5`] read them). Marked schema 6
+/// The schema 6 fixture, `schema6.spherecut` (M5.9, D130: a sequence's
+/// own markers and saved In and Out; M5.1's tracks with a name, a mute
+/// and a lock, audio tracks and linked clips, D120; M4.7's `stabilize`
+/// block, M3 plan 11.2's source and F021's translation convention before
+/// them), holds two sequence markers and a saved range beside three
+/// tracks, a linked pair and a dual-fisheye source at Lock, and loads and
+/// saves the same; it alone may be blessed, through F055's
+/// `testkit::bless` (F063). `schema2.spherecut` to `schema5.spherecut`
+/// are frozen as `schema1.spherecut` is: no switch rewrites them
+/// ([`a_schema_2_file_migrates_to_schema_3`] to
+/// [`a_schema_5_file_migrates_to_schema_6`] read them). Marked schema 7
 /// the fixture is refused as newer.
 ///
-/// Controls: neither the schema 1 file's text nor the schema 2, 3 or 4
+/// Controls: neither the schema 1 file's text nor the schema 2 to 5
 /// file's is what a save of its own project writes ([`rich`]'s,
-/// [`with_camera`]'s at Off and [`with_camera_locked`]'s).
+/// [`with_camera`]'s at Off, [`with_camera_locked`]'s and
+/// [`with_timeline`]'s).
 #[test]
-fn the_checked_in_schema_5_file_loads_and_saves_the_same() {
-    let path = data_dir().join("schema5.spherecut");
-    let text = file::to_json(&with_timeline(), &data_dir()).unwrap();
+fn the_checked_in_schema_6_file_loads_and_saves_the_same() {
+    let path = data_dir().join("schema6.spherecut");
+    let text = file::to_json(&with_marks(), &data_dir()).unwrap();
     // `testkit::bless`'s one rule (F055): unset, empty and "0" are off.
     if bless::on(bless::BLESS_PROJECT) {
         std::fs::write(&path, &text).unwrap();
@@ -491,16 +534,18 @@ fn the_checked_in_schema_5_file_loads_and_saves_the_same() {
     assert_eq!(
         without_saved_by(&text),
         without_saved_by(&on_disk),
-        "schema5.spherecut isn't what a save writes: a change within schema 5 rewrites it \
+        "schema6.spherecut isn't what a save writes: a change within schema 6 rewrites it \
          (SPHERECUT_BLESS_PROJECT=1), a new schema gets its own fixture"
     );
     let loaded = file::load(&path).unwrap();
-    assert_eq!(loaded, with_timeline());
+    assert_eq!(loaded, with_marks());
     // A save of what it loads writes it again.
     let again = file::to_json(&loaded, &data_dir()).unwrap();
     assert_eq!(without_saved_by(&again), without_saved_by(&on_disk));
     for key in [
-        "\"schema\": 5,",
+        "\"schema\": 6,",
+        "\"name\": \"the turn\"",
+        "\"range\": {",
         "\"name\": \"A\"",
         "\"name\": \"B\"",
         "\"name\": \"Sound\"",
@@ -531,28 +576,36 @@ fn the_checked_in_schema_5_file_loads_and_saves_the_same() {
         "11.1's extrinsics"
     );
     // The linked pair names each other.
-    let tracks = &value["project"]["sequences"][0]["tracks"];
+    let sequence = &value["project"]["sequences"][0];
+    let tracks = &sequence["tracks"];
     let (picture, sound) = (&tracks[1]["clips"][0], &tracks[2]["clips"][0]);
     assert_eq!(picture["link"], sound["id"]);
     assert_eq!(sound["link"], picture["id"]);
-    let six = on_disk.replacen("\"schema\": 5,", "\"schema\": 6,", 1);
+    // The sequence's markers, in time order, and its range.
+    assert_eq!(sequence["markers"].as_array().unwrap().len(), 2);
+    assert_eq!(sequence["markers"][0]["name"], "the turn");
+    assert_eq!(sequence["range"]["start"]["exact"], "1");
+    assert_eq!(sequence["range"]["end"]["exact"], "5/2");
+    let seven = on_disk.replacen("\"schema\": 6,", "\"schema\": 7,", 1);
     assert!(matches!(
-        file::from_json(&six, &data_dir()),
-        Err(FileError::NewerSchema { found: 6 })
+        file::from_json(&seven, &data_dir()),
+        Err(FileError::NewerSchema { found: 7 })
     ));
 
     // Each frozen file against a save of its own project, so that its
     // control differs from the save by the schema number and the blocks
-    // its schema lacks alone (a frozen file re-blessed to a schema 5 save
+    // its schema lacks alone (a frozen file re-blessed to a schema 6 save
     // would fail it).
     let saved = file::to_json(&rich(), &data_dir()).unwrap();
     let camera_off = file::to_json(&with_camera(), &data_dir()).unwrap();
     let camera_locked = file::to_json(&with_camera_locked(), &data_dir()).unwrap();
+    let timeline = file::to_json(&with_timeline(), &data_dir()).unwrap();
     for (frozen, of) in [
         ("schema1.spherecut", &saved),
         ("schema2.spherecut", &camera_off),
         ("schema3.spherecut", &camera_off),
         ("schema4.spherecut", &camera_locked),
+        ("schema5.spherecut", &timeline),
     ] {
         let frozen_text = std::fs::read_to_string(data_dir().join(frozen)).unwrap();
         must_fail(
@@ -562,11 +615,95 @@ fn the_checked_in_schema_5_file_loads_and_saves_the_same() {
     }
 }
 
+/// Schema 5's migration (M5.9, D130): `schema5.spherecut`, frozen as M5.8
+/// blessed it, loads as the project it was saved from ([`with_timeline`]:
+/// no sequence markers, no saved range) and saves as schema 6, whose
+/// sequence keys are written only when set, so the save is the schema 5
+/// text with its schema number moved on. A file marked schema 5 whose
+/// sequence holds `markers` or `range` is refused as edited or
+/// mislabelled, in words that say to mark it schema 6. An older build
+/// (schema 5's, M5.8) refused a schema 5 file holding the key as
+/// malformed ("unknown field `markers`"), with no word of a newer
+/// Spherecut, which is why the keys took a new schema (D130).
+///
+/// Controls: the schema 5 file marked with a schema no arm reads (0) is
+/// refused, so the `5` in `file.rs`'s arm is what reads it; and each file
+/// refused for a key, marked schema 6, loads.
+#[test]
+fn a_schema_5_file_migrates_to_schema_6() {
+    let (five, value) = fixture("schema5.spherecut");
+    assert!(five.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 5,\n"));
+    let loaded = file::from_json(&five, &data_dir()).unwrap();
+    assert_eq!(loaded, with_timeline());
+    assert!(loaded.the_sequence().markers.is_empty());
+    assert!(loaded.the_sequence().range.is_empty());
+    let saved = file::to_json(&loaded, &data_dir()).unwrap();
+    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 6,\n"));
+    assert_eq!(
+        without_saved_by(&saved),
+        without_saved_by(&five.replacen("\"schema\": 5,", "\"schema\": 6,", 1)),
+        "a schema 5 project saves as its file with the number moved on"
+    );
+    assert_eq!(file::from_json(&saved, &data_dir()).unwrap(), loaded);
+
+    // Each schema 6 key in a file that says it is older.
+    let keyed = |key: &str, v: serde_json::Value| {
+        let mut out = value.clone();
+        out["project"]["next_id"] = 100.into();
+        out["project"]["sequences"][0][key] = v;
+        out
+    };
+    let time = |exact: &str, seconds: f64| serde_json::json!({"exact": exact, "seconds": seconds});
+    let cases = [
+        (
+            "markers",
+            keyed(
+                "markers",
+                serde_json::json!([{"id": 90, "at": time("1", 1.0), "name": "x"}]),
+            ),
+        ),
+        (
+            "range",
+            keyed("range", serde_json::json!({"start": time("1", 1.0)})),
+        ),
+    ];
+    for (key, v) in &cases {
+        let e = file::from_json(&text_of(v), &data_dir()).unwrap_err();
+        let words = e.to_string();
+        for w in [
+            &format!("a sequence has a \"{key}\""),
+            "a schema 5 file never wrote",
+            "mark it schema 6",
+        ] {
+            assert!(words.contains(w), "{key}: {words}");
+        }
+    }
+
+    // Controls.
+    let no_arm = must_fail(
+        "schema5.spherecut marked with a schema no arm reads, loaded",
+        file::from_json(&text_of(&marked(&value, 0)), &data_dir()),
+    );
+    assert!(
+        matches!(&no_arm, FileError::NotProject(w) if w.contains("not a schema number")),
+        "{no_arm}"
+    );
+    for (key, v) in &cases {
+        let p = file::from_json(&text_of(&marked(v, 6)), &data_dir())
+            .unwrap_or_else(|e| panic!("{key}, marked schema 6: {e}"));
+        assert!(
+            !p.the_sequence().markers.is_empty() || !p.the_sequence().range.is_empty(),
+            "{key}"
+        );
+    }
+}
+
 /// Every schema has its checked-in file, and each opens, through the
 /// project's folder as the window and the agents open it and through
 /// `file::load`, to the project it was saved from (M5.8's gap fill):
 /// schema 1 to [`rich`], 2 and 3 to [`with_camera`] (the media at Off),
-/// 4 to [`with_camera_locked`] and 5 to [`with_timeline`], with no
+/// 4 to [`with_camera_locked`], 5 to [`with_timeline`] and 6 to
+/// [`with_marks`], with no
 /// history beside it. The list runs to the newest schema and no file is
 /// there past it, so a schema added without a fixture fails here.
 /// M5.8's `set_media_path` moved no schema (D129).
@@ -580,6 +717,7 @@ fn every_schema_has_a_file_that_opens_to_its_project() {
         (3, with_camera()),
         (4, with_camera_locked()),
         (5, with_timeline()),
+        (6, with_marks()),
     ];
     assert_eq!(
         expected.len() as u64,
@@ -617,11 +755,12 @@ fn every_schema_has_a_file_that_opens_to_its_project() {
 /// Schema 4's migration (M5.1, D120): `schema4.spherecut`, frozen as M4.7
 /// blessed it, loads as the project it was saved from
 /// ([`with_camera_locked`]: one video track of one clip) and saves as
-/// schema 5, whose timeline keys are written only when set, so the save
-/// is the schema 4 text with its schema number moved on. A file marked
+/// the newest schema, whose timeline keys (schema 5's) and sequence keys
+/// (schema 6's) are written only when set, so the save is the schema 4
+/// text with its schema number moved on. A file marked
 /// schema 4 that holds a schema 5 key (a track's name, mute or
 /// lock, an audio track or a clip's link) is refused as edited or
-/// mislabelled, in words that say to mark it schema 5.
+/// mislabelled, in words that say to mark it the newest schema.
 ///
 /// Controls: the schema 4 file marked with a schema no arm reads (0) is
 /// refused, so the `4` in `file.rs`'s arm is what reads it; and each file
@@ -634,10 +773,10 @@ fn a_schema_4_file_migrates_to_schema_5() {
     assert_eq!(loaded, with_camera_locked());
     assert_eq!(loaded.the_sequence().tracks.len(), 1);
     let saved = file::to_json(&loaded, &data_dir()).unwrap();
-    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 5,\n"));
+    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 6,\n"));
     assert_eq!(
         without_saved_by(&saved),
-        without_saved_by(&four.replacen("\"schema\": 4,", "\"schema\": 5,", 1)),
+        without_saved_by(&four.replacen("\"schema\": 4,", "\"schema\": 6,", 1)),
         "a schema 4 project saves as its file with the number moved on"
     );
     assert_eq!(file::from_json(&saved, &data_dir()).unwrap(), loaded);
@@ -669,7 +808,7 @@ fn a_schema_4_file_migrates_to_schema_5() {
     for (what, v) in &cases {
         let e = file::from_json(&text_of(v), &data_dir()).unwrap_err();
         let words = e.to_string();
-        for w in [*what, "a schema 4 file never wrote", "mark it schema 5"] {
+        for w in [*what, "a schema 4 file never wrote", "mark it schema 6"] {
             assert!(words.contains(w), "{what}: {words}");
         }
     }
@@ -748,7 +887,7 @@ fn a_schema_2_file_migrates_to_schema_3() {
     let three_saved =
         file::to_json(&file::from_json(&three, &data_dir()).unwrap(), &data_dir()).unwrap();
     let saved = file::to_json(&loaded, &data_dir()).unwrap();
-    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 5,\n"));
+    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 6,\n"));
     saves_as(&two, &three_saved).unwrap();
     let one = std::fs::read_to_string(data_dir().join("schema1.spherecut")).unwrap();
     must_fail(
@@ -1362,13 +1501,13 @@ fn refusals() {
     let e = read(r#"{"format": "something.else", "schema": 1}"#).unwrap_err();
     assert_eq!(e.code(), "not_project");
     assert!(e.to_string().contains("something.else"), "{e}");
-    let e = read(&s.replace("\"schema\": 5", "\"schema\": 6")).unwrap_err();
+    let e = read(&s.replace("\"schema\": 6", "\"schema\": 7")).unwrap_err();
     assert_eq!(e.code(), "newer_schema");
     assert_eq!(
         e.to_string(),
-        "saved by a newer Spherecut (schema 6); this one reads schemas up to 5"
+        "saved by a newer Spherecut (schema 7); this one reads schemas up to 6"
     );
-    let e = read(&s.replace("\"schema\": 5", "\"schema\": \"5\"")).unwrap_err();
+    let e = read(&s.replace("\"schema\": 6", "\"schema\": \"6\"")).unwrap_err();
     assert_eq!(e.code(), "not_project");
     // A typo in a hand edit is caught, with where it is.
     let e = read(&s.replace("\"short_side\"", "\"shortside\"")).unwrap_err();
@@ -1741,7 +1880,7 @@ fn off_block() -> serde_json::Value {
 /// Schema 3's migration (M4.7, design 3.3): `schema3.spherecut`, frozen,
 /// loads with every media at `Stabilize::default()`, Off, as the project
 /// it was saved from ([`with_camera`]), and saves with an Off block for
-/// each media (as schema 5 since M5.1): what a save of that project writes. The schema
+/// each media (as the newest schema): what a save of that project writes. The schema
 /// 1 and schema 2 files load at Off too (design 0: 1 to 3 migrated to
 /// Off).
 ///
@@ -1767,7 +1906,7 @@ fn a_schema_3_file_migrates_to_schema_4() {
         assert_eq!(m.stabilize.mode, StabilizeMode::Off);
     }
     let saved = file::to_json(&loaded, &data_dir()).unwrap();
-    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 5,\n"));
+    assert!(saved.starts_with("{\n  \"format\": \"spherecut.project\",\n  \"schema\": 6,\n"));
     assert_eq!(saved.matches("\"stabilize\": {").count(), 2, "{saved}");
     assert_eq!(saved.matches("\"mode\": \"off\"").count(), 2, "{saved}");
     let saved_value: serde_json::Value = serde_json::from_str(&saved).unwrap();
@@ -1915,7 +2054,7 @@ fn a_schema_4_project_round_trips_its_stabilize() {
         ])
         .unwrap_or_else(|e| panic!("{block:?}: {e}"));
         let text = file::to_json(&p, &data_dir()).unwrap();
-        assert!(text.contains("\"schema\": 5,"));
+        assert!(text.contains("\"schema\": 6,"));
         let back = file::from_json(&text, &data_dir()).unwrap();
         assert_eq!(back, p, "{block:?}");
         let got = &back.media_by_id(camera).unwrap().stabilize;
@@ -2021,7 +2160,7 @@ fn a_schema_3_media_with_stabilize_is_refused() {
                     "stabilize",
                     &[
                         &format!("a schema {schema} file never wrote"),
-                        "mark it schema 5",
+                        "mark it schema 6",
                     ],
                 );
                 assert!(

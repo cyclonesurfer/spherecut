@@ -1043,7 +1043,8 @@ fn the_strip_the_menu_and_a_drag_after_a_view_change_edit_the_sequence() {
         assert!(h.query_by_label(name).is_some());
         one_step(&mut h, &base, steps, &want, label_);
     }
-    // Set in and Set out from the menu: the sequence's marks.
+    // Set in and Set out from the menu: the sequence's saved In and Out,
+    // one step each (M5.9, D130).
     h.state_mut().state.seek_sequence(at(9), SeekMode::Exact);
     common::step_until(&mut h, Duration::from_secs(20), "frame 9", |a| {
         a.state.sequence_time() == Some(at(9))
@@ -1057,8 +1058,11 @@ fn the_strip_the_menu_and_a_drag_after_a_view_change_edit_the_sequence() {
         h.step();
         h.step();
     }
-    assert_eq!(h.state().state.timeline.marks, [Some(at(9)), Some(at(10))]);
-    assert_eq!(cursor(&h), steps, "the marks are no edit");
+    assert_eq!(
+        timeline_pane::marks(&h.state().state),
+        [Some(at(9)), Some(at(10))]
+    );
+    assert_eq!(cursor(&h), steps + 2, "each mark is a step");
     // A seek of the strip past clip 1's trim stays in it.
     let pos = spot(&h, 2.0, 0.0);
     click(&mut h, pos, egui::Modifiers::NONE);

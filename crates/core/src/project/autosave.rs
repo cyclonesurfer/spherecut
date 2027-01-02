@@ -17,7 +17,7 @@
 //!   "schema": 1,
 //!   "saved_ms": 1798000000000,
 //!   "base": {"revision": 41, "bytes": 18211, "hash": "9f0c2a7e51b3d864"},
-//!   "project": {"format": "spherecut.project", "schema": 5, ...},
+//!   "project": {"format": "spherecut.project", "schema": 6, ...},
 //!   "history": {"steps": [...], "cursor": 3, "limit": 1000}
 //! }
 //! ```

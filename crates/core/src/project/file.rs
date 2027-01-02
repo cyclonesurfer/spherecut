@@ -51,8 +51,10 @@ pub const FORMAT: &str = concat!(crate::brand::slug!(), ".project");
 /// (`"as_stored"` or `"negated"`; the project review's F021); schema 4
 /// is M4.7's, whose media have a `stabilize` block (D110); schema 5 is
 /// M5.1's, whose sequences may hold audio tracks and many clips, with
-/// tracks' `name`, `muted` and `locked` and clips' `link` (D120).
-pub const SCHEMA: u64 = 5;
+/// tracks' `name`, `muted` and `locked` and clips' `link` (D120); schema
+/// 6 is M5.9's, whose sequences may hold their own `markers` and a saved
+/// `range` (D130).
+pub const SCHEMA: u64 = 6;
 /// A project file's extension.
 pub const EXTENSION: &str = APP_SLUG;
 /// The largest project file read: 10,000 keys on each track are a few MB.
@@ -294,8 +296,10 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
         // types read as they stand, once the word it names is rewritten.
         // Schema 3 media have no `stabilize`, which reads as Off; no
         // rewrite. Schema 4's one clip is a schema 5 sequence as it
-        // stands (D120). A later schema's migrations go here.
-        Some(s @ (1 | 2 | 3 | 4 | SCHEMA)) => s,
+        // stands (D120). Schema 5's sequence is a schema 6 one with no
+        // markers and no saved range (D130). A later schema's migrations
+        // go here.
+        Some(s @ (1 | 2 | 3 | 4 | 5 | SCHEMA)) => s,
         _ => {
             return Err(FileError::NotProject(
                 "its \"schema\" is not a schema number".into(),
@@ -306,6 +310,7 @@ pub fn from_json(text: &str, folder: &Path) -> Result<Project, FileError> {
     if let Some(project) = top.get("project") {
         check_sources(project, schema)?;
         check_timeline(project, schema)?;
+        check_sequence_marks(project, schema)?;
         if schema == 2 {
             unread_tz = check_translations(project)?;
         }
@@ -507,6 +512,34 @@ fn check_timeline(project: &Value, schema: u64) -> Result<(), FileError> {
             };
             if clips.iter().any(|c| c.get("link").is_some()) {
                 return refuse("a \"link\"");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Schema 6's sequence keys (D130): a sequence's `markers` or `range` in
+/// an older file means it was edited or its schema mislabelled, as
+/// [`check_timeline`] says of schema 5's. Schema 6 writes them only when
+/// set, so neither is required.
+fn check_sequence_marks(project: &Value, schema: u64) -> Result<(), FileError> {
+    if schema >= 6 {
+        return Ok(());
+    }
+    let Some(Value::Array(sequences)) = project.get("sequences") else {
+        return Ok(());
+    };
+    for s in sequences {
+        for key in ["markers", "range"] {
+            if s.get(key).is_some() {
+                return Err(FileError::Invalid(Problem::new(
+                    Code::Invalid,
+                    format!(
+                        "a sequence has a \"{key}\", which a schema {schema} file never wrote: \
+                         the file was edited or its \"schema\" mislabelled; mark it schema \
+                         {SCHEMA} if it is one"
+                    ),
+                )));
             }
         }
     }

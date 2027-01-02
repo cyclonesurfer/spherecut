@@ -2196,6 +2196,8 @@ impl AppState {
             Action::NextKey => self.seek_key(true),
             Action::PrevCut => crate::shuttle::seek_cut(self, false),
             Action::NextCut => crate::shuttle::seek_cut(self, true),
+            Action::PrevMarker => crate::shuttle::seek_marker(self, false),
+            Action::NextMarker => crate::shuttle::seek_marker(self, true),
             Action::ZoomIn | Action::ZoomOut => {
                 // Over the timeline its zoom (M5.5), else the view's.
                 let factor = if action == Action::ZoomIn {
@@ -2233,12 +2235,16 @@ impl AppState {
             Action::KeyView => self.key_view(),
             Action::SetIn => self.set_in(),
             Action::SetOut => self.set_out(),
+            Action::ClearRange => self.clear_range(),
             Action::AddMarker => self.add_marker(),
             // Delete lifts the timeline's clips selected (M5.5); without
-            // clips selected it takes the keys.
+            // clips selected it takes the sequence marker selected
+            // (M5.9), else the keys.
             Action::Delete => {
                 if clips {
                     crate::timeline_pane::delete(self, false);
+                } else if timeline && self.timeline.marker.is_some() {
+                    crate::timeline_pane::delete_marker(self);
                 } else {
                     self.remove_selected();
                 }
@@ -2325,6 +2331,7 @@ impl AppState {
             | Action::TrackSwitches
             | Action::AddTrack
             | Action::RemoveTrack
+            | Action::RulerMarkers
             | Action::TimelineView
             | Action::BinAdd
             | Action::BinRemove

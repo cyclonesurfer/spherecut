@@ -375,11 +375,8 @@ fn drop_at(
         let range = gridded(project, cut.media, cut.range).unwrap_or(cut.range);
         let length = range.end.checked_sub(range.start).unwrap_or(Time::ZERO);
         let tail = at.checked_add(length).unwrap_or(at);
-        let targets = crate::timeline_pane::snap_targets(
-            project,
-            crate::timeline_pane::playhead(s),
-            &s.timeline.marks,
-        );
+        let targets =
+            crate::timeline_pane::snap_targets(project, crate::timeline_pane::playhead(s));
         if let Some((by, line)) =
             crate::timeline_pane::nearest(&[(at, false), (tail, false)], Time::ZERO, &targets, view)
         {

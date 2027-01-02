@@ -418,6 +418,50 @@ fn a_range_and_a_draft_give_what_was_asked_and_a_range_outside_the_trim_is_refus
     assert_eq!(e.code, codes::OUTPUT_EXISTS, "{e:?}");
 }
 
+/// A render without a range takes the sequence's saved In and Out
+/// (M5.9, D130), as the window's Export does, and says so: frames 10 to
+/// 15 of a saved In at 10f and Out at 16f, six; `range: {}` renders all
+/// of it. A saved In past the sequence's end marks nothing, and such a
+/// render is refused at `range`, in words that say how to go on.
+/// Control: the render of all of it isn't six frames.
+#[test]
+fn a_render_without_a_range_takes_the_saved_in_and_out() {
+    let dir = TempDir::new("saved");
+    let tools = dir.tools();
+    let set = |range: Value| {
+        ok(
+            &tools,
+            "edit",
+            json!({"file": dir.project(), "edits": [{"op": "set_range", "sequence": 2, "range": range}]}),
+        );
+    };
+    set(json!({"start": "10f", "end": "16f"}));
+    let mut a = dir.render("saved.mp4");
+    a["draft"] = json!(true);
+    let r = ok(&tools, "render", a);
+    assert_eq!(r["frames"], 6, "{r}");
+    assert_eq!(r["range"]["saved"], true, "{r}");
+    assert_eq!(r["range"]["from"]["exact"], "1/3", "{r}");
+    // The answer's frames are the job's plan; the render itself is
+    // the range test's to check.
+    let j = ok(&tools, "job", json!({"job": r["job"], "cancel": true}));
+    assert!(j["state"] == "cancelled" || j["state"] == "done", "{j}");
+
+    let mut a = dir.render("all.mp4");
+    a["range"] = json!({});
+    let all = ok(&tools, "render", a);
+    assert_eq!(all["frames"], 60, "{all}");
+    must_fail("all of it taken for the saved range", all["frames"] == 6);
+    let j = ok(&tools, "job", json!({"job": all["job"], "cancel": true}));
+    assert!(j["state"] == "cancelled" || j["state"] == "done", "{j}");
+
+    set(json!({"start": "70f"}));
+    let e = refused(&tools, "render", dir.render("none.mp4"));
+    assert_eq!(e.code, codes::OUT_OF_RANGE, "{e:?}");
+    assert_eq!(e.argument.as_deref(), Some("range"), "{e:?}");
+    assert!(e.message.contains("saved In"), "{e:?}");
+}
+
 #[test]
 fn a_render_reads_the_media_the_project_was_made_with() {
     let dir = TempDir::new("media");
