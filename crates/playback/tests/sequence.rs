@@ -1345,6 +1345,141 @@ fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
     );
 }
 
+/// The scrub grain `dev` plays next, paused (see av_sync.rs's): its first
+/// sample and the first channel's samples; `None` within `patience`.
+fn next_grain(dev: &mut FakeAudioDevice, patience: Duration) -> Option<(i64, Vec<f32>)> {
+    let mut first = None;
+    let mut samples = Vec::new();
+    let began = Instant::now();
+    loop {
+        let r = dev.tick().unwrap().rendered;
+        match r.grain {
+            Some(g) => {
+                first.get_or_insert(g);
+                let buf = dev.buffer();
+                samples.extend((0..r.fill.copied).map(|i| buf[i * 2]));
+                if r.fill.copied < buf.len() / 2 {
+                    return first.map(|f| (f, samples));
+                }
+            }
+            None if first.is_some() => return first.map(|f| (f, samples)),
+            None => {
+                if began.elapsed() > patience {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// Scrub grains in a sequence (M5.7): paused, a keyframe seek into the
+/// second clip and a step back across the cut into the first each play
+/// 40 ms of the sequence's sound there, as it exports, faded in and out;
+/// still, nothing.
+#[test]
+fn a_scrub_in_a_sequence_plays_grains_of_its_mixed_sound() {
+    let cuts = [
+        Cut {
+            media: 1,
+            at: 0,
+            start: 10,
+            len: 30,
+        },
+        Cut {
+            media: 2,
+            at: 30,
+            start: 50,
+            len: 30,
+        },
+    ];
+    let seq = sequence(&cuts);
+    let placed = placed(&cuts, RATE, false);
+    let t0 = Instant::now() + Duration::from_secs(3600);
+    let cfg = FakeConfig {
+        rate: AUDIO_RATE,
+        channels: 2,
+        period: 1024,
+        latency: Duration::from_millis(20),
+    };
+    let (out, sink, mut dev) = FakeAudioDevice::new(cfg, t0);
+    let sp = SequencePlayer::with_audio(
+        PlayerParts::new(
+            Arc::new(Files::at(RATE, true)),
+            gpu().clone(),
+            Arc::new(SystemClock::new()),
+        ),
+        config(),
+        opens(),
+        AudioDevice::Given(Mutex::new(Some((out, sink)))),
+    )
+    .unwrap();
+    sp.set_sequence(&seq, t0).unwrap();
+    let mut opened = false;
+    until(WAIT, || {
+        opened |= sp
+            .events()
+            .iter()
+            .any(|e| matches!(e, SequenceEvent::AudioOpened { .. }));
+        let _ = sp.present(t0);
+        (opened && sp.settled()).then_some(())
+    })
+    .expect("the sound never opened");
+    let fade = (spherecut_audio::FADE.as_secs_f64() * f64::from(AUDIO_RATE)) as usize;
+    let grain_of = |samples: &[f32], start: i64| -> Result<(), String> {
+        let n = samples.len();
+        for (i, v) in samples.iter().enumerate() {
+            let s = start + i as i64;
+            let want = sounded(&placed, s) * spherecut_audio::grain::envelope(i, n, fade);
+            if (v - want).abs() > 1e-6 {
+                return Err(format!("sample {s}: {v}, not {want}"));
+            }
+        }
+        Ok(())
+    };
+    let sample = |k: u64| i64::try_from(k * u64::from(AUDIO_RATE) / 30).unwrap();
+
+    sp.seek_at(at(40), SeekMode::Keyframe, t0);
+    let (first, samples) = next_grain(&mut dev, WAIT).expect("no grain after the seek");
+    assert_eq!(first, sample(40));
+    assert_eq!(samples.len(), 1920);
+    grain_of(&samples, first).unwrap();
+    let e = must_fail("the first clip's sound there", {
+        let other = [(0, i64::MAX, placed[0].2 + sample(40))];
+        let n = samples.len();
+        samples.iter().enumerate().try_for_each(|(i, v)| {
+            let want = sounded(&other, i as i64) * spherecut_audio::grain::envelope(i, n, fade);
+            ((v - want).abs() <= 1e-6)
+                .then_some(())
+                .ok_or(format!("sample {i}"))
+        })
+    });
+    eprintln!("control: {e}");
+    assert!(next_grain(&mut dev, Duration::from_millis(200)).is_none());
+
+    // Shown, then ten frames back and a step back across the cut.
+    until(WAIT, || {
+        let p = sp.present(t0)?;
+        (sp.settled() && p.frame == 40).then_some(())
+    })
+    .expect("frame 40 never came up");
+    sp.seek_at(at(30), SeekMode::Exact, t0);
+    until(WAIT, || {
+        let p = sp.present(t0)?;
+        (sp.settled() && p.frame == 30).then_some(())
+    })
+    .expect("frame 30 never came up");
+    assert!(
+        next_grain(&mut dev, Duration::from_millis(200)).is_none(),
+        "an exact seek's grain"
+    );
+    sp.step_at(-1, t0 + Duration::from_secs(1));
+    let (first, samples) = next_grain(&mut dev, WAIT).expect("no grain after the step");
+    assert_eq!(first, sample(29));
+    grain_of(&samples, first).unwrap();
+    join(sp);
+}
+
 /// Review finding 2: an edit while paused that changes the sound under
 /// the playhead (clip 1 slipped from file 1's frame 10 to its 200) drops
 /// the sound queued for the sequence before it: from the first sample

@@ -284,9 +284,24 @@ struct SeqUi {
     output: Option<Arc<Output>>,
     /// The rate it plays at.
     rate: Rational,
+    /// Where the last scrub grain was asked ([`crate::scrub`]).
+    scrubbed: crate::scrub::Scrubbed,
 }
 
 impl SeqUi {
+    /// A scrub grain of the sequence's sound at `t` while paused, at the
+    /// pace [`crate::scrub`] keeps.
+    fn grain(&mut self, t: Time, now: Instant) {
+        if self.want_play {
+            return;
+        }
+        if let Some(o) = &self.output
+            && self.scrubbed.wants(t, now)
+        {
+            o.grain(t);
+        }
+    }
+
     fn shot(&self, r: usize) -> Option<RunShot> {
         self.runs.get(r).map(|r| r.shot)
     }
@@ -457,6 +472,7 @@ impl SequencePlayer {
                 events: Vec::new(),
                 output: None,
                 rate: Rational::ONE,
+                scrubbed: crate::scrub::Scrubbed::default(),
             }),
         })
     }
@@ -1363,6 +1379,10 @@ impl SequencePlayer {
         ui.at_end = false;
         ui.aim = Some(n);
         self.go_to(ui, run, t, mode, now);
+        // A keyframe seek is a scrub's: its sound is heard.
+        if mode == SeekMode::Keyframe {
+            ui.grain(t, now);
+        }
     }
 
     pub fn seek(&self, t: Time, mode: SeekMode) {
@@ -1399,6 +1419,7 @@ impl SequencePlayer {
         ui.at_end = false;
         ui.aim = Some(n);
         self.go_to(ui, run, t, SeekMode::Exact, now);
+        ui.grain(t, now);
     }
 
     pub fn step(&self, frames: i32) {

@@ -31,7 +31,9 @@ use spherecut_playback::{
     AudioDevice, CacheBudget, DecoderPreference, DeviceAudio, PREROLL_AUDIO, PREROLL_LIMIT,
     PlayState, Player, PlayerConfig, PlayerEvent, PlayerParts, SlotState, Stage,
 };
-use spherecut_synth::fake::{SyntheticAudio, SyntheticBackend, SyntheticClip, audio_index};
+use spherecut_synth::fake::{
+    SyntheticAudio, SyntheticBackend, SyntheticClip, audio_index, audio_sample,
+};
 use spherecut_testkit::control::must_fail;
 
 use common::{gpu, pts, snapshot, until};
@@ -476,6 +478,104 @@ fn off_1_the_sound_is_muted_and_back_at_1_it_plays_in_sync_from_the_time_reached
     assert!(rig.shown >= before + 28, "{} to {}", before, rig.shown);
     let stats = rig.output_stats();
     assert_eq!(stats.fallbacks, 0);
+    rig.finish();
+}
+
+/// The scrub grain the fake device plays next, paused: each callback run
+/// (in real time, waiting for `audio-decode` to hand the grain over)
+/// until one plays a grain, then on until it ends. Its first sample and
+/// its samples, the first channel's; `None` if no grain comes within
+/// `patience`.
+fn next_grain(rig: &mut Rig, patience: Duration) -> Option<(i64, Vec<f32>)> {
+    let ch = 2;
+    let mut first = None;
+    let mut samples = Vec::new();
+    let began = Instant::now();
+    loop {
+        let played = rig.dev.tick().unwrap();
+        let r = played.rendered;
+        assert!(r.from.is_none(), "paused, the ring played: {r:?}");
+        match r.grain {
+            Some(g) => {
+                first.get_or_insert(g);
+                let buf = rig.dev.buffer();
+                samples.extend((0..r.fill.copied).map(|i| buf[i * ch]));
+                if r.fill.copied < buf.len() / ch {
+                    return first.map(|f| (f, samples));
+                }
+            }
+            None if first.is_some() => return first.map(|f| (f, samples)),
+            None => {
+                assert!(rig.dev.buffer().iter().all(|v| *v == 0.0));
+                if began.elapsed() > patience {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+    }
+}
+
+/// Whether `samples` are the synthetic sound's from sample `start`,
+/// faded in and out over `fade` frames.
+fn a_grain_of(samples: &[f32], start: i64, fade: usize) -> Result<(), String> {
+    let n = samples.len();
+    for (i, v) in samples.iter().enumerate() {
+        let want = audio_sample(start + i as i64) * spherecut_audio::grain::envelope(i, n, fade);
+        if (v - want).abs() > 1e-6 {
+            return Err(format!(
+                "sample {i} of the grain from {start}: {v}, not {want}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Scrub grains (M5.7): paused, a keyframe seek (a drag's) and a step
+/// each play 40 ms of the sound at the new position through the output,
+/// the media's samples there faded in and out over 5 ms; with the
+/// position still, nothing plays. The control: the samples one frame on.
+#[test]
+fn a_scrub_plays_faded_grains_of_the_sound_at_each_position_and_nothing_still() {
+    let rate = 48_000;
+    let fps = FrameRate::FPS_29_97;
+    let mut rig = Rig::new(fps, rate, 20);
+    let grain = spherecut_audio::GRAIN.as_secs_f64() * f64::from(rate);
+    let fade = (spherecut_audio::FADE.as_secs_f64() * f64::from(rate)) as usize;
+    let sample =
+        |k: i64| (fps.frame_to_time(k).unwrap().to_secs_f64() * f64::from(rate)).round() as i64;
+
+    rig.player
+        .seek_at(fps.frame_to_time(150).unwrap(), SeekMode::Keyframe, rig.t);
+    let (first, samples) = next_grain(&mut rig, WAIT).expect("no grain after the seek");
+    assert_eq!(first, sample(150));
+    assert_eq!(samples.len(), grain as usize);
+    a_grain_of(&samples, first, fade).unwrap();
+    assert!(samples[0].abs() < audio_sample(first).abs(), "not faded in");
+    let e = must_fail(
+        "the samples a frame on",
+        a_grain_of(&samples, sample(151), fade),
+    );
+    eprintln!("control: {e}");
+
+    // Still: nothing, in callbacks over a fifth of a second (a grain
+    // comes within milliseconds of being asked for).
+    assert!(
+        next_grain(&mut rig, Duration::from_millis(200)).is_none(),
+        "a grain with the position still"
+    );
+
+    // A step: the next frame's sound, once it is shown.
+    let shown = until(WAIT, || {
+        let p = rig.player.present(rig.t)?;
+        (pts(&p) == [150]).then_some(())
+    });
+    assert!(shown.is_some(), "frame 150 never came up");
+    rig.player.step(1);
+    let (first, samples) = next_grain(&mut rig, WAIT).expect("no grain after the step");
+    assert_eq!(first, sample(151));
+    a_grain_of(&samples, first, fade).unwrap();
+    assert_eq!(rig.output_stats().grains, 2);
     rig.finish();
 }
 

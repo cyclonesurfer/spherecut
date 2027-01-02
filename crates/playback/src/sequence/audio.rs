@@ -20,6 +20,10 @@
 //! their clips and seeked exactly; a gap is silence. The output's
 //! callback is the audio crate's, unchanged: it takes no lock and makes
 //! nothing.
+//!
+//! A scrub grain asked for (M5.7, [`spherecut_audio::grain`]) is mixed
+//! from readers of its own, opened at its sample, and handed over; the
+//! epoch's readers stay where they were.
 
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -432,7 +436,21 @@ impl Mixer {
         // A block mixed, where it starts, and the frames the ring took.
         let mut pending: Option<(Vec<f32>, i64, usize)> = None;
         let mut ended = false;
+        let mut grains = 0;
         while !self.stopped() {
+            if let Some((id, at)) = sink.grain_asked(grains) {
+                grains = id;
+                // A grain's own readers, opened at its sample: the
+                // epoch's stay where they are.
+                let from = sink.sample_at(at);
+                let mut block = vec![0.0; sink.grain_frames() * ch];
+                let mut own = BTreeMap::new();
+                if !self.fill(&placed, &mut own, &mut block, from, (rate, channels)) {
+                    return;
+                }
+                sink.put_grain(id, from, &block);
+                continue;
+            }
             if let Some(p) = self.next_plan(false) {
                 (placed, end) = place(&p, rate);
                 readers.clear();

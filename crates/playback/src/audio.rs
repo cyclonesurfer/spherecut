@@ -24,6 +24,11 @@
 //! stream's first frame, which the decoder knows only once it opens, so
 //! the thread waits for [`AudioOutput::start`] to open its decoder.
 //!
+//! **Scrub grains** (M5.7): between chunks the thread looks for a grain
+//! asked for ([`AudioOutput::grain`], [`crate::scrub`]), seeks to it,
+//! decodes [`spherecut_audio::GRAIN`] of sound and hands it over, then
+//! seeks back to where the epoch's audio had got to.
+//!
 //! **Ending.** The output's threads are the player's ([`PlayerThreads`]):
 //! `audio-decode` ends when a newer open starts or the player shuts
 //! down, its reads interrupted by the shutdown, and stops the output's
@@ -39,7 +44,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use spherecut_audio::{Output, OutputKind, OutputStats, Sink};
-use spherecut_core::{Clock, StopToken, Time};
+use spherecut_core::{Clock, Rational, StopToken, Time};
 use spherecut_media::MediaError;
 use spherecut_media::backend::{AudioOutFormat, AudioRequest, MediaBackend, NextAudio};
 
@@ -132,6 +137,9 @@ pub trait AudioOutput: Send + Sync + std::fmt::Debug {
     fn stats(&self) -> Option<OutputStats> {
         None
     }
+    /// Play a scrub grain of the sound at clip time `at`, paused
+    /// ([`spherecut_audio::grain`]). Never waits.
+    fn grain(&self, _at: Time) {}
 }
 
 /// The device a [`DeviceAudio`]'s outputs play on.
@@ -310,6 +318,10 @@ impl AudioOutput for PlayingAudio {
     fn stats(&self) -> Option<OutputStats> {
         Some(self.output.stats())
     }
+
+    fn grain(&self, at: Time) {
+        self.output.grain(at);
+    }
 }
 
 /// `audio-decode`.
@@ -375,7 +387,29 @@ impl Decode {
         // A chunk, and how many of its frames the ring has taken.
         let mut pending: Option<(spherecut_media::backend::AudioChunk, usize)> = None;
         let mut ended = false;
+        let mut grains = 0;
         while !self.stopped() {
+            if let Some((id, at)) = sink.grain_asked(grains) {
+                grains = id;
+                if !self.grain(dec.as_mut(), id, at) {
+                    return;
+                }
+                // Back to where the epoch's audio had got to.
+                pending = None;
+                let back = Rational::new(pos, i64::from(sink.rate())).map(Time::seconds);
+                if !ended
+                    && epoch != 0
+                    && let Ok(back) = back
+                    && dec.seek(back, &self.token).is_err()
+                {
+                    if self.stopped() {
+                        return;
+                    }
+                    sink.end(epoch, pos);
+                    ended = true;
+                }
+                continue;
+            }
             let want = sink.want();
             if want.epoch != epoch {
                 epoch = want.epoch;
@@ -422,6 +456,39 @@ impl Decode {
                 std::thread::sleep(FULL_SLEEP);
             }
         }
+    }
+
+    /// Decode grain `id`, [`spherecut_audio::GRAIN`] of sound from clip
+    /// time `at`, and hand it over. `false` when stopped.
+    fn grain(
+        &self,
+        dec: &mut dyn spherecut_media::backend::AudioDecode,
+        id: u64,
+        at: Time,
+    ) -> bool {
+        let sink = &self.sink;
+        let ch = usize::from(sink.channels());
+        let want = sink.grain_frames() * ch;
+        if dec.seek(at, &self.token).is_err() {
+            return !self.stopped();
+        }
+        let mut data: Vec<f32> = Vec::with_capacity(want);
+        let mut start = None;
+        while data.len() < want {
+            match dec.next_chunk(&self.token) {
+                Ok(NextAudio::Chunk(c)) => {
+                    start.get_or_insert(c.start);
+                    let take = (want - data.len()).min(c.data.len());
+                    data.extend_from_slice(c.data.get(..take).unwrap_or_default());
+                }
+                Ok(NextAudio::End) | Err(_) => break,
+                Ok(NextAudio::Stopped) => return false,
+            }
+        }
+        if let Some(start) = start {
+            sink.put_grain(id, start, &data);
+        }
+        true
     }
 
     /// No decoder: every epoch ends where it starts, so the clock runs

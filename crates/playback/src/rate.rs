@@ -200,6 +200,10 @@ impl AudioOutput for RatedOutput {
     fn stats(&self) -> Option<OutputStats> {
         self.inner.stats()
     }
+
+    fn grain(&self, at: Time) {
+        self.inner.grain(at);
+    }
 }
 
 #[cfg(test)]

@@ -228,6 +228,8 @@ pub(crate) struct Shared {
     pub device: Mutex<DeviceInfo>,
     /// The last [`Fallback`], as its index plus 1; 0 for none.
     why: AtomicU8,
+    /// Scrub grains (M5.7).
+    pub grains: crate::grain::Grains,
 }
 
 impl fmt::Debug for Shared {
@@ -262,6 +264,7 @@ impl Shared {
             wake: OnceLock::new(),
             device: Mutex::new(device),
             why: AtomicU8::new(0),
+            grains: crate::grain::Grains::new(rate.max(1), channels.max(1)),
         })
     }
 
@@ -298,6 +301,12 @@ impl Shared {
         if let Some(t) = self.wake.get() {
             t.unpark();
         }
+    }
+
+    /// Unpark `audio-out` for a grain: a paused stream plays again while
+    /// one is to play.
+    pub fn wake_for_grain(&self) {
+        self.wake();
     }
 
     /// The decoder: frames of `epoch` from `start` were pushed.

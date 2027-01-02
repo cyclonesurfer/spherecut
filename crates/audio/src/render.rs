@@ -41,6 +41,9 @@ pub struct Rendered {
     /// for silence while paused or waiting for audio.
     pub from: Option<i64>,
     pub fill: Fill,
+    /// While paused, a scrub grain's first sample in the buffer, on the
+    /// same axis, when it played one ([`crate::grain`]).
+    pub grain: Option<i64>,
 }
 
 /// The callback's state, owned by the thread the callback runs on.
@@ -52,6 +55,9 @@ pub struct Callback {
     /// In a dry spell already counted.
     dry: bool,
     last: Option<i64>,
+    /// The scrub grain playing: its generation, slot and the frames of
+    /// it played.
+    grain: Option<(u64, usize, usize)>,
 }
 
 /// The latency is taken as at most this: a host reporting more is wrong.
@@ -65,6 +71,7 @@ impl Callback {
             run: None,
             dry: false,
             last: None,
+            grain: None,
         }
     }
 
@@ -111,11 +118,15 @@ impl Callback {
                 dry: frames,
                 ..Fill::default()
             },
+            grain: None,
         };
         if !s.running {
-            out.fill(0.0);
-            return silent;
+            return self.play_grain(out, s.epoch).unwrap_or_else(|| {
+                out.fill(0.0);
+                silent
+            });
         }
+        self.drop_grains();
         if s.system {
             return self.resync(out, &s, at, latency).unwrap_or_else(|| {
                 out.fill(0.0);
@@ -169,6 +180,7 @@ impl Callback {
             epoch: s.epoch,
             from: Some(from),
             fill,
+            grain: None,
         }
     }
 
@@ -204,7 +216,65 @@ impl Callback {
             epoch: s.epoch,
             from: Some(from),
             fill,
+            grain: None,
         })
+    }
+
+    /// Paused: the scrub grain playing, or else the newest handed over
+    /// that is still to play, into `out`; `None` for silence.
+    fn play_grain(&mut self, out: &mut [f32], epoch: u64) -> Option<Rendered> {
+        let g = &self.shared.grains;
+        let frames = out.len() / usize::from(self.shared.channels);
+        if self.grain.is_none() {
+            let done = g.done();
+            let (id, slot) = g.newest(done)?;
+            g.mark(Some(slot));
+            // Still the newest once marked, or the next callback starts
+            // the newer one.
+            if g.newest(done) != Some((id, slot)) {
+                g.mark(None);
+                return None;
+            }
+            self.grain = Some((id, slot, 0));
+        }
+        let (id, slot, offset) = self.grain?;
+        let Some((first, n)) = g.copy(slot, id, offset, out) else {
+            g.finish(id);
+            g.mark(None);
+            self.grain = None;
+            return None;
+        };
+        if offset + n >= g.frames_of(slot) {
+            g.finish(id);
+            g.mark(None);
+            g.count_played();
+            self.grain = None;
+        } else {
+            self.grain = Some((id, slot, offset + n));
+        }
+        Some(Rendered {
+            epoch,
+            from: None,
+            fill: Fill {
+                copied: n,
+                gap: 0,
+                dry: frames - n,
+            },
+            grain: Some(first),
+        })
+    }
+
+    /// Playing: a grain cut short, and those handed over before, are
+    /// done with, so that none plays at the next pause.
+    fn drop_grains(&mut self) {
+        let g = &self.shared.grains;
+        if let Some((id, _, _)) = self.grain.take() {
+            g.finish(id);
+            g.mark(None);
+        }
+        if let Some((id, _)) = g.newest(g.done()) {
+            g.finish(id);
+        }
     }
 
     /// Count an underrun at the start of a dry spell that isn't past the

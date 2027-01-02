@@ -639,6 +639,8 @@ struct Ui {
     /// Playing backwards, the frame on screen is more than a frame after
     /// the clock's time.
     behind: bool,
+    /// Where the last scrub grain was asked ([`crate::scrub`]).
+    scrubbed: crate::scrub::Scrubbed,
 }
 
 impl Ui {
@@ -887,6 +889,7 @@ impl Player {
                 rate: Rational::ONE,
                 reverse_given: None,
                 behind: false,
+                scrubbed: crate::scrub::Scrubbed::default(),
             }),
         })
     }
@@ -1291,6 +1294,23 @@ impl Player {
         };
         if ui.path.is_some() {
             self.seek_with(&mut ui, at, mode, now);
+            // A keyframe seek is a scrub's: its sound is heard.
+            if mode == SeekMode::Keyframe {
+                Self::grain(&mut ui, at, now);
+            }
+        }
+    }
+
+    /// A scrub grain of the sound at `at` while paused, at the pace
+    /// [`crate::scrub`] keeps.
+    fn grain(ui: &mut Ui, at: Time, now: Instant) {
+        if ui.want_play {
+            return;
+        }
+        if let Some(audio) = &ui.audio
+            && ui.scrubbed.wants(at, now)
+        {
+            audio.grain(at);
         }
     }
 
@@ -1359,6 +1379,7 @@ impl Player {
             if let Some(t) = next.first().map(|v| v.frame.time) {
                 ui.clock.set(t, now);
                 Self::give_playhead(&self.shared, ui, t);
+                Self::grain(ui, t, now);
             }
             return;
         }
@@ -1819,6 +1840,10 @@ impl Player {
         }
         if let Some(t) = Self::landing_time(ui, target) {
             ui.clock.set(t, now);
+            // A step the workers took is heard where it lands.
+            if target.step.is_some() {
+                Self::grain(ui, t, now);
+            }
         }
         ui.target = None;
         self.shared.target.store(0, Ordering::Release);

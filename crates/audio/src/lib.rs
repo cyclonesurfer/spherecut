@@ -18,6 +18,10 @@
 //! decode and from where ([`Sink::want`]), and pushes the chunks into the
 //! ring. The engine holds the [`Output`] and its [`AudioClock`].
 //!
+//! While paused, the callback plays scrub grains the decode side hands
+//! over ([`grain`], M5.7): short faded pieces of the sound where a
+//! dragged or stepped playhead moved to.
+//!
 //! [`ambix`] turns a first-order ambiX sound field by the picture's
 //! stabilisation rotation (m4-plan section 9, D106).
 
@@ -27,6 +31,7 @@ pub mod ambix;
 pub mod clock;
 mod device;
 pub mod fake;
+pub mod grain;
 mod null;
 pub mod render;
 pub mod ring;
@@ -41,6 +46,7 @@ use spherecut_core::Time;
 pub use clock::{AudioClock, Fallback, RESYNC_LEAD, STALL, WAIT_LIMIT};
 pub use device::{PREFERRED_BUFFER, choose_buffer};
 pub use fake::{FakeAudioDevice, FakeConfig, Played};
+pub use grain::{FADE, GRAIN};
 pub use render::Rendered;
 pub use ring::{CHUNK_FRAMES, ChunkRing, Fill};
 
@@ -92,6 +98,8 @@ pub struct OutputStats {
     pub on_system_clock: bool,
     /// Times the clock fell back to the system clock.
     pub fallbacks: u64,
+    /// Scrub grains played to their end ([`grain`]).
+    pub grains: u64,
     pub last_fallback: Option<Fallback>,
 }
 
@@ -223,6 +231,15 @@ impl Output {
         self.shared.to_system(at, Fallback::Starved);
     }
 
+    /// Play a scrub grain of the sound at clip time `at` while paused
+    /// ([`grain`]): the decode side decodes it and the callback plays it
+    /// once, after any playing. Supersedes one asked before that hasn't
+    /// been decoded. Never waits.
+    pub fn grain(&self, at: Time) {
+        self.shared.grains.ask(at);
+        self.shared.wake_for_grain();
+    }
+
     /// Never waits: the overlay reads it on the UI thread. (Only
     /// `audio-out` takes the device's lock, to replace it when it opens
     /// the device again; meanwhile the device shows as unknown.)
@@ -250,6 +267,7 @@ impl Output {
             xruns: sh.xruns.load(Ordering::Relaxed),
             on_system_clock: sh.read().system,
             fallbacks: sh.fallbacks.load(Ordering::Relaxed),
+            grains: sh.grains.played(),
             last_fallback: sh.last_fallback(),
         }
     }
@@ -312,6 +330,31 @@ impl Sink {
             self.shared.filled_to(epoch, start + taken as i64);
         }
         taken
+    }
+
+    /// The newest scrub grain asked for after generation `seen`, and its
+    /// clip time: the decode side decodes [`GRAIN`] from there and hands
+    /// it over ([`put_grain`](Self::put_grain)).
+    pub fn grain_asked(&self, seen: u64) -> Option<(u64, Time)> {
+        self.shared.grains.asked_after(seen)
+    }
+
+    /// Hand over grain `id`: `data` (interleaved, the output's channels)
+    /// from sample `start`, as much of it as a grain holds, faded in and
+    /// out here.
+    pub fn put_grain(&self, id: u64, start: i64, data: &[f32]) {
+        self.shared.grains.put(id, start, data);
+        self.shared.wake_for_grain();
+    }
+
+    /// Frames a grain holds: [`GRAIN`] at the output's rate.
+    pub fn grain_frames(&self) -> usize {
+        self.shared.grains.capacity()
+    }
+
+    /// The sample a clip time falls on at the output's rate.
+    pub fn sample_at(&self, t: Time) -> i64 {
+        self.shared.sample_at(t)
     }
 
     /// The audio of `epoch` ends at sample `at`: the ring running dry

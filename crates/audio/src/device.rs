@@ -417,7 +417,8 @@ impl AudioOut {
         let Some(stream) = &self.stream else {
             return;
         };
-        if self.shared.read().running {
+        // A scrub grain to play keeps a paused stream playing (M5.7).
+        if self.shared.read().running || self.shared.grains.pending() {
             self.paused_since = None;
             if !self.playing {
                 match stream.play() {

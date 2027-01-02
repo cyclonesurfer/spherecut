@@ -30,6 +30,7 @@ pub mod lock;
 pub mod perf;
 pub mod player;
 mod rate;
+pub mod scrub;
 pub mod sequence;
 mod shared;
 pub mod slots;
