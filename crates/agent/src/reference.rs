@@ -251,8 +251,9 @@ pub const OPS: &[Op] = &[
     Op {
         op: "insert",
         does: "A new clip of media from source.start to source.end (its file's time) at at \
-               on video track track; every unlocked track is cut at at and what follows \
-               moves right by its length. audio, an audio track, adds its linked sound. view \
+               on video track track, its length made whole frames of the sequence (one fewer \
+               where that passes the file's end); every unlocked track is cut at at and what \
+               follows moves right by its length. audio, an audio track, adds its linked sound. view \
                as add_clip's clip.view, else a new project's view. ids: the clip, its sound, \
                then any clip it cut.",
         example: r#"{"op": "insert", "track": 3, "at": "2.5", "media": 1, "source": {"start": "0", "end": "4"}}"#,

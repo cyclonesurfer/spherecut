@@ -25,7 +25,7 @@
 use super::edit::{Edit, Ids};
 use super::validate::{Code, Problem};
 use super::{Clip, ClipId, MarkerId, Project, Range, SequenceId, Track, TrackId, TrackKind};
-use crate::time::Time;
+use crate::time::{FrameRate, Rounding, Time};
 
 /// An operation's edits, and how much of what was asked didn't fit.
 #[derive(Debug, Clone, PartialEq)]
@@ -464,6 +464,38 @@ pub fn insert(p: &Project, track: TrackId, at: Time, cut: &Cut) -> Result<Planne
     b.shift(sequence, at, len, &[])?;
     b.lay(track, at, cut)?;
     Ok(b.done(Time::ZERO))
+}
+
+/// `range` of a file whose video ends at `media_end`, its length made a
+/// whole number of frames at the sequence's `rate`, for [`insert`] and
+/// [`overwrite`]: a cut laid at a frame of the sequence then ends on one,
+/// and an insert moves what follows by whole frames (m5-plan amendment
+/// 1: the window and agents cut on the sequence's grid; the M5.6
+/// review's second finding). The nearest whole number of frames, at
+/// least one, or one fewer where that would pass `media_end`; `None`
+/// where not even one frame of the sequence fits before `media_end`. The
+/// start stays. A range that already passes `media_end` is left to
+/// [`Project::apply`]'s refusal.
+pub fn on_sequence_grid(range: Range, media_end: Time, rate: FrameRate) -> Option<Range> {
+    let length = range.end.checked_sub(range.start).ok()?;
+    let mut n = rate.time_to_frame(length, Rounding::Nearest).ok()?.max(1);
+    let end_of = |n: i64| {
+        rate.frame_to_time(n)
+            .ok()
+            .and_then(|d| range.start.checked_add(d).ok())
+    };
+    let mut end = end_of(n)?;
+    if end > media_end && range.end <= media_end {
+        n -= 1;
+        if n < 1 {
+            return None;
+        }
+        end = end_of(n)?;
+    }
+    Some(Range {
+        start: range.start,
+        end,
+    })
 }
 
 fn tracks_of(p: &Project, sequence: SequenceId) -> Vec<TrackId> {

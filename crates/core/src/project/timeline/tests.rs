@@ -765,3 +765,97 @@ proptest! {
 
 #[allow(dead_code)]
 fn _uses(_: Media) {}
+
+/// A cut of a file at another rate than the sequence's, its length made
+/// whole frames of the sequence: a 29.97 fps file's six frames at 30 fps
+/// are six frames, so an insert at frame 4 ends at frame 10 and moves
+/// the rest of V1 by six frames, every edge on the grid; a 24 fps file's
+/// ten frames (12.5 of the sequence's) round to 13, which pass its end,
+/// so 12; less than a frame before the end is none. Control: the raw
+/// range's insert leaves edges off the grid.
+#[test]
+fn a_cut_at_another_rate_is_made_whole_frames_of_the_sequence() {
+    let (ntsc, rate) = (FrameRate::FPS_29_97, FrameRate::FPS_30);
+    let frame = |r: FrameRate, n: i64| r.frame_to_time(n).unwrap();
+    let raw = Range {
+        start: Time::ZERO,
+        end: frame(ntsc, 6),
+    };
+    let grid = on_sequence_grid(raw, frame(ntsc, 18), rate).unwrap();
+    assert_eq!(
+        grid,
+        Range {
+            start: Time::ZERO,
+            end: f(6)
+        }
+    );
+
+    let mut p = project();
+    let mut m = media("/m/ntsc.mp4", 1);
+    m.video.rate = ntsc;
+    m.video.duration = frame(ntsc, 18);
+    p.apply(&[Edit::AddMedia { media: m }]).unwrap();
+    let ntsc_id = p.media().last().unwrap().id;
+    let v1 = p.the_sequence().tracks[0].id;
+    let on_grid = |p: &Project| -> Result<(), String> {
+        for c in p.clips() {
+            for t in [c.at, add(c.at, c.duration()).unwrap()] {
+                let n = rate.time_to_frame(t, Rounding::Nearest).unwrap();
+                if rate.frame_to_time(n).unwrap() != t {
+                    return Err(format!("clip {} has an edge at {t:?}, off the grid", c.id));
+                }
+            }
+        }
+        Ok(())
+    };
+    let laid = |range: Range| {
+        let cut = Cut {
+            clip: Clip {
+                id: ClipId::NEW,
+                media: ntsc_id,
+                source: range,
+                at: Time::ZERO,
+                markers: Vec::new(),
+                view: view().anim(Time::ZERO),
+                link: None,
+            },
+            audio: None,
+        };
+        let mut q = p.clone();
+        apply(&mut q, &insert(&p, v1, f(4), &cut).unwrap());
+        q
+    };
+    let q = laid(grid);
+    on_grid(&q).unwrap();
+    let new = q.clips().find(|c| c.media == ntsc_id).unwrap();
+    assert_eq!(
+        (new.at, add(new.at, new.duration()).unwrap()),
+        (f(4), f(10))
+    );
+    spherecut_testkit::control::must_fail("the raw range's insert", on_grid(&laid(raw)));
+
+    // Rounding up would pass the file's end: one frame fewer.
+    let end = frame(FrameRate::FPS_24, 10);
+    let whole = Range {
+        start: Time::ZERO,
+        end,
+    };
+    assert_eq!(rate.time_to_frame(end, Rounding::Nearest).unwrap(), 13);
+    assert_eq!(on_sequence_grid(whole, end, rate).unwrap().end, f(12));
+    // A 24 fps frame before the end holds one of the sequence's; less
+    // than one doesn't.
+    let last = Range {
+        start: frame(FrameRate::FPS_24, 9),
+        end,
+    };
+    assert!(on_sequence_grid(last, end, rate).is_some());
+    let sliver = Range {
+        start: end
+            .checked_sub(f(1))
+            .unwrap()
+            .checked_add(Time::seconds(Rational::new(1, 1000).unwrap()))
+            .unwrap(),
+        end,
+    };
+    assert_eq!(on_sequence_grid(sliver, end, rate), None);
+}

@@ -206,6 +206,23 @@ pub(crate) fn read(i: usize, op: &'static str, v: Value, p: &Project) -> Result<
             let media = p.media_by_id(f.media).map(|m| m.video.rate);
             let start = time(&format!("{arg}.source.start"), &f.source.start, media)?;
             let end = time(&format!("{arg}.source.end"), &f.source.end, media)?;
+            // Its length made whole frames of the sequence, as the window
+            // cuts (the M5.6 review's second finding).
+            let source = match (sequence, p.media_by_id(f.media)) {
+                (Some(rate), Some(m)) if end > start => {
+                    timeline::on_sequence_grid(Range { start, end }, m.video.duration, rate)
+                        .ok_or_else(|| {
+                            ToolError::new(
+                                codes::BAD_ARGUMENT,
+                                "source holds less than one of the sequence's frames before \
+                                 the file's end",
+                            )
+                            .at(format!("{arg}.source"))
+                            .next("start it earlier")
+                        })?
+                }
+                _ => Range { start, end },
+            };
             let view = match f.view {
                 Some(mut view) => {
                     let here = format!("{arg}.view");
@@ -226,7 +243,7 @@ pub(crate) fn read(i: usize, op: &'static str, v: Value, p: &Project) -> Result<
                     clip: Clip {
                         id: ClipId::NEW,
                         media: f.media,
-                        source: Range { start, end },
+                        source,
                         at: Time::ZERO,
                         markers: Vec::new(),
                         view,
@@ -676,5 +693,75 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(e.argument.as_deref(), Some("edits[1]"), "{e:?}");
+    }
+
+    /// A 29.97 fps file's six frames inserted at frame 4 of a 30 fps
+    /// sequence: the source's length is made six frames of the
+    /// sequence's, so the clip ends at frame 10 and every edge of the
+    /// sequence stays on its grid (the M5.6 review's second finding);
+    /// less than one of the sequence's frames before the file's end is
+    /// refused at `source`. Control: the raw range's insert leaves edges
+    /// off the grid.
+    #[test]
+    fn a_cut_at_another_rate_keeps_the_sequence_on_its_grid() {
+        use spherecut_core::Rounding;
+
+        let mut p = project();
+        let mut ntsc = reference::media(std::path::Path::new("/m/ntsc.mp4"));
+        ntsc.video.rate = FrameRate::FPS_29_97;
+        ntsc.video.duration = FrameRate::FPS_29_97.frame_to_time(18).unwrap();
+        p.apply(&[spherecut_core::project::Edit::AddMedia { media: ntsc }])
+            .unwrap();
+        let id = p.media().last().unwrap().id;
+        let ask = |end: &str| {
+            read(
+                0,
+                "insert",
+                json!({"op": "insert", "track": 3, "at": "4f", "media": id.0,
+                       "source": {"start": "0f", "end": end}}),
+                &p,
+            )
+        };
+        let a = ask("6f").unwrap();
+        let What::Lay { cut, .. } = &a.what else {
+            panic!("{a:?}")
+        };
+        let rate = FrameRate::FPS_30;
+        assert_eq!(cut.clip.source.end, rate.frame_to_time(6).unwrap());
+        let on_grid = |q: &Project| -> Result<(), String> {
+            for c in q.clips() {
+                let end = c.at.checked_add(c.duration()).unwrap();
+                for t in [c.at, end] {
+                    let n = rate.time_to_frame(t, Rounding::Nearest).unwrap();
+                    if rate.frame_to_time(n).unwrap() != t {
+                        return Err(format!("clip {} has an edge off the grid at {t:?}", c.id));
+                    }
+                }
+            }
+            Ok(())
+        };
+        let mut q = p.clone();
+        q.apply(&a.plan(0, &p).unwrap().edits).unwrap();
+        on_grid(&q).unwrap();
+        let mut raw = cut.clone();
+        raw.clip.source.end = FrameRate::FPS_29_97.frame_to_time(6).unwrap();
+        let mut r = p.clone();
+        r.apply(
+            &timeline::insert(&p, TrackId(3), rate.frame_to_time(4).unwrap(), &raw)
+                .unwrap()
+                .edits,
+        )
+        .unwrap();
+        must_fail("the raw range's insert", on_grid(&r));
+        // From the file's last frame less a sliver: refused at source.
+        let e = read(
+            0,
+            "insert",
+            json!({"op": "insert", "track": 3, "at": "4f", "media": id.0,
+                   "source": {"start": {"exact": "17718/30000"}, "end": "18f"}}),
+            &p,
+        )
+        .unwrap_err();
+        assert_eq!(e.argument.as_deref(), Some("edits[0].source"), "{e:?}");
     }
 }

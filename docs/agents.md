@@ -475,7 +475,10 @@ when a call gives `output` and `project` when it gives `create`, as are
   leave into the `set_clip`, `add_clip`, `remove_clip` and `set_link`
   edits the window makes for it (D121), in the call's one step. Their
   `at` is the sequence's time, frames at its rate; `source` the
-  media's; `by` a signed time in the sequence (`"-10f"` is ten frames
+  media's, an `insert`'s or `overwrite`'s length made whole frames of
+  the sequence, as the window's cuts are (one fewer where that passes
+  the file's end; less than one before it is `bad_argument` at
+  `edits[i].source`); `by` a signed time in the sequence (`"-10f"` is ten frames
   earlier, `"+0.5"` or `[-1, 2]` too), refused `bad_argument` at
   `edits[i].by` in words that say so. A locked track is never changed,
   and a linked clip follows unless `linked` is false. Where a move or
