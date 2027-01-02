@@ -749,10 +749,6 @@ fn press(
 /// drag is the tool's gesture, planned on the project as it was at the
 /// press each move and recorded as one step when let go; Escape leaves
 /// it, changing nothing.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the lanes' geometry and the project drawn, as the pane laid them out"
-)]
 fn gestures(
     s: &mut AppState,
     ui: &egui::Ui,
@@ -1038,10 +1034,6 @@ fn select(s: &mut AppState, hit: Option<ClipId>, shift: bool) {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one clip's drawing: its rect, kind, name and three switches"
-)]
 fn paint_clip(
     p: &egui::Painter,
     r: Rect,

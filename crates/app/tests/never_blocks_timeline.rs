@@ -153,6 +153,15 @@ fn until(h: &mut H, what: &str, done: impl Fn(&SpherecutApp) -> bool) {
     }
 }
 
+/// How many files the cache's folder holds.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test's look at the cache, off the marked thread"
+)]
+fn cache_files(dir: &Path) -> usize {
+    std::fs::read_dir(dir).unwrap().count()
+}
+
 #[test]
 fn the_timeline_loads_plays_and_drags_without_holding_the_ui_thread() {
     let dir = common::tmp().join("never-blocks-timeline");
@@ -290,8 +299,7 @@ fn the_timeline_loads_plays_and_drags_without_holding_the_ui_thread() {
     // The cache holds both files' peeks, and gives the tone's back once
     // its file is gone, where making it again would fail.
     let back = elsewhere(|| {
-        let names: Vec<_> = std::fs::read_dir(&cache).unwrap().collect();
-        assert_eq!(names.len(), 2, "{names:?}");
+        assert_eq!(cache_files(&cache), 2);
         std::fs::remove_file(&tone).unwrap();
         let _ = &grid;
         let mut peeks = Peeks::new(Arc::new(FfmpegBackend::new()));
@@ -303,7 +311,7 @@ fn the_timeline_loads_plays_and_drags_without_holding_the_ui_thread() {
                 break;
             }
             assert!(began.elapsed() < Duration::from_secs(20));
-            std::thread::sleep(Duration::from_millis(5));
+            common::pace(Duration::from_millis(5));
         }
         let ctx = egui::Context::default();
         let got = peeks
@@ -318,7 +326,7 @@ fn the_timeline_loads_plays_and_drags_without_holding_the_ui_thread() {
                 break;
             }
             assert!(began.elapsed() < Duration::from_secs(20));
-            std::thread::sleep(Duration::from_millis(5));
+            common::pace(Duration::from_millis(5));
         }
         let uncached = fresh.failed(&p.media()[1]).is_none();
         (got, uncached)

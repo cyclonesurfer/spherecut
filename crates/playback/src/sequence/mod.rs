@@ -43,7 +43,8 @@
 //! pausing there, keeps the rest of the sequence watchable with a file
 //! missing.
 //!
-//! **Not yet:** a play span or a loop over part of the sequence (M5.5).
+//! **Not yet:** a play span or a loop over part of the sequence; the
+//! window (M5.5) keeps its loop for a project of one clip.
 //!
 //! No UI type is in here, and every method but [`join`](SequencePlayer::join)
 //! returns at once, as the [`Player`]'s do.

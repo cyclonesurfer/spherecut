@@ -395,7 +395,7 @@ fn wave(backend: &dyn MediaBackend, media: &Media, stop: &AtomicBool) -> Result<
                 for s in chunk.data {
                     peak = peak.max(s.abs());
                     at += 1;
-                    if at % per == 0 {
+                    if at.is_multiple_of(per) {
                         peaks.push((peak.min(1.0) * 255.0).round() as u8);
                         peak = 0.0;
                     }
@@ -404,7 +404,7 @@ fn wave(backend: &dyn MediaBackend, media: &Media, stop: &AtomicBool) -> Result<
             NextAudio::End | NextAudio::Stopped => break,
         }
     }
-    if at % per != 0 {
+    if !at.is_multiple_of(per) {
         peaks.push((peak.min(1.0) * 255.0).round() as u8);
     }
     Ok(peaks)
@@ -523,8 +523,14 @@ fn write(file: &Path, peek: &Peek) -> std::io::Result<()> {
     std::fs::rename(&part, file)
 }
 
-/// A cache file [`write`] wrote.
+/// A cache file [`write`] wrote. It calls `spherecut_core::may_block`
+/// first: it reads the disk, on a peek's job.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a peek's job reads its cache file, off the UI thread"
+)]
 fn read(file: &Path) -> std::io::Result<Peek> {
+    spherecut_core::may_block("reading the timeline's cache");
     let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a timeline peek");
     let mut bytes = Vec::new();
     std::fs::File::open(file)?.read_to_end(&mut bytes)?;
@@ -574,6 +580,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a test's file, on its own thread"
+    )]
     fn a_peek_comes_back_from_its_cache_file_as_it_went() {
         let dir = std::env::temp_dir().join(format!("spherecut-peek-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();

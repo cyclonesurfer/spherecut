@@ -135,7 +135,7 @@ fn one_capped(
 /// The layout of section 7.2 with M2's, M3's and M4's tabs: the viewer,
 /// and beside it the Info, Inspector, Curves, Sphere, Stitch, Stabilize,
 /// Doctor and Files tabs, split 3 : 1; and M5's timeline under the
-/// viewer, 2 : 1 ([`viewer_column`]), hidden until a project has more
+/// viewer, 2 : 1 (`viewer_column`), hidden until a project has more
 /// than one clip.
 pub fn default_tree() -> Tree<Pane> {
     let mut tiles = Tiles::default();
@@ -218,7 +218,7 @@ fn with_timeline(tree: &mut Tree<Pane>) -> bool {
 /// else Sphere's, for the Stitch pane. Any other pane, and a lower-row
 /// pane where no tabs hold another of its row, joins the tabs that hold
 /// Info, else the first tabs, else the root. The timeline goes under the
-/// viewer ([`with_timeline`]), or, where it can't, as any other pane.
+/// viewer (`with_timeline`), or, where it can't, as any other pane.
 pub fn with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
     for pane in std::iter::once(Pane::Viewer).chain(Pane::SIDE) {
         add_pane(&mut tree, pane);
