@@ -434,8 +434,11 @@ when a call gives `output` and `project` when it gives `create`, as are
   order across the tracks, and `more` and `next_from` say where to go
   on; `clip_count` and `end` are the whole sequence's; and (M5.9) the
   sequence's own `markers`, each with its `id`, `at` and `name`, those
-  in the page's span, at most 20, with `marker_count` of all of them
-  and `markers_skipped` past the cap, and its saved In and Out as
+  in the page's span, at most 20, with `marker_count` of all of them;
+  a page holds whole times, its clips and markers together, and every
+  page moves on: where more than 20 markers share the page's first time
+  it lists 20, says how many it left out there in `markers_skipped`, and
+  goes on after that time; and its saved In and Out as
   `range: {start, end}`, each a time or null), `view` (a
   clip's keys, the first clip's by default, at most 200 a track from
   `from`; `more` and `next_from` say where to go on), `markers`,
@@ -888,14 +891,14 @@ writes it again). Actions in one row share what an agent does.
 | Play or pause (`Space`); Play forward, twice as fast at each press up to 8x; with the stop key held, a frame on, or ¼x while both are held (`L`); Play backward, twice as fast at each press up to 8x; with the stop key held, a frame back, or ¼x backward while both are held (`J`); Stop, the rate back to 1x (`K`); Play forward at ½x (`Shift+L`); Play backward at ½x (`Shift+J`); A frame on (`Right`, `.`); A frame back (`Left`, `,`); Scrub: a drag of the scrub bar, the strip, the timeline's ruler or the source bar, heard as it moves | `look` at the time (with `project`, the render's) |
 | A second on (`Shift+Right`); A second back (`Shift+Left`); The first frame (`Home`); The last frame (`End`); The key before (`Alt+[`); The key after (`Alt+]`) | `look` at that time; `project` with `part: "view"` lists the keys' times |
 | The cut before: a clip's edge on any track, the clip's In for one clip, the source's In or start in the source view (`Up`); The cut after: a clip's edge on any track, the clip's Out for one clip, the source's Out or end in the source view (`Down`) | `look` at that time; `project` with `part: "sequence"` lists the clips' times |
-| The marker before: the sequence's in a sequence, else the clip's (`Ctrl+Shift+M`); The marker after: the sequence's in a sequence, else the clip's (`Shift+M`) | `look` at that time; `project` with `part: "sequence"` lists the sequence's markers, `part: "markers"` a clip's |
+| The marker before: the sequence's in a sequence, else the clip's, and the strip's clip's with the pointer over the strip or its last click there (`Ctrl+Shift+M`); The marker after: the sequence's in a sequence, else the clip's, and the strip's clip's with the pointer over the strip or its last click there (`Shift+M`) | `look` at that time; `project` with `part: "sequence"` lists the sequence's markers, `part: "markers"` a clip's |
 | A drag of the viewer: look around (level; with Ctrl, free) | `look` with a `view`; to keep it, `edit` with `add_key`, `set_key` or `set_view_path` |
 | Zoom in (or scroll over the viewer); over the timeline, its zoom (`+`, `=`); Zoom out; over the timeline, its zoom (`-`); The Rect lens (or the transport's lens button) (`1`); The Fisheye lens (`2`); The Tiny planet lens (`3`); View ▸ Morph and Morph to; Look forward, level (R alone was it before M5.5) (`Shift+R`) | `look` with a view's `fov` and `projection` (the default view for a reset); to keep it, `edit` with a key on the `fov` or `projection` track |
 | The curve editor's handles | `edit` with `set_key` and its `ease` |
 | Key the view at the frame (`Alt+K`) | `edit` with `add_key` at the time, or `set_key` of the key there |
 | In at the frame: the clip's for one clip, else the sequence's (saved, what the loop and Export take) or the source's (`I`); Out at the frame's end (`O`) | `edit` with `set_trim` for one clip, `set_range` in a sequence (the saved In and Out, which `render` takes without a `range`); none in the source view, whose In and Out are the window's and not saved |
 | Clear In and Out: the sequence's saved pair, or the source's (`Alt+X`) | `edit` with `set_range` and `range: {}` |
-| A marker at the frame: the sequence's in a sequence, else the clip's (`M`) | `edit` with `add_sequence_marker` in a sequence, else `add_marker` on the clip |
+| A marker at the frame: the sequence's in a sequence, else the clip's, and the strip's clip's with the pointer over the strip or its last click there (`M`) | `edit` with `add_sequence_marker` in a sequence, else (and for the strip's clip) `add_marker` on the clip |
 | A sequence marker on the timeline's ruler: click selects it (Delete removes it), a drag moves it (snapping), a double click renames it | `edit` with `set_marker` (`at` to move, `name` to rename) or `remove_marker`; `project` with `part: "sequence"` lists the sequence's markers |
 | Delete: lift the timeline's clips selected, else the sequence marker selected, else the keys selected (`Delete`, `Backspace`) | `edit` with `lift` of the clips selected, else `remove_marker` of the sequence marker selected, else `remove_key` of the keys selected |
 | The select tool: a drag moves clips or trims an edge (`V`); The razor tool: a click cuts there (`B`); The ripple tool: a drag trims an edge and moves what follows (`R`); The roll tool: a drag moves a cut (`N`); The slip tool: a drag moves the source under a clip (`Y`); The slide tool: a drag moves a clip between its neighbours (`U`); Alt with a tool's drag: the clip alone, not its linked partner, or with it while linked selection is off; Ripple delete the clips selected (`Shift+Delete`, `Shift+Backspace`); In a sequence, the strip's In and Out handles: a trim of the focused clip's head or tail, linked, not rippling | `edit` with the operation of the same name (`move_clips`, `trim` with or without `ripple`, `razor`, `roll`, `slip`, `slide`, `lift`, `ripple_delete`), `linked` false for Alt or with linked selection off: the window plans each gesture with the same core operation |

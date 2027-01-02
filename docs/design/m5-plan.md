@@ -721,6 +721,19 @@ and what it replaces, as m3-plan.md's section 0 does.
   rather than `render` refusing it while the window opened to all. `compare`'s `from`
   defaults to the saved In and takes render's answer's `{exact, seconds}`; `look`'s
   project times count from the saved In.
+- **6 and 8, M in the strip, Delete's marker and the sequence part's pages (the M5.9
+  review's fourth to sixth findings; D130).** With the pointer over the clip strip, or
+  its last click there, M adds the strip's clip's marker at its frame in a sequence too,
+  and Shift+M and Ctrl+Shift+M go to that clip's markers; elsewhere in a sequence they
+  are the sequence's (the build's M added a sequence marker even over the strip, so a
+  clip's marker couldn't be added in a sequence). Selecting a key lets a selected
+  sequence marker go and picking up a marker lets the keys go, so Delete takes what was
+  selected last, not a marker selected before the keys. `project`'s part `sequence`
+  pages by whole times, clips and markers together, and every page moves on: more than
+  20 markers at a page's first time are listed 20 with the rest there in
+  `markers_skipped`, the one case it counts, and the next page starts after that time
+  (the build's page could end where it began, `more` true, when 20 markers or a view's
+  characters ran out at its first time).
 - **3.3, audio-only media: M6.** Not in M5.9. `Media.video` is required and some 70
   places in the library crates read its rate, size, duration or stream. It takes a media
   of sound alone in the model with a schema bump; validation that a video track's clip

@@ -2041,7 +2041,10 @@ fn ruler_ui(s: &mut AppState, ui: &mut egui::Ui, ruler: Rect, view: View) {
     let pressed = ui.input(|i| i.pointer.press_origin());
     if response.drag_started() {
         if let Some(m) = pressed.and_then(&hit) {
+            // The marker picked up is the last selection, as a click's
+            // (the M5.9 review's sixth finding).
             s.timeline.selection.clear();
+            unselect_keys(s);
             s.timeline.marker = Some(m.id);
             s.timeline.marker_drag = Some((m.id, m.at, m.at));
         } else {

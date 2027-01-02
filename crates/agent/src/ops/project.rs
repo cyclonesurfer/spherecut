@@ -899,10 +899,9 @@ fn within(at: Time, from: Time, to: Option<Time>) -> bool {
 /// where to go on, and no clip starting from it on is listed, so the
 /// next call from there misses nothing and repeats nothing (as
 /// [`view`] pages keys). The sequence's own markers (M5.9, D130) are
-/// paged with them, [`SEQUENCE_MARKERS`] at most as [`markers`] pages a
-/// clip's, their characters counted with the tracks', the page ending
-/// where either's does; its saved range is always there, a `null` for an
-/// end not set.
+/// paged with them, whole times at once, [`SEQUENCE_MARKERS`] at most
+/// ([`sequence_page`]); every page moves on. Its saved range is always
+/// there, a `null` for an end not set.
 fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result<Value, ToolError> {
     let s = p.the_sequence();
     let rate = Some(s.rate);
@@ -911,9 +910,6 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
         .transpose()?
         .unwrap_or(Time::ZERO);
     let to = to.map(|t| at("to", t, rate)).transpose()?;
-    // The markers' page first: clips from where it ends on wait for the
-    // next page too.
-    let (mut marks, skipped, marks_cut) = marker_page(&s.markers, from, to, SEQUENCE_MARKERS);
     let clip = |c: &Clip| {
         let mut v = json!({
             "id": c.id.0,
@@ -931,16 +927,6 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
         }
         v
     };
-    let mut all: Vec<(Time, usize, Value)> = s
-        .tracks
-        .iter()
-        .enumerate()
-        .flat_map(|(i, t)| t.clips.iter().map(move |c| (i, c)))
-        .filter(|(_, c)| within(c.at, from, to))
-        .filter(|(_, c)| marks_cut.is_none_or(|cut| c.at < cut))
-        .map(|(i, c)| (c.at, i, clip(c)))
-        .collect();
-    all.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let track = |t: &Track, clips: Vec<Value>| {
         json!({
             "id": t.id.0,
@@ -960,27 +946,24 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
         .iter()
         .map(|t| track(t, Vec::new()).to_string().len())
         .sum();
-    let base = base
-        + marks
-            .iter()
-            .map(|(_, m)| m.to_string().len())
-            .sum::<usize>();
-    let (mut count, mut chars) = (0, base);
-    let mut next_from = None;
-    for (at, _, c) in &all {
-        let n = c.to_string().len();
-        if count >= SEQUENCE_CLIPS || chars + n > VIEW_CHARS {
-            next_from = Some(*at);
-            break;
-        }
-        chars += n;
-        count += 1;
-    }
+    let mut clips: Vec<(Time, usize, Value)> = s
+        .tracks
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| t.clips.iter().map(move |c| (i, c)))
+        .filter(|(_, c)| within(c.at, from, to))
+        .map(|(i, c)| (c.at, i, clip(c)))
+        .collect();
+    clips.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut markers: Vec<&spherecut_core::project::Marker> = s
+        .markers
+        .iter()
+        .filter(|m| within(m.at, from, to))
+        .collect();
+    markers.sort_by_key(|m| (m.at, m.id));
+    let page = sequence_page(base, &clips, &markers);
     let mut listed: Vec<Vec<Value>> = vec![Vec::new(); s.tracks.len()];
-    for (at, track, c) in all {
-        if next_from.is_some_and(|cut| at >= cut) {
-            break;
-        }
+    for (_, track, c) in clips.into_iter().take(page.clips) {
         if let Some(l) = listed.get_mut(track) {
             l.push(c);
         }
@@ -991,12 +974,8 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
         .zip(listed)
         .map(|(t, clips)| track(t, clips))
         .collect();
-    // The clips' page ends before the markers' does, if at all: the
-    // markers from where it ends wait for the next page.
-    if let Some(cut) = next_from {
-        marks.retain(|(at, _)| *at < cut);
-    }
-    let next_from = next_from.or(marks_cut);
+    let marks: Vec<Value> = page.markers.iter().map(|m| marker(m)).collect();
+    let (skipped, next_from) = (page.skipped, page.next_from);
     let end_of = |t: Option<Time>| t.map_or(Value::Null, time);
     let mut out = json!({
         "id": s.id.0,
@@ -1007,7 +986,7 @@ fn sequence(p: &Project, from: Option<&TimeArg>, to: Option<&TimeArg>) -> Result
         "end": time(s.end()),
         "clip_count": s.tracks.iter().map(|t| t.clips.len()).sum::<usize>(),
         "tracks": tracks,
-        "markers": marks.into_iter().map(|(_, m)| m).collect::<Vec<_>>(),
+        "markers": marks,
         "marker_count": s.markers.len(),
         "range": {"start": end_of(s.range.start), "end": end_of(s.range.end)},
         "more": next_from.is_some(),
@@ -1095,6 +1074,87 @@ fn markers(clip: &Clip, from: Time, to: Option<Time>) -> Value {
         out["next_from"] = next_from(t);
     }
     out
+}
+
+/// What a `sequence` part's page lists: its first `clips` of the clips
+/// in time order, its `markers`, how many markers at its first time it
+/// `skipped` past [`SEQUENCE_MARKERS`], and where the next page starts.
+#[derive(Debug)]
+struct SequencePage<'m> {
+    clips: usize,
+    markers: Vec<&'m spherecut_core::project::Marker>,
+    skipped: usize,
+    next_from: Option<Time>,
+}
+
+/// A `sequence` part's page of `clips` (each with its time, track and
+/// entry, in time order) and the sequence's `markers` (in time order),
+/// beside the tracks' own entries of `base` characters: whole times, one
+/// after another, while their clips and markers fit [`VIEW_CHARS`],
+/// [`SEQUENCE_CLIPS`] and [`SEQUENCE_MARKERS`], so that the next page
+/// from `next_from` misses nothing and repeats nothing. Every page moves
+/// on (the M5.9 review's fourth finding): the first time's clips are
+/// listed whatever they take, with its markers to the cap, those past it
+/// `skipped`, and the next page starts after that time. A marker is never
+/// counted as skipped for being past where the page stops.
+fn sequence_page<'m>(
+    base: usize,
+    clips: &[(Time, usize, Value)],
+    markers: &[&'m spherecut_core::project::Marker],
+) -> SequencePage<'m> {
+    let mut page = SequencePage {
+        clips: 0,
+        markers: Vec::new(),
+        skipped: 0,
+        next_from: None,
+    };
+    let mut chars = base;
+    let (mut c, mut m) = (0, 0);
+    let mut first = true;
+    loop {
+        let next = [clips.get(c).map(|x| x.0), markers.get(m).map(|x| x.at)]
+            .into_iter()
+            .flatten()
+            .min();
+        let Some(t) = next else {
+            break;
+        };
+        let group_clips = clips[c..].iter().take_while(|x| x.0 == t).count();
+        let group_markers = markers[m..].iter().take_while(|x| x.at == t).count();
+        let room = SEQUENCE_MARKERS - page.markers.len();
+        let shown = group_markers.min(room);
+        let size: usize = clips[c..c + group_clips]
+            .iter()
+            .map(|x| x.2.to_string().len())
+            .sum::<usize>()
+            + markers[m..m + shown]
+                .iter()
+                .map(|x| marker(x).to_string().len())
+                .sum::<usize>();
+        let fits = chars + size <= VIEW_CHARS
+            && page.clips + group_clips <= SEQUENCE_CLIPS
+            && shown == group_markers;
+        if !fits && !first {
+            page.next_from = Some(t);
+            break;
+        }
+        chars += size;
+        page.clips += group_clips;
+        page.markers.extend(&markers[m..m + shown]);
+        page.skipped = group_markers - shown;
+        c += group_clips;
+        m += group_markers;
+        first = false;
+        if !fits {
+            // The first time, past the page: the next starts after it.
+            page.next_from = [clips.get(c).map(|x| x.0), markers.get(m).map(|x| x.at)]
+                .into_iter()
+                .flatten()
+                .min();
+            break;
+        }
+    }
+    page
 }
 
 /// A page of `markers` from `from` to `to`, `cap` at most, as

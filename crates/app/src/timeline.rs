@@ -59,6 +59,13 @@ pub struct Strip {
     drag: Option<Drag>,
     /// The marker being renamed, and its name so far.
     rename: Option<(MarkerId, String)>,
+    /// The pointer over the strip at its last drawing.
+    hovered: bool,
+    /// The last press of the pointer was on the strip: its focus, till a
+    /// press elsewhere.
+    focused: bool,
+    /// Where it was last drawn.
+    rect: Option<egui::Rect>,
 }
 
 impl Strip {
@@ -130,15 +137,44 @@ fn snap(doc: &Doc, track: &Track, t: Time, shift: bool, playhead: Time) -> Time 
     doc.snap(t)
 }
 
+/// Whether the window's keys are the strip's: the pointer over it, or
+/// the last press of the pointer on it. M there adds the clip's marker,
+/// and Shift+M and Ctrl+Shift+M go to the clip's, in a sequence too (the
+/// M5.9 review's fifth finding).
+pub fn in_strip(s: &AppState) -> bool {
+    s.reframe.strip.hovered || s.reframe.strip.focused
+}
+
+/// Where the strip was last drawn: for the tests.
+#[doc(hidden)]
+pub fn strip_rect(s: &AppState) -> Option<egui::Rect> {
+    s.reframe.strip.rect
+}
+
 /// The strip, at the playhead `at`.
 pub fn strip_ui(s: &mut AppState, ui: &mut egui::Ui, at: Time, now: Instant) {
-    let Some(doc) = s.reframe.doc.as_ref() else {
+    if s.reframe.doc.is_none() {
         return;
-    };
+    }
     let (rect, _) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), ROW * 5.0),
         egui::Sense::hover(),
     );
+    // Whether the keys are the strip's: the pointer over it, or its last
+    // press on it (M for the clip's marker; the M5.9 review's fifth
+    // finding).
+    let (hover, pressed) = ui.input(|i| {
+        let pressed = i.pointer.any_pressed().then(|| i.pointer.press_origin());
+        (i.pointer.hover_pos(), pressed.flatten())
+    });
+    s.reframe.strip.rect = Some(rect);
+    s.reframe.strip.hovered = hover.is_some_and(|p| rect.contains(p));
+    if let Some(p) = pressed {
+        s.reframe.strip.focused = rect.contains(p);
+    }
+    let Some(doc) = s.reframe.doc.as_ref() else {
+        return;
+    };
     let track = Track {
         left: rect.left() + LABEL_WIDTH,
         width: (rect.width() - LABEL_WIDTH - DIAMOND).max(1.0),

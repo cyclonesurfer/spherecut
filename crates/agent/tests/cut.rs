@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use spherecut_agent::error::codes;
 use spherecut_agent::limits::{
-    EDITS_PER_CALL, PROJECT_EDITS_PER_CALL, SEQUENCE_CLIPS, SUMMARY_CLIPS,
+    EDITS_PER_CALL, PROJECT_EDITS_PER_CALL, SEQUENCE_CLIPS, SUMMARY_CLIPS, VIEW_CHARS,
 };
 use spherecut_agent::rpc::{CallCx, Tools};
 use spherecut_agent::tools::Spherecut;
@@ -1023,6 +1023,143 @@ fn a_long_sequence_pages_from_next_from() {
         "{summary}"
     );
     assert_eq!(summary["clips_left_out"], total - SUMMARY_CLIPS);
+}
+
+/// Every page of a sequence whose tracks and markers alone pass the
+/// page moves on (the M5.9 review's fourth finding): 32 tracks of
+/// 200-character names and 20 markers of 200 four-byte characters, with
+/// the timeline's clips; the pages list every clip and marker once each,
+/// each `next_from` past its page's `from`, and no marker is counted as
+/// skipped for being past where a page stops; with 25 more at one time,
+/// past the cap, the page that reaches them lists 20 and says 5 were
+/// skipped, once. Control: the tracks' and
+/// markers' entries alone pass `VIEW_CHARS`, where the build's pages,
+/// counting all the markers before any clip, listed no clip and gave
+/// their own `from` as `next_from`.
+#[test]
+fn every_page_of_a_sequence_moves_on() {
+    let dir = TempDir::new("wide");
+    let tools = dir.tools();
+    let p = dir.timeline("a.spherecut");
+    let name = |k: usize| format!("{k:03}{}", "n".repeat(197));
+    let mut edits: Vec<Value> = [3, 13, 14]
+        .iter()
+        .enumerate()
+        .map(|(k, t)| json!({"op": "set_track", "track": t, "name": name(k)}))
+        .collect();
+    // The most a sequence holds: 16 of each kind.
+    edits.extend((3..32).map(|k| {
+        let kind = if k < 17 { "video" } else { "audio" };
+        json!({"op": "add_track", "sequence": 2,
+               "track": {"kind": kind, "name": name(k), "clips": []}})
+    }));
+    let wide = "\u{1F3AC}".repeat(200);
+    edits.extend((0..20).map(|k| {
+        json!({"op": "add_sequence_marker", "sequence": 2,
+               "marker": {"at": format!("{}f", 15 * k), "name": wide}})
+    }));
+    ok(&tools, "edit", edit(&p, json!(edits)));
+    let project = load(&p);
+    assert_eq!(project.the_sequence().tracks.len(), 32);
+    let total = project.clips().count();
+    let ids = |v: &Value, key: &str| -> Vec<u64> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x[key].as_u64().unwrap())
+            .collect()
+    };
+    // Every page from the start: the clips and markers listed, the
+    // markers skipped, and the first page's tracks' characters.
+    let pages = || {
+        let (mut clips, mut markers, mut skipped) = (Vec::new(), Vec::new(), 0);
+        let mut from: Option<Value> = None;
+        let mut tracks_chars = 0;
+        for page in 0.. {
+            assert!(page < 30, "too many pages");
+            let mut args = json!({"file": p, "part": "sequence"});
+            if let Some(f) = &from {
+                args["from"] = f.clone();
+            }
+            let q = ok(&tools, "project", args);
+            skipped += q["markers_skipped"].as_u64().unwrap_or(0);
+            if page == 0 {
+                tracks_chars = q["tracks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| {
+                        let mut t = t.clone();
+                        t["clips"] = json!([]);
+                        t.to_string().len()
+                    })
+                    .sum();
+            }
+            for t in q["tracks"].as_array().unwrap() {
+                clips.extend(ids(&t["clips"], "id"));
+            }
+            markers.extend(ids(&q["markers"], "id"));
+            if q["more"] != true {
+                break;
+            }
+            let next = q["next_from"].clone();
+            let at = |v: Option<&Value>| {
+                v.map_or(Time::ZERO, |v| {
+                    Time::seconds(v.as_str().unwrap().parse::<Rational>().unwrap())
+                })
+            };
+            assert!(
+                at(Some(&next)) > at(from.as_ref()),
+                "page {page} didn't move on"
+            );
+            from = Some(next);
+        }
+        (clips, markers, skipped, tracks_chars)
+    };
+    let sorted = |v: &[u64]| {
+        let mut v = v.to_vec();
+        v.sort_unstable();
+        v
+    };
+    let (clips, markers, skipped, tracks_chars) = pages();
+    let mut unique = sorted(&clips);
+    unique.dedup();
+    assert_eq!((unique.len(), clips.len()), (total, total), "{clips:?}");
+    let all: Vec<u64> = load(&p)
+        .the_sequence()
+        .markers
+        .iter()
+        .map(|m| m.id.0)
+        .collect();
+    assert_eq!(sorted(&markers), sorted(&all));
+    assert_eq!(skipped, 0);
+    let marks_chars: usize = project
+        .the_sequence()
+        .markers
+        .iter()
+        .map(|m| {
+            json!({"id": m.id.0, "at": m.at, "name": m.name})
+                .to_string()
+                .len()
+        })
+        .sum();
+    must_fail(
+        "the tracks and markers within one page",
+        tracks_chars + marks_chars <= VIEW_CHARS,
+    );
+
+    // 25 more at 10 s, past the cap at one time: the page that reaches
+    // them lists 20 and says 5 were skipped, once.
+    let more: Vec<Value> = (0..25)
+        .map(|k| {
+            json!({"op": "add_sequence_marker", "sequence": 2,
+                   "marker": {"at": "300f", "name": format!("m{k}")}})
+        })
+        .collect();
+    ok(&tools, "edit", edit(&p, json!(more)));
+    let (clips, markers, skipped, _) = pages();
+    assert_eq!(clips.len(), total);
+    assert_eq!((markers.len(), skipped), (40, 5));
 }
 
 /// A page that ends inside a time where two clips start (a linked pair

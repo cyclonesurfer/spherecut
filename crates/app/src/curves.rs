@@ -797,6 +797,11 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
         match a {
             Action::Seek(t) => s.seek(t, SeekMode::Exact),
             Action::Select(id, toggle) => {
+                // The keys selected last take Delete, before the
+                // timeline's clips or a sequence marker, as the strip's
+                // (the M5.9 review's sixth finding).
+                s.timeline.selection.clear();
+                s.timeline.marker = None;
                 if let Some(doc) = &mut s.reframe.doc {
                     if !toggle {
                         doc.selection.clear();

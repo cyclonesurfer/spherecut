@@ -1965,9 +1965,12 @@ impl AppState {
     }
 
     /// `M`: a marker at the frame on screen, the sequence's in a
-    /// sequence (M5.9), else the clip's.
+    /// sequence (M5.9), else the clip's; with the keys the strip's (the
+    /// pointer over it, or its last press on it), the clip's in a
+    /// sequence too, the strip's clip's at its frame (the M5.9 review's
+    /// fifth finding).
     pub fn add_marker(&mut self) {
-        if self.sequence_mode() {
+        if self.sequence_mode() && !crate::timeline::in_strip(self) {
             crate::timeline_pane::add_marker(self);
             return;
         }

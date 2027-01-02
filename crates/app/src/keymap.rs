@@ -501,8 +501,8 @@ const MARKS: &str = "`edit` with `set_trim` for one clip, `set_range` in a seque
     saved In and Out, which `render` takes without a `range`); none in the source view, whose \
     In and Out are the window's and not saved";
 const CLEAR_RANGE: &str = "`edit` with `set_range` and `range: {}`";
-const MARKER: &str = "`edit` with `add_sequence_marker` in a sequence, else `add_marker` on \
-    the clip";
+const MARKER: &str = "`edit` with `add_sequence_marker` in a sequence, else (and for the \
+    strip's clip) `add_marker` on the clip";
 const RULER_MARKERS: &str = "`edit` with `set_marker` (`at` to move, `name` to rename) or \
     `remove_marker`; `project` with `part: \"sequence\"` lists the sequence's markers";
 const DELETE: &str = "`edit` with `lift` of the clips selected, else `remove_marker` of the \
@@ -786,7 +786,8 @@ impl Action {
                 &["Ctrl+Shift+M"],
                 true,
                 Keys,
-                "The marker before: the sequence's in a sequence, else the clip's",
+                "The marker before: the sequence's in a sequence, else the clip's, and the \
+                 strip's clip's with the pointer over the strip or its last click there",
                 LOOK_MARKER,
             ),
             Action::NextMarker => info(
@@ -796,7 +797,8 @@ impl Action {
                 &["Shift+M"],
                 true,
                 Keys,
-                "The marker after: the sequence's in a sequence, else the clip's",
+                "The marker after: the sequence's in a sequence, else the clip's, and the \
+                 strip's clip's with the pointer over the strip or its last click there",
                 LOOK_MARKER,
             ),
             Action::LookAround => info(
@@ -937,7 +939,8 @@ impl Action {
                 &["M"],
                 false,
                 Keys,
-                "A marker at the frame: the sequence's in a sequence, else the clip's",
+                "A marker at the frame: the sequence's in a sequence, else the clip's, and the \
+                 strip's clip's with the pointer over the strip or its last click there",
                 MARKER,
             ),
             Action::RulerMarkers => info(

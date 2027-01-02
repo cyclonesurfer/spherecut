@@ -860,11 +860,15 @@ fn undo_label(h: &H) -> Option<String> {
 
 /// The sequence's own markers (M5.9, D130): M in a sequence adds one at
 /// the playhead's frame, one step, selected, and none on a clip; Shift+M
-/// and Ctrl+Shift+M go to the next and the previous; a drag on the ruler
+/// and Ctrl+Shift+M go to the next and the previous; with the pointer
+/// over the strip M adds the strip's clip's marker and Shift+M goes to
+/// it, and over the pane M is the sequence's again; a drag on the ruler
 /// moves one, one step; zoomed out (a frame 5 points) a drag let go a
 /// frame past a cut snaps onto it, and without snapping lands where it
 /// was let go; a double click renames one, Enter keeping the name as one
-/// step; a click selects one and Delete removes it, one step; a clip
+/// step; a click selects one and Delete removes it, one step; a key
+/// picked in the curves after it takes Delete, and a drag of it after a
+/// key lets the key go; a clip
 /// clicked after it is the last selection, which Delete lifts. Each step
 /// undoes to what was there. Control: the unsnapped drag isn't the
 /// snapped one.
@@ -911,6 +915,50 @@ fn sequence_markers_are_added_gone_to_moved_renamed_and_removed() {
             a.state.sequence_time() == Some(at(want))
         });
     }
+
+    // With the pointer over the strip, M is the strip's clip's marker, at
+    // its frame, and Shift+M goes to the clip's markers; over the pane, M
+    // is the sequence's again (the M5.9 review's fifth finding).
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    seek(&mut h, 12);
+    let strip = spherecut_app::timeline::strip_rect(&h.state().state).unwrap();
+    h.hover_at(strip.center());
+    h.step();
+    press_key(&mut h, none, egui::Key::M);
+    let p = project_of(&h);
+    assert_eq!(
+        p.the_sequence().markers,
+        base.the_sequence().markers,
+        "no sequence marker"
+    );
+    let middle = &p.the_sequence().tracks[0].clips[1];
+    assert_eq!(
+        middle.markers.iter().map(|m| m.at).collect::<Vec<_>>(),
+        [at(12)],
+        "the clip's marker"
+    );
+    assert_eq!(cursor(&h), steps + 1);
+    seek(&mut h, 9);
+    h.hover_at(strip.center());
+    h.step();
+    press_key(&mut h, shift, egui::Key::M);
+    common::step_until(&mut h, Duration::from_secs(20), "the clip's marker", |a| {
+        a.state.sequence_time() == Some(at(12))
+    });
+    let pane = spot(&h, 0, 22.0, 0.0);
+    h.hover_at(pane);
+    h.step();
+    seek(&mut h, 22);
+    press_key(&mut h, none, egui::Key::M);
+    let p = project_of(&h);
+    assert_eq!(p.the_sequence().markers.len(), 3, "the sequence's");
+    assert_eq!(p.the_sequence().tracks[0].clips[1].markers.len(), 1);
+    for _ in 0..2 {
+        h.state_mut().state.undo();
+        h.step();
+    }
+    assert!(project_of(&h).same_content(&base));
 
     // A drag on the ruler moves it.
     seek(&mut h, 0);
@@ -994,6 +1042,53 @@ fn sequence_markers_are_added_gone_to_moved_renamed_and_removed() {
     press_key(&mut h, none, egui::Key::Delete);
     let removed = applied(&base, &[Edit::RemoveMarker { marker: m5 }]);
     one_step(&mut h, &base, steps, &removed, "Delete marker");
+
+    // A key picked in the curves after the marker takes Delete, and a
+    // marker picked up by a drag after a key does (the M5.9 review's
+    // sixth finding).
+    let pos = ruler_spot(&h, 5.0, 0.0);
+    click(&mut h, pos, none);
+    assert_eq!(h.state().state.timeline.marker, Some(m5));
+    let key = h
+        .query_all_by_label_contains("Yaw key at")
+        .next()
+        .expect("a key in the curves");
+    key.click();
+    h.step();
+    h.step();
+    let keys = |h: &H| {
+        h.state()
+            .state
+            .reframe
+            .doc
+            .as_ref()
+            .unwrap()
+            .selection
+            .len()
+    };
+    assert_eq!(keys(&h), 1, "the key picked");
+    assert_eq!(h.state().state.timeline.marker, None, "the marker let go");
+    let steps = cursor(&h);
+    press_key(&mut h, none, egui::Key::Delete);
+    assert_eq!(cursor(&h), steps, "a lane keeps its last key");
+    assert!(project_of(&h).the_sequence().marker(m5).is_some());
+    let base = project_of(&h);
+    let (from, to) = (ruler_spot(&h, 5.0, 0.0), ruler_spot(&h, 7.0, 0.0));
+    common::drag_line(&mut h, from, to, 3);
+    assert_eq!(h.state().state.timeline.marker, Some(m5));
+    assert_eq!(keys(&h), 0, "the keys let go");
+    // Where it landed, snapping as it does.
+    let landed = project_of(&h).the_sequence().marker(m5).unwrap().at;
+    assert_ne!(landed, at(5));
+    let want = applied(
+        &base,
+        &[Edit::SetMarker {
+            marker: m5,
+            at: Some(landed),
+            name: None,
+        }],
+    );
+    one_step(&mut h, &base, steps, &want, "Move marker");
 
     // A clip clicked after it takes Delete.
     let pos = ruler_spot(&h, 5.0, 0.0);

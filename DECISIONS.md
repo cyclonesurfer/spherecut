@@ -17726,15 +17726,27 @@ before the In the In; Alt+X clears both in one step. The loop and the
 Export window take the pair: Export opens to "In to Out" when it marks
 any of the sequence, else to all of it. M in a sequence adds a sequence
 marker at the playhead (in a project of one clip, the clip's marker as
-before). The ruler draws them as flags: a click selects one (Delete
-removes it when no clip is selected), a drag moves it, snapping, and a
-double click renames it. Shift+M and Ctrl+Shift+M go to the next and
-the previous marker, the sequence's in a sequence. Snapping takes the
-sequence's markers and its saved In and Out. Agents' `project` part
-`sequence` lists the markers (20 a page, `SEQUENCE_MARKERS`) and the
-pair as `range`; agents' `render` and `spherecut render` without a range
-render the saved pair (`range: {}` or `--range ..` for all of it); the
-agents' answer says `range.saved`.
+before); with the pointer over the clip strip, or its last click there,
+M adds the strip's clip's marker at its frame, as the strip is where a
+clip's markers are drawn (the M5.9 review's fifth finding: the build's
+M there added a sequence marker, and a clip's marker could no longer be
+added in a sequence). Shift+M and Ctrl+Shift+M go to the next and the
+previous marker of the kind M would add there. The ruler draws the
+sequence's markers as flags: a click selects one (Delete removes it
+when no clip is selected), a drag moves it, snapping, and a double
+click renames it. Selecting a key in the curve editor lets a selected
+marker go, and picking up a marker lets the selected keys go, so Delete
+takes what was selected last (the sixth finding: the build's Delete
+took a marker selected before the keys). Snapping takes the sequence's
+markers and its saved In and Out. Agents' `project` part `sequence`
+lists the markers (20 a page, `SEQUENCE_MARKERS`) and the pair as
+`range`; a page holds whole times, its clips and markers together, and
+every page moves on: more than 20 markers at the page's first time are
+listed 20, with the rest there counted in `markers_skipped`, and the
+next page starts after that time (the fourth finding: the build's page
+could end where it began, with `more` true). Agents' `render` and
+`spherecut render` without a range render the saved pair (`range: {}` or
+`--range ..` for all of it); the agents' answer says `range.saved`.
 
 One rule for the saved pair (the M5.9 review's second and third
 findings). `Project::saved_range` is what every surface takes without a
@@ -17804,7 +17816,17 @@ what is heard read from the link (a link says what moves together;
 cutting it shouldn't change what plays, and a Delete of one side of a
 pair shouldn't bring the other's sound back), or the flag set from the
 link once at load and then left (the same rule for a file of any
-schema, and the window and agents set it the same way).
+schema, and the window and agents set it the same way); sequence
+markers and the saved In and Out moving with a ripple, an insert or a
+lift (editors differ: some carry the markers after a ripple along with
+the clips, some leave them where they are, some make it a setting).
+Spherecut leaves a sequence marker and the saved pair at their times in
+the sequence through every edit, because they name times in the film
+that agents and scripts quote back (`render`'s range, `look`'s times,
+a marker's `at`), each core op stays one rule that doesn't read them,
+and a mark that should follow its footage is a clip's marker, which
+moves with its clip (M in the strip adds one). So they may lie past the
+end after a ripple, held there as above.
 
 Revisit if: Pat wants coloured or ranged markers, or more than one
 saved range; an agent's `render` of only the saved part surprises (its

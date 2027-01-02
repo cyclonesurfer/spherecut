@@ -338,13 +338,16 @@ pub fn seek_cut(s: &mut AppState, after: bool) {
 }
 
 /// Shift+M and Ctrl+Shift+M (M5.9): the playhead to the next or the
-/// previous marker, the sequence's in a sequence, else the clip's inside
-/// its trim.
+/// previous marker of the kind M would add there: the sequence's in a
+/// sequence, else the clip's inside its trim, and the strip's clip's
+/// with the keys the strip's, in a sequence too (the M5.9 review's fifth
+/// finding).
 pub fn seek_marker(s: &mut AppState, after: bool) {
     let Some(doc) = &s.reframe.doc else {
         return;
     };
-    if s.sequence_mode() {
+    let strip = crate::timeline::in_strip(s);
+    if s.sequence_mode() && !strip {
         let Some(at) = s.sequence_time() else {
             return;
         };
@@ -367,7 +370,13 @@ pub fn seek_marker(s: &mut AppState, after: bool) {
         .collect();
     let at = s.frame_time();
     if let Some(t) = nearest(&times, at, after) {
-        s.seek(t, SeekMode::Exact);
+        if s.sequence_mode() {
+            // The strip's clip's marker, where the sequence shows it.
+            let t = crate::sequence::sequence_of(clip, t);
+            s.seek_sequence(t, SeekMode::Exact);
+        } else {
+            s.seek(t, SeekMode::Exact);
+        }
     }
 }
 
