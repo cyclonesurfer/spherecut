@@ -641,6 +641,85 @@ and what it replaces, as m3-plan.md's section 0 does.
   (`tests/autosave.rs`, nine tests, about 7 s) are a whole `Why::Cost` line of the heavy
   set.
 
+### Amendment 9 (2027-01-02, M5.9's build)
+
+- **3.2, schema 6 (D130).** Amendment 1 expected later slices' keys to come under
+  schema 5 with a default, bumping only for a key that can't default. `Sequence.markers`
+  and `Sequence.range` default, but a schema 5 build denies keys it doesn't know:
+  probed at 77941e6, it refuses a file marked 5 that holds `markers` as malformed
+  ("unknown field `markers`, expected one of ...", at a line and column), words that
+  blame the file, and the same file marked 6 as "saved by a newer Spherecut (schema 6);
+  this one reads schemas up to 5". So they take schema 6. The rule from here: a key an
+  older build would meet takes a bump, whether or not it defaults. Schema 6 writes 6 on
+  every save, not the lowest schema that holds the file's keys, so the number doesn't
+  change with a project's contents; a file marked 1 to 5 holding either key is refused
+  in words that say to mark it 6. `schema5.spherecut` is frozen and `schema6.spherecut`
+  is the blessed fixture.
+- **3.2 and 3.4, sequence markers and the saved range.** A sequence marker is an `id`,
+  an `at` in the sequence's time and a `name`, at most 1000, sorted, none before 0; the
+  range is `start` and `end`, each optional, the In before the Out and an Out at 0
+  refused. Both may lie past the sequence's end, since a ripple or a lift moves the
+  end; `Sequence::marked` holds the pair to the end, and an In at or past it marks
+  nothing. Ops: `add_sequence_marker` (undone by `remove_marker`) and `set_range` (the
+  whole pair, `{}` clearing it, undone by the pair it replaced), 33 in all;
+  `set_marker`, `remove_marker` and `rename` find a sequence marker by its id, ids being
+  unique in a project. No colour on a marker: not cheap in the pane or the file now.
+- **6, audio tracks and links in the window.** Every tool takes an audio clip. Linked
+  selection is the toolbar's Linked (Ctrl+Shift+L), on at start and not saved; Alt with
+  a drag turns it the other way for that drag, and Delete follows it. Link clips (Alt+L)
+  links the two clips selected and Unlink clips (Alt+U) unlinks the selection, in core's
+  words where core refuses. A pair out of sync shows its offset on both clips ("+3f");
+  Move into sync (Alt+S) moves each selected clip alone by its offset back, with core's
+  `move_clips`, refused in words where core would clamp it, rather than slipping its
+  source, which would change what it shows. +V and +A in the ruler's corner add a track;
+  a track's × removes it when empty and refuses one with clips in words. The razor keeps
+  core's rule and cuts a linked partner too.
+- **6, J and L cuts.** A roll of one side of a linked cut (Alt with the roll tool, or
+  linked selection off) is core's roll with `linked` false, drawn while dragged, one
+  step, labelled by what it makes: "L cut" when the sound's cut ends after the
+  picture's, "J cut" when before, "Roll" when they meet again; the partner's edges are
+  snap targets while a drag acts on one side. The export and the player hear the rolled
+  sound through `plan::heard` with no change. Agents' `roll` with `linked` false is the
+  same edit, its step still labelled "Roll"; the reference says which is which.
+- **6, markers and In and Out in the window.** I and O in a sequence set the saved
+  pair, one step each; an In at or past the Out takes the Out away, an Out at or before
+  the In the In; Alt+X clears both in one step. The loop plays the pair, and the Export
+  window opens to "In to Out" when it marks any of the sequence, exporting that part,
+  else to all of it. M in a sequence adds a sequence marker at the playhead, selected;
+  in a project of one clip M keeps the clip's marker. The ruler draws the markers as
+  named flags: a click selects one, a drag moves it with snapping, a double click
+  renames it in place; Delete takes the clips selected, else the selected marker, else
+  keys. Shift+M and Ctrl+Shift+M go to the next and the previous marker (the
+  sequence's in a sequence, else the clip's; Ctrl+Alt+L, a desktop's lock chord,
+  avoided). Snapping takes the sequence's markers and the saved pair.
+- **8, agents and `render`.** The reference gains `add_sequence_marker` and
+  `set_range` with examples, which the example tests apply and undo (the edits part
+  13,329 of 40,000 characters). `project`'s part `sequence` lists the sequence's markers
+  in the page's span, at most 20 (`SEQUENCE_MARKERS`), with `marker_count` and
+  `markers_skipped`, and the pair as `range: {start, end}`. Agents' `render` and
+  `spherecut render` without a range render the saved pair, held to the end, as Export
+  does, or all of the sequence when none is saved; `range: {}` and `--range ..` render
+  all of it; a saved In at or past the end is out of range. Agents' answer says
+  `range: {from, to, saved}` when it renders a part. `tools/list` is unchanged: 12,286
+  of 12,288 bytes, A1's 7,145 of 7,168.
+- **3.3, audio-only media: M6.** Not in M5.9. `Media.video` is required and some 70
+  places in the library crates read its rate, size, duration or stream. It takes a media
+  of sound alone in the model with a schema bump; validation that a video track's clip
+  names a media with a picture; `project_media` and `add_media` (the bin's and agents')
+  making one from a file with no video stream (probe reports audio streams, and
+  `media::audio` already opens any file's first decodable audio stream); the export's
+  and the player's plans reading an audio clip's length from the sound; a waveform in
+  the source view in place of the picture; relinking, proxies, caps and stabilize
+  leaving it alone; and agents' `probe`, `project` and `check` saying so.
+- **Left.** Audio-only media (M6). A marker has no colour; a sequence has one saved
+  range; a sequence marker is renamed on the ruler, not in the inspector.
+- **Tier 1.** About 2.5 s added to the everyday check, with and without the new tests on
+  one build: export's `sequence` about 1.3 s, playback's `sequence` 0.2 s, agents'
+  `render` 0.3 to 2.4 s, core's `project_file` about 0.1 s (its mangled-files property
+  takes `schema6.spherecut` as a fifth fixture), the CLI's `render`, agents' `cut` and
+  core's other binaries within their noise. The window tests (`tests/tracks.rs`, five tests, about 12 s) are a whole
+  `Why::Cost` line of the heavy set.
+
 ## 1. Summary
 
 M2 built the project model with room for many sequences, tracks and clips but holds it

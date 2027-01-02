@@ -1781,21 +1781,24 @@ fn pointers(v: &serde_json::Value, at: String, out: &mut Vec<String>) {
 
 proptest! {
     /// Files written by agents and by hand: whatever is changed, deleted
-    /// or cut short in any fixture, the schema 1 file or the schema 2, 3
-    /// or 4 one with its dual-fisheye source, loading gives a project
-    /// that passes `validate` or a typed error, never a panic.
+    /// or cut short in any fixture, the schema 1 file, the schema 2, 3
+    /// or 4 one with its dual-fisheye source, or the schema 6 one with
+    /// its tracks, links and sequence markers and range (M5.9), loading
+    /// gives a project that passes `validate` or a typed error, never a
+    /// panic.
     #[test]
     fn mangled_files_load_or_are_refused(
         changes in prop::collection::vec((any::<prop::sample::Index>(), junk(), 0u8..4), 1..4),
         cut in any::<prop::sample::Index>(),
         cut_it in prop::bool::weighted(0.1),
-        fixture in 0usize..4,
+        fixture in 0usize..5,
     ) {
         let fixture = [
             "schema1.spherecut",
             "schema2.spherecut",
             "schema3.spherecut",
             "schema4.spherecut",
+            "schema6.spherecut",
         ][fixture];
         let text = std::fs::read_to_string(data_dir().join(fixture)).unwrap();
         let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
