@@ -449,14 +449,17 @@ when a call gives `output` and `project` when it gives `create`, as are
   `at`). `add_media` takes only `path`, probed beneath the roots, as
   `set_source`'s camera form reads its media's file (Projects).
   `set_media_path` (M5.8) takes only `media` and `path`: the file
-  where the media's video is now, probed beneath the roots and named
+  where the media's video is now, opened beneath the roots and named
   near the project's folder as `add_media`'s is, which must hold that
-  media's video (the same stream, picture size and frame rate, and a
-  length within a frame), else `bad_edit` at `edits[i].path` says what
-  differs; its fingerprint is the server's, read from the file (a
-  field beside the two is `bad_argument`), and a file whose contents
-  differ from those the media was added with stands with
-  `other_copy`. The result gives the new `revision`, the ids each edit made (`ids`, one
+  media's video (the stream at the media's stream's index, of the same
+  picture size and frame rate and a length within a frame, and for a
+  camera's pair its second lens at its index, of the same size and
+  rate), else `bad_edit` at `edits[i].path` says what differs. Nothing
+  else is asked of the file: the media keeps its source, whatever
+  `add_media` would make of the file. Its fingerprint is the server's,
+  read from the file (a field beside the two is `bad_argument`), and a
+  file whose contents differ from those the media was added with
+  stands with `other_copy`. The result gives the new `revision`, the ids each edit made (`ids`, one
   entry an edit that added something, by its index), and whether
   the agent may undo it; `if_revision` refuses the edit
   (`stale_revision`) unless the project is still at that revision, and
@@ -641,7 +644,8 @@ each (`docs/design/m5-plan.md` section 3.4), and `set_media_path`
 the file it checks.
 
 **The files beside a project.** `trip.spherecut` has three hidden files
-beside it that Spherecut makes and nothing else should touch:
+beside it that Spherecut makes, and now and then kept copies of a
+fourth kind, that nothing else should touch:
 
 - `.trip.spherecut.lock`, the lock. The window holds it while the
   project is open; `project` with `create`, `edit` and `undo` hold it
@@ -667,9 +671,21 @@ beside it that Spherecut makes and nothing else should touch:
   there are some and when the window loses focus, and removed by Save
   and a clean exit. One left by a crash is offered when the window next
   opens the project, if the project is still the file it was copied
-  from; once the project is changed (an agent's `edit` after the crash
-  among the changes) the window says the copy isn't this project's and
-  leaves it. The tools never read or write it.
+  from. One the project file already holds (the window saved the
+  copy's steps, or the file has the same contents) is left for the
+  next copy to replace. Any other, once the project is changed (an
+  agent's `edit` after the crash among the changes), of another
+  project, or one the window can't read, it moves aside, as below, and
+  says so. The tools never read or write it.
+- `.trip.spherecut.autosave-20270102T140530Z`, a crash's copy the
+  window couldn't offer back, kept under the time it was written (the
+  time it was found, for one the window can't read; M5.8's review),
+  where the project's own copies never reach it. The notice offers to
+  open it as an untitled project (not one the window can't read),
+  whose copy it then is, removed by that project's Save or a clean
+  exit; otherwise it stays until someone deletes it. A copy the window
+  can't move aside it leaves where it is, and doesn't autosave the
+  project over it. The tools never read or write either.
 
 A project changed on disk since a call read it (by a text editor, git,
 a sync tool) is never saved over: `changed_on_disk`, and nothing is

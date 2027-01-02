@@ -17601,6 +17601,32 @@ media's frames did (its keys are in source time, which a re-encode of
 the same clip keeps); or a relink wants a search beneath the folder, or
 by content rather than name and size.
 
+*Updated 2027-01-02 (M5.8's review):* a copy not made over the file as
+it is now is left for the next copy to replace only where the file
+provably holds its work: the file's history holds the copy's done steps
+ending where its cursor was, or the file's project has the same
+contents; a revision the file has reached no longer counts. Every other
+copy refused (another state, another project, unreadable) is moved
+aside as `.name.spherecut.autosave-<time>`, under the project's lock
+with a rename that replaces nothing, and its notice offers to open it
+as an untitled project; one that can't be moved is left, and the
+project isn't autosaved while it is there. So no refused copy is ever
+replaced unseen, which "deleting a refused copy" above meant to rule
+out. The worker finishes its queue after the window stops listening; a
+clean exit removes the copy only when nothing is unsaved or the user
+answered the close; changes made during a save are copied at once after
+it. The window waits for its own process's hold on the lock. A name
+keeps 246 bytes for the project and its history, and one with no room
+for the autosave (245) isn't autosaved, said once. The relink probe
+opens only what `relink::relink` compares, not the bin's rules for a
+new media, and a camera pair's second lens must match too (same index,
+size and rate); the folder search matches by name and fingerprint (size
+and first MiB), following links. A relink's warning stays while its
+media point where it put them; the one clip's path is looked at on a job
+before the player opens it, a missing file said with Relink…; a
+sequence's offline notice names a media still offline (m5-plan
+amendment 8).
+
 ## Open
 
 - **telemetry-parser** (Gyroflow's camera metadata parser). DJI Osmo 360

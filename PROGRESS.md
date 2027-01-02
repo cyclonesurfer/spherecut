@@ -288,7 +288,8 @@ is pointed at it again without losing a clip.
   opens the file and deletes the copy. A copy of another project, of
   an untitled one, or of this one before something else changed the
   file (an agent's edit after the crash), and one this build can't
-  read, are refused in a notice in words and left as they are. At
+  read, are refused in a notice in words and, since the review, kept
+  aside under their time, to open as untitled (Review, 1). At
   start the untitled copies no window holds are listed on a job, and a
   notice says how many a crash left; its button and File ▸ Recover…
   open "Recover unsaved work", a row for each with its time, Recover
@@ -306,7 +307,8 @@ is pointed at it again without losing a clip.
   or first MiB differ stands with a warning notice: another copy or
   encode of the same video. After a relink the folder its file is in is
   searched on a job for the project's other missing media by file name
-  and size, each checked the same way, and those found are offered in
+  and size (and, since the review, first MiB), each checked the same
+  way, and those found are offered in
   the window, "Relink these too", as one more step. The one clip's
   player opens its file again when its path changes (a relink, its undo,
   an agent's edit synced), and the sequence's players are given the new
@@ -341,10 +343,12 @@ is pointed at it again without losing a clip.
   base by contents (size and hash) and revision, not the file's time;
   the interval counted from the first change not copied; a copy made
   over an earlier state the file has reached isn't offered, with a trace
-  line only; untitled copies under their own names and locks; the
+  line only (since the review, only where the file holds its work;
+  Review, 1); untitled copies under their own names and locks; the
   offer a window of its own before the project opens, not a notice;
   Relink… a path field in the manner of Save as; the folder search in
-  that one folder, by name and size, only for missing media; a mismatch
+  that one folder, by name and size (and first MiB since the review),
+  only for missing media; a mismatch
   refused through `bad_edit` with no new error code.
 - **Tests.** Core: `project_autosave`, three (a copy read back beside
   an untouched project file, with its history and relative paths; the
@@ -379,21 +383,167 @@ is pointed at it again without losing a clip.
   path still there, the first clip shown before the relink, the copy
   offered over a file saved since, an inverse made of the new value, an
   absolute path in the history, a length a frame and a millisecond off
-  taken, and schema 3's file taken for schema 4's project.
-- **Tier 1.** About 2.5 s added to the everyday check:
-  `never_blocks_autosave` 1.7 s alone (2.0 s in the full run), the new
-  core tests about 0.2 s, the agent's new test and the op in the
-  every-op and example tests about 0.5 s, and the unit tests within
-  their binaries' noise. `autosave` (six tests, about 4.4 s) is a whole
-  `Why::Cost` line of the heavy set.
-- **Left.** A copy over an earlier state the file has reached is left
-  with a trace line, no notice; times are said in UTC; the folder
-  search looks in one folder, not beneath it; undoing a relink points
-  the one player back at the missing file, whose notice offers Relink…
-  again; autosave is checked with small clips on lavapipe, not with an
-  8K camera project's history. Not in M5.8: audio tracks in the window,
-  J and L cuts (M5.9).
-- **Checks.** Core's tests, 233 pass over 12 binaries (10 s with the
+  taken, and schema 3's file taken for schema 4's project. After the
+  review (below): core's `project_autosave` five (the descent and the
+  kept copy added), `relink`'s unit tests two (a pair's second lens),
+  the folder's lock and name tests; the app's `autosave` nine (a long
+  name, a save under way and an exit not asked; the relink's probe; the
+  folder search; the recovery and relink tests extended) and the
+  worker's unit test.
+- **Tier 1.** After the review, about 2.8 s added to the everyday
+  check: `never_blocks_autosave` 1.9 s, the new core tests about 0.35 s
+  (`project_autosave` 0.05 s, `project_relink` with its property test
+  at 64 cases 0.15 s, the folder's wait for its own hold 0.15 s), the
+  agent's new test and the op in the every-op and example tests about
+  0.5 s, and the unit tests within their binaries' noise. `autosave`
+  (nine tests, about 7 s) is a whole `Why::Cost` line of the heavy set.
+- **Left.** Times are said in UTC; the folder search looks in one
+  folder, not beneath it; autosave is checked with small clips on
+  lavapipe, not with an 8K camera project's history. After the review:
+  kept copies (`.name.spherecut.autosave-<time>`) stay until opened or
+  deleted; an agent's call just after the window closes a project can
+  still be refused `project_locked` while the worker finishes an op; a
+  project whose name leaves no room for a kept copy's time (over 228
+  bytes) isn't autosaved while its refused copy is there, and a project
+  whose refused copy couldn't be moved aside isn't autosaved for the
+  rest of the session, even once that copy is gone. Not in M5.8: audio
+  tracks in the window, J and L cuts (M5.9).
+- **Review.** A fresh review (010175b..m5/autosave at 64c2b9e) found
+  one major bug and nine minor ones, 1 to 10, and nits from 11 on; the
+  ten and nits 11, 12 and 16 taken (2027-01-02), the other nits left as
+  the coordinator chose. Each fix has a test that fails without it,
+  checked by putting the old code back, or a `must_fail` control; the
+  ones with none are named.
+  1 (major). A crash's copy was dropped unseen once the file's revision
+  caught up: `judge` said Older whenever the copy's revision was at or
+  under the file's, base or not, so an agent's three edits after a
+  crash made a copy of three unsaved steps "older", and the project's
+  next copy replaced it. A copy is Older now only where the file
+  provably descends from it (`autosave::descends`): the file's history
+  holds the copy's done steps as a run ending where the copy's cursor
+  was, or the file's project has the same contents. Any other copy not
+  offered (another state, another project, unreadable) is moved aside
+  under the project's lock as `.name.spherecut.autosave-<time>`
+  (`ProjectFolder::keep_autosave`, a rename that replaces nothing; the
+  time the copy was written, or found for an unreadable one), where the
+  project's copies never reach it; its notice names it and, for one
+  that reads, offers "Open as untitled", which opens its project and
+  history untitled and unsaved, the kept copy then its copy, removed by
+  its Save or a clean exit (`remove_kept`). One that can't be moved is
+  left, and the project isn't autosaved while it is there. Tests: core's
+  `a_copy_is_older_only_where_the_file_holds_its_work`, the reviewer's
+  sequence (a copy at revision 3 over base 0; Other after each of an
+  agent's edits 1 to 4, the third a `must_fail` control; Older after the
+  window saved the copy's steps and an agent edited, after two of them
+  were undone before the save, and for the same contents with no
+  history), which fails with the old rule at the third edit; core's
+  `a_copy_not_the_projects_is_kept_aside_by_its_time`; the window's
+  recovery test, where a copy the file holds is left with no notice and
+  each refused copy (another state, an untitled project's, junk) is kept
+  beside the project with the same bytes and, but for the junk, opened
+  untitled and dirty with Open as untitled, the kept copy removed
+  after.
+  2. A clean exit could leave the copy: the worker stopped at its first
+  failed send of an outcome, skipping what was queued, the exit's
+  removal among it. It goes on (`let _ = out.send(..)`). Test: the
+  unit test `ops_sent_before_a_clean_exit_are_done_after_it`, a held op
+  (a test-only `Op::Hold`) then a removal, the exit taken, the hold let
+  go: the copy is gone; it fails with the old loop. A large history
+  stands in for the hold in the reviewer's account; the hold makes it
+  certain.
+  3. The window could refuse its own project: its queued ops hold the
+  lock, and `lock` gave up after seeing a GUI holder twice. A GUI
+  holder of the window's own process is taken as passing when the
+  window asks (`By::Gui`), so it waits up to its wait; an agent's call
+  is still refused at once. Test: core's
+  `the_window_waits_for_its_own_hold_a_moment` (`must_fail` control: an
+  agent's lock refused at once over the window's hold; the window's
+  waits over 100 ms for its own hold let go at 150 ms); it fails with
+  the old rule. No window test: the race needs the worker to hold the
+  lock at the moment of a reopen.
+  4. The one clip's "Relinked to another copy" warning went at the next
+  pass: the file opened again and `forget_file` dropped it. That keeps
+  `Relink` now and `drop_doc` removes it; it also goes once a media it
+  names points elsewhere (`warned_stands`, an undo). Test:
+  `an_offline_clip_is_relinked_and_plays` relinks another encode and
+  finds the warning up once the copy shows; it fails without the fix.
+  5. Undoing a one-clip relink to a missing path said "This file can't
+  be opened" (`OpenFailed(0)`) with no Relink…. The one clip's new path
+  is looked at on a job first (`follow_one`); a missing file closes the
+  last and puts up the missing video's notice with Relink…, as the
+  project's open does (`relink::missing_notice`). Test: the same test
+  undoes and finds that notice naming the media, no `OpenFailed(0)`,
+  no file open, the warning gone, and relinks from it; it fails (times
+  out) without the fix.
+  6. The window's relink used the bin's add gate (`media_of`), which
+  refuses another projection's metadata, an uncalibrated pair and an
+  LRV's name. `relink::check` opens only what `relink::relink`
+  compares: the stream at the media's index, a pair's second lens, the
+  fingerprint (`spherecut_media::project::{stream_video, fingerprint}`,
+  split from `project_media`); the agent's `set_media_path` opens the
+  media's stream in the same way (`relink_probe`). Test:
+  `a_relink_asks_of_the_file_only_what_it_compares`, a copy under an
+  LRV's name relinked (`must_fail` control: the bin refuses it); it
+  fails with the LRV refusal put back in `check`.
+  7. A sequence's offline notice named the last media found offline and
+  went only when none was left, so after relinking that one its
+  Relink… opened the window for a media no longer offline. Once the
+  media it named is relinked, the notice names one still offline
+  (`sequence::give`); `open_window` opens only for a media the bin
+  found offline or changed (`may_relink`) or the players did (the
+  sequence's offline set, or the one clip's notice). Tests: the
+  sequence relink test checks the notice names the other media after
+  the first relink, and that the relinked one asked again leaves the
+  finds offered; each fails without its fix.
+  8. The relink check ignored a camera pair's second lens. For
+  `DualFisheye` the file's stream at the second lens's index must be
+  there, of the same size and rate (`relink::second_lens`), in the
+  window and for agents. Test: core's `a_pairs_second_lens_is_checked_too`
+  (none there, another size, another rate refused; a match taken). No
+  window or agent test: synth writes a pair's lenses alike.
+  9. The folder search matched by name and size and skipped links. It
+  asks a file of the name for the fingerprint's size and first MiB
+  hash and follows a link to its file. Test:
+  `a_folder_search_reads_contents_and_follows_links` (a copy found, a
+  link to a copy elsewhere found, a file of the same size with a byte
+  changed not; controls: that file's size is the media's, and a check
+  alone would take it); the old search found `a.mp4` and `b.mp4`.
+  10. Save removed a copy holding changes made while it ran, then
+  waited a whole interval. A save that leaves the project dirty sets
+  the copy due at once, the removal going first on the worker. Test:
+  `a_long_name_a_save_under_way_and_an_unasked_exit`, a rename during a
+  save copied without moving the clock; it fails without the fix.
+  Nits. 11: M5.8 had taken the name limit from 246 to 245 bytes for
+  every use. Loading, locking and saving keep 246; only the autosave
+  needs 245 (`AUTOSAVE_ROOM`), and a project with no room for one isn't
+  autosaved, said once. Tests: core's
+  `a_name_too_long_for_its_history_is_refused` (247 refused, 246
+  created, locked, loaded and saved, its autosave refused, 245's
+  written) and the window's long-name test (a 246-byte name opens,
+  says it isn't autosaved, writes none, saves). 12: a clean exit
+  removed the copy whatever was unsaved; it removes it only where
+  nothing is unsaved or the close was answered. Test: the long-name
+  test's exit not asked keeps the copy at its revision (`must_fail`
+  control: the project is dirty); it fails without the guard, and the
+  three clean exits in the other tests now answer "Don't save" first.
+  16: `never_blocks_autosave` asserted the copy existed after the focus
+  loss, as it did before; it now reads the copy's revision, which must
+  be the one the focus loss copied.
+- **Checks.** After the review: core's tests, 237 pass over 12
+  binaries (10 s with the build). The app's, 360 pass, 4 ignored, over
+  45 binaries, in 9.9 min with the build; one fails,
+  `fine_tune_end_to_end_on_one_fixture`, on this box's JPEG encoder as
+  on main (smoke passed this time). The app's lib 182 pass (3.8 s),
+  `autosave` 9 (6.4 s; 7.2 s alone), `never_blocks_autosave` 1 (1.8 s).
+  Agents' tests, 325 pass, 2 ignored, over 19 binaries, in 4.3 min with
+  the build; 16 fail, all on this box's JPEG encoder ("FFmpeg's JPEG
+  encoder failed": look 8, compare 2, project 3, recipes 2, doctor 1);
+  render's 14 pass with `SEQUENCE_FLOORS`. Agents' project 54 of 58
+  (the 3 JPEG, one ignored), docs 6. xtask's tests pass (111).
+  `relinks_apply_undo_and_save` at 100,000 cases passes (221 s). Clippy
+  on the workspace with `-D warnings`, rustdoc of core, app and agent
+  with `-D warnings`, and rustfmt clean.
+  Before the review: core's tests, 233 pass over 12 binaries (10 s with the
   build). The app's, 355 pass, 4 ignored, over 45 binaries, in 9.5 min
   with the build; two fail: `fine_tune_end_to_end_on_one_fixture`, on
   this box's JPEG encoder as on main, and smoke's

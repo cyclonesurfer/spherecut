@@ -574,18 +574,72 @@ and what it replaces, as m3-plan.md's section 0 does.
   that there is one for every schema up to `SCHEMA` and none past it, and that each
   opens, through the folder (with no history) and through `file::load`, to the project
   it was written from, so none was added.
-- **Left.** An older copy (over a state the file has passed) is left with a trace line,
-  no notice. Times are said in UTC. The folder search looks in one folder only.
-  Undoing a relink points the one player at the old, missing path again, whose notice
-  offers Relink… once more. Autosave is checked on lavapipe windows with small clips;
-  the copy of an 8K camera project's history is as large as its history file, written
-  on the worker.
-- **Tier 1.** About 2.5 s of libtest's time added to the everyday check:
-  `never_blocks_autosave` (1.7 s), the new core tests (`project_autosave`,
-  `project_relink` with its property test at 64 cases, and the schema test, about
-  0.2 s), the agent's `set_media_path` test and the every-op example (about 0.5 s), and
-  the unit tests. The window tests (`tests/autosave.rs`, six tests, about 4.4 s) are a
-  whole `Why::Cost` line of the heavy set.
+- **After the review (2027-01-02).**
+  - *7, recovery: older only where the file holds the copy's work.* A copy not made
+    over the file as it is now is older, and left for the next copy to replace, only
+    where the file provably holds what the copy held: the file's history holds the
+    copy's done steps as a run ending where the copy's cursor was (the window saved
+    them, an agent's steps after), or the file's project has the same contents. A
+    revision the file has reached is no longer enough: an agent's three edits after a
+    crash made a copy of three unsaved steps "older" and its next copy would have
+    removed it.
+  - *7, a copy refused is kept aside.* A copy of another state, of another project or
+    one this build can't read is moved aside under the project's lock, as
+    `.name.spherecut.autosave-<time>` (the time it was written, `20270102T140530Z`, or
+    the time it was found for one that can't be read), with a rename that never
+    replaces a file, where the project's own copies never reach it; its notice names
+    it, and for one that reads offers "Open as untitled", which opens its project and
+    history untitled and unsaved, the kept copy then its own copy, removed by its Save
+    or a clean exit. A copy that can't be moved aside (its name too long beside its
+    time, a read-only folder) is left where it is and the project isn't autosaved
+    while it is there, the notice saying so.
+  - *7, the worker and the exit.* The worker goes on with its queue when the window
+    has stopped listening for outcomes, so a removal queued before a clean exit is
+    done. A clean exit removes the open project's copy only where nothing is unsaved
+    or the user answered the close ("Don't save"); an exit not asked (the window gone
+    with changes) keeps it. Changes made while a save was under way are copied at
+    once after it, not an interval later, the save's removal of the copy going first.
+  - *7, the window's own hold.* The window's lock of a project waits, up to its wait,
+    for a hold of the window's own process (its worker finishing a queued write) rather
+    than refusing it as another window's; an agent's call is still refused at once
+    while the window holds the lock.
+  - *7, names.* A project's name may take 246 bytes, so that its history fits beside
+    it, as before M5.8; its autosave needs one byte more (245), and a project whose name
+    leaves no room for one opens, saves and is locked as before but isn't autosaved, a
+    notice saying so once.
+  - *7, relinking in the window.* The window's probe opens only what a relink compares
+    (the stream at the media's stream's index, a camera pair's second lens at its
+    index, the fingerprint), not the bin's rules for a file it adds, so a media made
+    with Treat as equirect, an uncalibrated pair or a file under an LRV's name relinks
+    as `set_media_path` relinks it. A camera's pair also needs its second lens at the
+    same index, of the same size and rate as the first. The folder search asks a file
+    of the media's name for its size and its first MiB's hash, the media's
+    fingerprint, and follows a link to its file. A relink's warning stays while the
+    media it names point where it relinked them, the one clip's file opened again or
+    not, and goes with an undo. The one clip's new path is looked at on a job before
+    the player is given it; a file missing there closes the last and puts up the
+    missing video's notice with Relink…, as the project's open does, not the player's
+    refusal. In a sequence the offline notice, once the media it named is relinked,
+    names another still offline; the window opens only for a media the bin found
+    offline or changed, or the players did.
+  - *8, agents.* `set_media_path` opens the file as the window's probe does (the stream
+    at the media's stream's index, not the one `add_media` would pick) and checks a
+    pair's second lens too; nothing else `add_media` says of a file applies.
+- **Left.** Times are said in UTC. The folder search looks in one folder only.
+  Autosave is checked on lavapipe windows with small clips; the copy of an 8K camera
+  project's history is as large as its history file, written on the worker. After the
+  review: kept copies stay until opened or deleted; an agent's call right after the
+  window closes a project can still be refused `project_locked` while the worker
+  finishes an op; a project whose name leaves no room for a kept copy's time beside it
+  (over 228 bytes) isn't autosaved while its refused copy is there, nor, for the rest
+  of the session, one whose refused copy couldn't be moved aside, even once it is gone.
+- **Tier 1.** After the review, about 2.8 s of libtest's time added to the everyday
+  check: `never_blocks_autosave` (1.9 s), the new core tests (`project_autosave`,
+  `project_relink` with its property test at 64 cases, the folder's wait for its own
+  hold and the schema test, about 0.35 s), the agent's `set_media_path` test and the
+  every-op example (about 0.5 s), and the unit tests. The window tests
+  (`tests/autosave.rs`, nine tests, about 7 s) are a whole `Why::Cost` line of the heavy
+  set.
 
 ## 1. Summary
 
