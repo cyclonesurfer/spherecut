@@ -35,29 +35,44 @@ pub fn project_media(
     path: &Path,
     info: &VideoStreamInfo,
 ) -> Result<Media, String> {
+    let video = stream_video(info)?;
+    let fingerprint = fingerprint(source)?;
+    Ok(Media {
+        id: MediaId::NEW,
+        path: std::path::absolute(path).map_err(|e| e.to_string())?,
+        fingerprint,
+        video,
+        source: project::Source::Equirect {},
+        caps: project::Caps::default(),
+        stabilize: project::Stabilize::default(),
+    })
+}
+
+/// What a project records of the video stream that opened as `info`: its
+/// index, picture size, frame rate and length. Refused in words where
+/// the rate or the length isn't known. Pure.
+pub fn stream_video(info: &VideoStreamInfo) -> Result<MediaVideo, String> {
     let rate = match info.timing {
         Timing::Constant(r) | Timing::Variable { average: Some(r) } => r,
         Timing::Variable { average: None } => return Err("its frame rate isn't known".into()),
     };
     let duration = info.duration.ok_or("its length isn't known")?;
+    Ok(MediaVideo {
+        stream: u32::try_from(info.index).map_err(|e| e.to_string())?,
+        width: info.size.0,
+        height: info.size.1,
+        rate,
+        duration,
+    })
+}
+
+/// The file `source` opens, its size and the FNV-1a of its first MiB,
+/// read through `source.open`.
+pub fn fingerprint(source: Source<'_>) -> Result<Fingerprint, String> {
     let named = |e: std::io::Error| format!("{}: {e}", source.name.display());
     let bytes = std::fs::metadata(source.open).map_err(named)?.len();
     let head = file::head_hash(source.open).map_err(named)?;
-    Ok(Media {
-        id: MediaId::NEW,
-        path: std::path::absolute(path).map_err(|e| e.to_string())?,
-        fingerprint: Fingerprint { bytes, head },
-        video: MediaVideo {
-            stream: u32::try_from(info.index).map_err(|e| e.to_string())?,
-            width: info.size.0,
-            height: info.size.1,
-            rate,
-            duration,
-        },
-        source: project::Source::Equirect {},
-        caps: project::Caps::default(),
-        stabilize: project::Stabilize::default(),
-    })
+    Ok(Fingerprint { bytes, head })
 }
 
 /// The two-lens source of the camera file `source` opens, which `report`

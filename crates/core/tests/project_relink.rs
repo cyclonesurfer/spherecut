@@ -53,7 +53,7 @@ fn set_media_path_applies_and_undoes() {
     let m = the_media(&p).clone();
     let moved = PathBuf::from("/moved/VID_1.mp4");
     let other = copy_of(&m.fingerprint, 7);
-    let r = relink(&m, moved.clone(), &m.video, &other).unwrap();
+    let r = relink(&m, moved.clone(), &m.video, &other, None).unwrap();
     assert!(r.warning.is_some(), "another copy warned");
     let before = p.clone();
     let mut h = History::new();
@@ -143,7 +143,7 @@ fn a_history_writes_a_relinks_paths_beside_its_project() {
     let mut p = project_at(old.to_str().unwrap());
     let m = the_media(&p).clone();
     let mut h = History::new();
-    let r = relink(&m, new.clone(), &m.video, &m.fingerprint).unwrap();
+    let r = relink(&m, new.clone(), &m.video, &m.fingerprint, None).unwrap();
     h.record(&mut p, "Relink", Origin::User, &[r.edit]).unwrap();
     let name = OsStr::new("trip.spherecut");
     let folder = ProjectFolder::open(&first).unwrap();
@@ -215,7 +215,7 @@ proptest! {
         let mut states = vec![p.clone()];
         for (a, b) in &steps {
             let fingerprint = if b % 2 == 0 { m.fingerprint.clone() } else { copy_of(&m.fingerprint, *b) };
-            let r = relink(the_media(&p), a_path(*a), &m.video, &fingerprint).unwrap();
+            let r = relink(the_media(&p), a_path(*a), &m.video, &fingerprint, None).unwrap();
             prop_assert_eq!(r.warning.is_some(), fingerprint != the_media(&p).fingerprint);
             let before = p.clone();
             let step = h.record(&mut p, "Relink", Origin::User, &[r.edit]).unwrap().clone();

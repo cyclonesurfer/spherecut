@@ -503,10 +503,25 @@ fn give(s: &mut AppState, now: Instant) {
     let opens = opens_of(&doc.project);
     if opens != q.opens {
         // A media whose open changed, its path relinked (D129), is tried
-        // again, and its offline notice goes once none is left.
+        // again, and its offline notice goes once none is left; while one
+        // is, a notice that named one relinked names it instead (the M5.8
+        // review's seventh finding).
         q.offline.retain(|m| q.opens.get(m) == opens.get(m));
-        if q.offline.is_empty() {
-            s.notices.retain(|k| *k != NoticeKind::MediaOffline);
+        let named = match s
+            .notices
+            .get(&NoticeKind::MediaOffline)
+            .and_then(|n| n.action)
+        {
+            Some(crate::notices::NoticeAction::Relink(m)) => Some(m),
+            _ => None,
+        };
+        match q.offline.first() {
+            None => s.notices.retain(|k| *k != NoticeKind::MediaOffline),
+            Some(left) if named.is_some_and(|m| !q.offline.contains(&m)) => {
+                let path = doc.project.media_by_id(*left).map(|m| m.path.as_path());
+                s.notices.push(offline_notice(*left, path));
+            }
+            Some(_) => {}
         }
         q.player.set_opens(opens.clone(), now);
         q.opens = opens;
@@ -565,25 +580,25 @@ fn events(s: &mut AppState) {
         return;
     };
     for media in offline {
-        let path = doc
-            .project
-            .media_by_id(media)
-            .map(|m| m.path.display().to_string())
-            .unwrap_or_default();
-        s.notices.push(
-            Notice::new(
-                NoticeKind::MediaOffline,
-                Severity::Error,
-                "A clip's video can't be opened",
-            )
-            .impact(format!("{path} can't be opened; its clips show black"))
-            .fix(format!(
-                "Relink… to point it at the file where it is now, or put the video back at \
-                 {path} and open the project again"
-            ))
-            .action(crate::notices::NoticeAction::Relink(media)),
-        );
+        let path = doc.project.media_by_id(media).map(|m| m.path.as_path());
+        s.notices.push(offline_notice(media, path));
     }
+}
+
+/// An offline clip's notice, for `media` at `path`, with Relink….
+fn offline_notice(media: MediaId, path: Option<&std::path::Path>) -> Notice {
+    let path = path.map(|p| p.display().to_string()).unwrap_or_default();
+    Notice::new(
+        NoticeKind::MediaOffline,
+        Severity::Error,
+        "A clip's video can't be opened",
+    )
+    .impact(format!("{path} can't be opened; its clips show black"))
+    .fix(format!(
+        "Relink… to point it at the file where it is now, or put the video back at {path} and \
+         open the project again"
+    ))
+    .action(crate::notices::NoticeAction::Relink(media))
 }
 
 /// Each camera media's rig built again when its source or its sides

@@ -3,30 +3,36 @@
 //!
 //! The bin's Relink… (and the missing video's notice) opens a small
 //! window, in the manner of Save as, with a path field. The file there
-//! is probed on a job, as the bin probes a file it adds, and checked to
-//! hold the media's video ([`spherecut_core::project::relink`]); one that
-//! doesn't is refused in the window in its words, and one whose contents
-//! differ from those the media was added with is taken with a warning.
-//! The relink is one `set_media_path` step.
+//! is probed on a job for what a relink compares, not by the bin's rules
+//! for a file it adds ([`check`]), and checked to hold the media's video
+//! ([`spherecut_core::project::relink`]); one that doesn't is refused in
+//! the window in its words, and one whose contents differ from those the
+//! media was added with is taken with a warning. The relink is one
+//! `set_media_path` step.
 //!
 //! Once one media is relinked, the folder its file was found in is
 //! searched, on a job, for the project's other offline media by file
-//! name and size, each found probed and checked the same way; those that
-//! pass are offered in the window, to relink in one step.
+//! name, size and first MiB (the fingerprint's head; a link there is
+//! followed to its file), each found probed and checked the same way;
+//! those that pass are offered in the window, to relink in one step.
 //!
 //! The one clip's player and the sequence's pick up a media's new path
 //! whatever changed it (a relink, its undo or redo, an agent's edit the
 //! window synced): the one player opens the one clip's file again when
-//! its path changes, and the sequence's players are given the new opens.
-//! Nothing here waits on the UI thread.
+//! its path changes, once a job has seen the file there (one that isn't
+//! says so, as the project's open does, with Relink…), and the
+//! sequence's players are given the new opens. A relink's warning stays
+//! while the media it names point where it relinked them. Nothing here
+//! waits on the UI thread.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use spherecut_core::project::file::{self, MediaStatus};
 use spherecut_core::project::relink::relink;
-use spherecut_core::project::{Edit, Media, MediaId, Source};
-use spherecut_media::backend::MediaBackend;
+use spherecut_core::project::{Edit, Media, MediaId, MediaVideo, Source};
+use spherecut_media::backend::{MediaBackend, VideoRequest};
 use spherecut_media::doctor::Severity;
 
 use crate::app::AppState;
@@ -91,7 +97,23 @@ pub struct Relinker {
     /// the project's generation: an edit that changes it opens the file
     /// again.
     one: Option<(u64, MediaId, PathBuf)>,
+    /// The one clip's new path being looked at, on a job, before the
+    /// one player is given it: there, or missing.
+    following: Option<Following>,
+    /// The media and paths the relink warning up is of: it goes once
+    /// any points elsewhere (an undo).
+    warned: Vec<(MediaId, PathBuf)>,
     threads: Threads,
+}
+
+/// The one clip's media path changed: whether its file is there, on a
+/// job, for the project of `generation`.
+#[derive(Debug)]
+struct Following {
+    generation: u64,
+    media: MediaId,
+    path: PathBuf,
+    job: Job<MediaStatus>,
 }
 
 impl Relinker {
@@ -133,22 +155,29 @@ impl Relinker {
         }
     }
 
+    /// The one clip's look at its new path let go of.
+    fn stop_following(&mut self) {
+        if let Some(f) = self.following.take() {
+            self.threads.keep(f.job);
+        }
+    }
+
     /// The jobs' threads, for the join at exit.
     pub fn take_threads(&mut self) -> Vec<std::thread::JoinHandle<()>> {
         self.close();
+        self.stop_following();
         self.threads.take()
     }
 }
 
 /// The Relink window opened for `media` of the open project, its path
-/// field empty, the path the project holds as its hint.
+/// field empty, the path the project holds as its hint; only for a media
+/// the bin found offline or changed ([`may_relink`]) or the players
+/// found offline: the sequence's offline media, or the one clip's whose
+/// missing video's notice is up. A notice left from before a relink
+/// opens nothing (the M5.8 review's seventh finding).
 pub fn open_window(s: &mut AppState, media: MediaId) {
-    if s.reframe
-        .doc
-        .as_ref()
-        .and_then(|d| d.project.media_by_id(media))
-        .is_none()
-    {
+    if !may_relink(s, media) && !offline(s, media) {
         return;
     }
     let path = String::new();
@@ -161,12 +190,37 @@ pub fn open_window(s: &mut AppState, media: MediaId) {
     });
 }
 
-/// The file at `path` probed through `backend` as the bin probes a file
-/// it adds, and checked to hold `media`'s video. On a job.
+/// The file at `path` probed through `backend` for what a relink
+/// compares, and checked to hold `media`'s video: the stream at the
+/// media's stream's index, and for a camera's pair the one at its second
+/// lens's, each opened for its size, rate and length, and the file's
+/// fingerprint. Nothing else is asked of it, not the bin's rules for a
+/// file it adds (the M5.8 review's sixth finding): a media made with
+/// Treat as equirect, or an uncalibrated pair an agent added, relinks to
+/// its file as `set_media_path` relinks it. On a job.
 pub fn check(backend: &dyn MediaBackend, media: &Media, path: &Path) -> Result<Checked, String> {
-    let probed = crate::media_bin::media_of(backend, path)?;
-    let r =
-        relink(media, probed.path, &probed.video, &probed.fingerprint).map_err(|p| p.message)?;
+    spherecut_core::may_block("probing a file to relink a media to");
+    let open = |stream: u32| -> Result<MediaVideo, String> {
+        let request = VideoRequest {
+            stream: Some(stream as usize),
+            interrupt: Arc::new(AtomicBool::new(false)),
+            ..VideoRequest::default()
+        };
+        let info = backend
+            .open_video(path, &request)
+            .map_err(|e| format!("its stream {stream} can't be opened as video: {e}"))?
+            .info()
+            .clone();
+        spherecut_media::project::stream_video(&info)
+    };
+    let video = open(media.video.stream)?;
+    let second = match &media.source {
+        Source::DualFisheye(d) => open(d.tracks[1]).ok(),
+        _ => None,
+    };
+    let fingerprint = spherecut_media::project::fingerprint(spherecut_media::Source::path(path))?;
+    let path = file::lexical(&std::path::absolute(path).map_err(|e| e.to_string())?);
+    let r = relink(media, path, &video, &fingerprint, second.as_ref()).map_err(|p| p.message)?;
     Ok(Checked {
         edit: r.edit,
         warning: r.warning,
@@ -174,9 +228,11 @@ pub fn check(backend: &dyn MediaBackend, media: &Media, path: &Path) -> Result<C
 }
 
 /// `others`, the project's other media, searched for in `folder` by
-/// their files' names and sizes: each offline one whose name is there
-/// at its size, probed through `backend` and checked, by file name. On
-/// a job.
+/// their files' names and fingerprints: each offline one whose name is
+/// there, a file or a link to one, of its size and with its first MiB's
+/// hash, probed through `backend` and checked, by file name. A file of
+/// the same name and size but other contents isn't offered, nor checked
+/// (the M5.8 review's ninth finding). On a job.
 pub fn search(
     backend: &dyn MediaBackend,
     folder: &Path,
@@ -192,9 +248,25 @@ pub fn search(
             continue;
         };
         let there = folder.join(name);
-        let size = std::fs::symlink_metadata(&there).map(|md| (md.is_file(), md.len()));
+        // A link is followed to its file.
+        let size = std::fs::metadata(&there).map(|md| (md.is_file(), md.len()));
         if size.ok() != Some((true, m.fingerprint.bytes)) {
             continue;
+        }
+        match file::head_hash(&there) {
+            Ok(head) if head == m.fingerprint.head => {}
+            Ok(_) => {
+                tracing::info!(
+                    "{} isn't relinked: its first MiB isn't media {}'s",
+                    there.display(),
+                    m.id
+                );
+                continue;
+            }
+            Err(e) => {
+                tracing::info!("{} isn't relinked: {e}", there.display());
+                continue;
+            }
         }
         match check(backend, m, &there) {
             Ok(c) => found.push((crate::proxy::file_name(&there), c)),
@@ -238,6 +310,7 @@ fn ask(s: &mut AppState) {
 /// waits.
 pub(crate) fn tick(s: &mut AppState) {
     follow_one(s);
+    warned_stands(s);
     let generation = s.reframe.generation();
     if s.relink
         .window
@@ -299,7 +372,7 @@ fn relinked(s: &mut AppState, media: MediaId, checked: Checked) -> Option<Stage>
         return None;
     }
     if let Some(w) = checked.warning {
-        warn(s, &w);
+        warn(s, &w, vec![(media, path.clone())]);
     }
     let others: Vec<Media> = s
         .reframe
@@ -320,8 +393,10 @@ fn relinked(s: &mut AppState, media: MediaId, checked: Checked) -> Option<Stage>
     Some(Stage::Searching { folder, job })
 }
 
-/// A relink to another copy, said.
-fn warn(s: &mut AppState, words: &str) {
+/// A relink to another copy, said: the media relinked and their paths
+/// `of`, while which the warning stands.
+fn warn(s: &mut AppState, words: &str, of: Vec<(MediaId, PathBuf)>) {
+    s.relink.warned = of;
     s.notices.push(
         Notice::new(
             NoticeKind::Relink,
@@ -346,16 +421,47 @@ fn relink_found(s: &mut AppState) {
             .iter()
             .filter_map(|(_, c)| c.warning.as_deref())
             .collect();
+        let of = found
+            .iter()
+            .filter(|(_, c)| c.warning.is_some())
+            .filter_map(|(_, c)| match &c.edit {
+                Edit::SetMediaPath { media, path, .. } => Some((*media, path.clone())),
+                _ => None,
+            })
+            .collect();
         if !warned.is_empty() {
-            warn(s, &warned.join("; "));
+            warn(s, &warned.join("; "), of);
         }
+    }
+}
+
+/// The relink warning up taken down once a media it names points
+/// elsewhere (an undo, another relink) or the project went; it stays
+/// while they hold, the one clip's file opened again or not (the M5.8
+/// review's fourth finding).
+fn warned_stands(s: &mut AppState) {
+    if s.relink.warned.is_empty() {
+        return;
+    }
+    let stands = s.reframe.doc.as_ref().is_some_and(|d| {
+        s.relink
+            .warned
+            .iter()
+            .all(|(m, p)| d.project.media_by_id(*m).is_some_and(|m| m.path == *p))
+    });
+    if !stands {
+        s.relink.warned.clear();
+        s.notices.retain(|k| *k != NoticeKind::Relink);
     }
 }
 
 /// The one clip's file opened again in the one player when its media's
 /// path changed since the player was last given it: a relink, its undo
 /// or redo. A project just opened is seen, not opened again: its open
-/// opened its file, or said it is missing.
+/// opened its file, or said it is missing. The new path is looked at on
+/// a job first; a file missing there closes the last and says so, as
+/// the project's open does, with Relink… (the M5.8 review's fifth
+/// finding), rather than the player's open failing.
 fn follow_one(s: &mut AppState) {
     let generation = s.reframe.generation();
     let now = match &s.reframe.doc {
@@ -366,6 +472,7 @@ fn follow_one(s: &mut AppState) {
     };
     let Some((id, path, media)) = now else {
         s.relink.one = None;
+        s.relink.stop_following();
         return;
     };
     let changed = match &s.relink.one {
@@ -373,15 +480,75 @@ fn follow_one(s: &mut AppState) {
         None => false,
     };
     s.relink.one = Some((generation, id, path.clone()));
-    if !changed {
+    if changed {
+        // The missing video's notice goes with the path it named.
+        s.notices.retain(|k| *k != NoticeKind::MediaOffline);
+        s.relink.stop_following();
+        let m = media.clone();
+        s.relink.following = Some(Following {
+            generation,
+            media: id,
+            path: path.clone(),
+            job: Job::spawn("relink follow", move || file::media_status_of(&m)),
+        });
+    }
+    let Some(f) = s.relink.following.take() else {
+        return;
+    };
+    if (f.generation, f.media, &f.path) != (generation, id, &path) {
+        s.relink.threads.keep(f.job);
         return;
     }
-    // The missing video's notice goes with the path it named.
-    s.notices.retain(|k| *k != NoticeKind::MediaOffline);
+    let status = match f.job.poll() {
+        Poll::Pending => {
+            s.relink.following = Some(f);
+            return;
+        }
+        Poll::Done(status) => status,
+        // The player's open says what is wrong, if anything.
+        Poll::Lost => MediaStatus::Present,
+    };
+    if status == MediaStatus::Missing {
+        s.close_media();
+        s.notices.push(missing_notice(&media));
+        return;
+    }
     match &media.source {
         Source::DualFisheye(d) => s.open_pair(path, d.tracks.map(|t| t as usize)),
         _ => s.open_media(path, vec![Some(media.video.stream as usize)]),
     }
+}
+
+/// The one clip's missing video's notice, for `m`, with Relink….
+pub(crate) fn missing_notice(m: &Media) -> Notice {
+    Notice::new(
+        NoticeKind::MediaOffline,
+        Severity::Error,
+        "The project's video is missing",
+    )
+    .impact(format!(
+        "{} isn't there; the keys and trims are kept",
+        m.path.display()
+    ))
+    .fix(format!(
+        "Relink… to point it at the file where it is now, or put the video back at {} and \
+         open the project again",
+        m.path.display()
+    ))
+    .action(crate::notices::NoticeAction::Relink(m.id))
+}
+
+/// Whether the players found `media` offline: the sequence's, or the one
+/// clip's whose missing video's notice is up.
+fn offline(s: &AppState, media: MediaId) -> bool {
+    if let Some(q) = &s.seq
+        && s.sequence_mode()
+    {
+        return q.offline.contains(&media);
+    }
+    s.notices
+        .get(&NoticeKind::MediaOffline)
+        .is_some_and(|n| n.action == Some(crate::notices::NoticeAction::Relink(media)))
 }
 
 /// The Relink window, in the manner of the project's Save as window: the
@@ -464,7 +631,8 @@ pub fn window(s: &mut AppState, ctx: &egui::Context) {
             }
             Stage::Found { folder, found } => {
                 ui.label(format!(
-                    "{name} is relinked. {} more offline media {} in {}, the same size:",
+                    "{name} is relinked. {} more offline media {} in {}, by name, size and \
+                     first MiB:",
                     found.len(),
                     if found.len() == 1 { "is" } else { "are" },
                     crate::proxy::printable(&folder.display().to_string())

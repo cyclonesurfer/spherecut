@@ -1176,6 +1176,9 @@ impl AppState {
                     | NoticeKind::Autosave
                     | NoticeKind::AutosaveLeft
                     | NoticeKind::Recover
+                    // A relink's warning outlives the file opened again
+                    // (the M5.8 review's fourth finding).
+                    | NoticeKind::Relink
             )
         });
         self.streams.clear();

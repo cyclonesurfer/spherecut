@@ -612,7 +612,7 @@ impl Stabilize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use std::time::Instant;
@@ -743,7 +743,7 @@ mod tests {
     /// A camera media's source in the X5's shape, with a calibration of
     /// my own: written as 11.1 shapes it, every field present, and read
     /// back as it was.
-    fn x5_like() -> DualFisheye {
+    pub(crate) fn x5_like() -> DualFisheye {
         let block = |cx: f64, ypr_deg, t_m, d0: f64| LensCalib {
             xi: 1.5,
             fx: 2000.0,

@@ -691,6 +691,7 @@ impl AppState {
                     | NoticeKind::CapPatch
                     | NoticeKind::Autosave
                     | NoticeKind::AutosaveLeft
+                    | NoticeKind::Relink
             )
         });
     }
@@ -704,7 +705,7 @@ impl AppState {
     }
 
     /// The video closed: the player empty, the panes forgetting it.
-    fn close_media(&mut self) {
+    pub(crate) fn close_media(&mut self) {
         self.forget_file();
         self.info.close();
         self.view.reset();
@@ -1454,23 +1455,7 @@ impl AppState {
             return;
         };
         if status == Some(MediaStatus::Missing) {
-            self.notices.push(
-                Notice::new(
-                    NoticeKind::MediaOffline,
-                    Severity::Error,
-                    "The project's video is missing",
-                )
-                .impact(format!(
-                    "{} isn't there; the keys and trims are kept",
-                    m.path.display()
-                ))
-                .fix(format!(
-                    "Relink… to point it at the file where it is now, or put the video back \
-                     at {} and open the project again",
-                    m.path.display()
-                ))
-                .action(NoticeAction::Relink(m.id)),
-            );
+            self.notices.push(crate::relink::missing_notice(&m));
             return;
         }
         match &m.source {

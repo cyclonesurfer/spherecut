@@ -899,10 +899,14 @@ fn media_paths(h: &H) -> Vec<PathBuf> {
 
 /// A project of one clip whose file moved opens with the missing
 /// video's notice, whose Relink… opens the window; a file of another
-/// picture size is refused there in words naming it, and the moved file
-/// relinks as one step, the one player then opening it and showing its
-/// frame, the notice gone; undo puts the old path back. Control: the
-/// file isn't at its old path.
+/// picture size is refused there in words naming it. Another encode of
+/// the video relinks with its warning, which stays once the one player
+/// has opened it (the M5.8 review's fourth finding); undo puts the old
+/// path back, the player closed, and the missing video's notice up with
+/// Relink… again, not the player's refusal (its fifth), the warning
+/// gone with the path it named. The moved file then relinks as one step,
+/// the one player opening it and showing its frame, the notice gone;
+/// undo puts the old path back. Control: the file isn't at its old path.
 #[test]
 fn an_offline_clip_is_relinked_and_plays() {
     let dir = folder("relink-one");
@@ -933,6 +937,72 @@ fn an_offline_clip_is_relinked_and_plays() {
     assert!(why.contains("512×256, not 1024×512"), "{why}");
     assert_eq!(media_paths(&h), std::slice::from_ref(&old));
 
+    // Another encode of the same video: relinked with its warning, which
+    // outlives the file's open.
+    let copy = synth::write(
+        &Spec {
+            name: "copy".into(),
+            pattern: spherecut_synth::Pattern::Seam,
+            width: 1024,
+            height: 512,
+            frames: 12,
+            codec: spherecut_synth::media::Codec::H264Lossless,
+            spherical: true,
+            ..Spec::default()
+        },
+        &dir.join("copy"),
+    )
+    .unwrap();
+    relink_to(&mut h, &copy);
+    common::step_until(&mut h, WAIT, "the copy shown", |a| {
+        a.state.relink.open_for().is_none()
+            && a.state.player_file() == Some(copy.as_path())
+            && a.state.shown.is_some()
+    });
+    let warned = |h: &H| h.state().state.notices.get(&NoticeKind::Relink).cloned();
+    let w = warned(&h).expect("the relink's warning, once the copy opened");
+    assert!(w.impact.contains("the relink stands"), "{}", w.impact);
+    let media = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .media()[0]
+        .id;
+
+    // Undone: the old path, missing, said as the project's open says it.
+    h.state_mut().state.undo();
+    assert_eq!(media_paths(&h), std::slice::from_ref(&old));
+    common::step_until(&mut h, WAIT, "the missing video's notice again", |a| {
+        a.state.notices.get(&NoticeKind::MediaOffline).is_some()
+    });
+    let n = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::MediaOffline)
+        .cloned()
+        .unwrap();
+    assert_eq!(n.action, Some(NoticeAction::Relink(media)));
+    assert!(n.impact.contains("isn't there"), "{}", n.impact);
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(h.state().state.player_file().is_none());
+    assert!(
+        h.state()
+            .state
+            .notices
+            .get(&NoticeKind::OpenFailed(0))
+            .is_none()
+    );
+    assert!(warned(&h).is_none(), "the warning of a relink undone");
+    h.get_by_label(RELINK_ITEM).click();
+    h.step();
+
     relink_to(&mut h, &new);
     common::step_until(&mut h, WAIT, "the relink", |a| {
         a.state.relink.open_for().is_none()
@@ -956,8 +1026,10 @@ fn an_offline_clip_is_relinked_and_plays() {
 
 /// A sequence of two clips whose files moved together: the offline
 /// clip's notice opens the window for one, whose relink searches the
-/// folder it was found in and offers the other, found there by its name
-/// and size; Relink these too relinks it in one more step, and both
+/// folder it was found in and offers the other, found there by its name,
+/// size and first MiB; the notice then names the other, still offline,
+/// and the one relinked opens no window (the M5.8 review's seventh
+/// finding). Relink these too relinks it in one more step, and both
 /// clips then play, each its own frame, none offline. Control: before
 /// the relink, the first clip doesn't show.
 #[test]
@@ -1020,6 +1092,34 @@ fn a_sequences_offline_clips_are_found_beside_the_one_relinked() {
     });
     assert_eq!(h.state().state.relink.found(), [other]);
     assert_eq!(media_paths(&h), left);
+    let ids: Vec<_> = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .media()
+        .iter()
+        .map(|m| m.id)
+        .collect();
+    let still = if asked == ids[0] { ids[1] } else { ids[0] };
+    let named = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::MediaOffline)
+        .and_then(|n| n.action);
+    assert_eq!(
+        named,
+        Some(NoticeAction::Relink(still)),
+        "the notice's media"
+    );
+    // The one relinked, asked again as a notice left from before would,
+    // opens nothing: the finds stay offered.
+    spherecut_app::relink::open_window(&mut h.state_mut().state, asked);
+    assert_eq!(h.state().state.relink.found(), [other]);
     h.step();
     h.get_by_label(RELINK_FOUND).click();
     h.step();
@@ -1060,5 +1160,80 @@ fn a_sequences_offline_clips_are_found_beside_the_one_relinked() {
             .notices
             .get(&NoticeKind::MediaOffline)
             .is_none()
+    );
+}
+
+/// The Relink window's probe asks only what a relink compares (the M5.8
+/// review's sixth finding): a copy of a project's one clip under an LRV's
+/// name, which the bin refuses to add, relinks its media. Control: the
+/// bin's gate refuses it.
+#[test]
+fn a_relink_asks_of_the_file_only_what_it_compares() {
+    let dir = folder("relink-probe");
+    let a = small(&dir, "a", spherecut_synth::Pattern::Grid, 256);
+    let backend = FfmpegBackend::new();
+    let media = spherecut_app::media_bin::media_of(&backend, &a).unwrap();
+    let lrv = dir.join("LRV_20250101_120000_01_001.lrv");
+    std::fs::copy(&a, &lrv).unwrap();
+    must_fail(
+        "the bin adds the LRV",
+        spherecut_app::media_bin::media_of(&backend, &lrv).is_ok(),
+    );
+    let checked = spherecut_app::relink::check(&backend, &media, &lrv).unwrap();
+    assert_eq!(checked.warning, None);
+    assert!(matches!(
+        checked.edit,
+        Edit::SetMediaPath { ref path, .. } if *path == lrv
+    ));
+}
+
+/// The folder search (the M5.8 review's ninth finding) finds an offline
+/// media by its file's name, size and first MiB, following a link to its
+/// file: of three media whose files moved, the copy at its name is found,
+/// the link at its name to a copy elsewhere is found, and a file of its
+/// name and size whose bytes differ isn't. Control: that file is of the
+/// media's size, and a relink check alone would take it.
+#[test]
+fn a_folder_search_reads_contents_and_follows_links() {
+    let dir = folder("relink-search");
+    let old = dir.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let files = [
+        small(&old, "a", spherecut_synth::Pattern::Grid, 256),
+        small(&old, "b", spherecut_synth::Pattern::Seam, 256),
+        small(&old, "c", spherecut_synth::Pattern::Grid, 128),
+    ];
+    let path = project_of(
+        &dir,
+        &files.iter().map(PathBuf::as_path).collect::<Vec<_>>(),
+    );
+    let project = spherecut_core::project::file::load(&path).unwrap();
+    let moved = dir.join("moved");
+    std::fs::rename(&old, &moved).unwrap();
+    let new = dir.join("new");
+    let elsewhere = dir.join("elsewhere");
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::copy(moved.join("a.mp4"), new.join("a.mp4")).unwrap();
+    // b's bytes changed inside its pictures, its size kept.
+    let mut b = bytes(&moved.join("b.mp4"));
+    let mdat = b.windows(4).position(|w| w == b"mdat").unwrap();
+    b[mdat + 64] ^= 0x01;
+    std::fs::write(new.join("b.mp4"), &b).unwrap();
+    std::fs::copy(moved.join("c.mp4"), elsewhere.join("c.mp4")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join("c.mp4"), new.join("c.mp4")).unwrap();
+
+    let backend = FfmpegBackend::new();
+    let found = spherecut_app::relink::search(&backend, &new, project.media());
+    let names: Vec<&str> = found.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["a.mp4", "c.mp4"]);
+    let b_media = &project.media()[1];
+    must_fail(
+        "b's other bytes of another size",
+        std::fs::metadata(new.join("b.mp4")).unwrap().len() != b_media.fingerprint.bytes,
+    );
+    must_fail(
+        "a relink check refuses b's other bytes",
+        spherecut_app::relink::check(&backend, b_media, &new.join("b.mp4")).is_err(),
     );
 }

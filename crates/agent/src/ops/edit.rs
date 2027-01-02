@@ -15,7 +15,8 @@ use spherecut_camera::profile::{self, OtherCalibration, ProfileError};
 use spherecut_core::project::Gains;
 use spherecut_core::project::{
     AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Fingerprint, Kept, Key, MarkerId,
-    Media, MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId, file, relink,
+    Media, MediaId, MediaVideo, Origin, Problem, Project, Source, StabilizeMode, TargetId, file,
+    relink,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_media::motion::{self, MotionError};
@@ -635,14 +636,17 @@ fn edit(
 const SET_MEDIA_PATH: &str = "set_media_path";
 
 /// `set_media_path` as the agent writes it, `{"op": "set_media_path",
-/// "media": M, "path": P}` (M5.8, D129): the file at `P` probed beneath
-/// the roots as `add_media` probes one, refused as it refuses one, and
+/// "media": M, "path": P}` (M5.8, D129): the file at `P` opened beneath
+/// the roots as `add_media` opens one, refused as it refuses one, and
 /// named near the project's folder `near`; then checked to hold media
-/// M's video (`relink::relink`: the same stream, picture size and rate,
-/// and a duration within a frame), a file that doesn't refused
-/// `bad_edit` in those words. Its fingerprint is always the file's, so
-/// the agent gives none; a file whose contents differ from those the
-/// media was added with applies with the warning `other_copy`.
+/// M's video (`relink::relink`: the stream at the media's stream's index
+/// with the same picture size and rate and a duration within a frame,
+/// and a camera's pair's second lens of the same size and rate), a file
+/// that doesn't refused `bad_edit` in those words. Nothing else is asked
+/// of the file: a media's source is its own, whatever the file would
+/// make of a new one. Its fingerprint is always the file's, so the agent
+/// gives none; a file whose contents differ from those the media was
+/// added with applies with the warning `other_copy`.
 fn media_path_form(
     i: usize,
     v: Value,
@@ -684,22 +688,69 @@ fn media_path_form(
             format!("there is no media {}", form.media),
         )));
     };
-    // What probing the file finds to doubt is add_media's to say: this
-    // file is checked against the media, whose source it keeps.
-    let mut doubts = Vec::new();
-    let probed = probe_media(
-        &format!("{arg}.path"),
-        Path::new(&form.path),
-        near,
-        cx,
-        &mut doubts,
-    )?;
-    let r = relink::relink(m, probed.path, &probed.video, &probed.fingerprint)
-        .map_err(|p| refused(p).at(format!("{arg}.path")))?;
+    let at = format!("{arg}.path");
+    let (path, video, fingerprint, second) = relink_probe(&at, Path::new(&form.path), near, cx, m)?;
+    let r = relink::relink(m, path, &video, &fingerprint, second.as_ref())
+        .map_err(|p| refused(p).at(at.clone()))?;
     if let Some(w) = r.warning {
         said.push(Warning::new("other_copy", format!("{arg}: {w}")));
     }
     Ok(r.edit)
+}
+
+/// What the file at `path` holds that a relink of `media` compares: the
+/// file opened beneath the roots (refused as `add_media`'s is, at
+/// `arg`), named near the project's folder `near`, its stream at the
+/// media's stream's index opened for its size, rate and length, a
+/// camera's pair's second lens's too where the file has one there, and
+/// its fingerprint, read through the descriptor the roots opened.
+fn relink_probe(
+    arg: &str,
+    path: &Path,
+    near: &Path,
+    cx: &Ctx,
+    media: &Media,
+) -> Result<(PathBuf, MediaVideo, Fingerprint, Option<MediaVideo>), ToolError> {
+    let opened = cx.roots.open_file(arg, path)?;
+    let named = cx.roots.named_near(arg, path, near)?;
+    let stop = still::Stop::new(cx.call.token(), cx.call.interrupt());
+    let failed = |f: &still::Failure| {
+        if f.code == codes::CANCELLED {
+            cx.call
+                .check()
+                .err()
+                .unwrap_or_else(|| ToolError::new(codes::CANCELLED, "the call was stopped"))
+        } else {
+            let mut e = look::file_failed(f);
+            e.argument = Some(arg.to_owned());
+            e
+        }
+    };
+    let report = still::probe_report(opened.source(), &stop).map_err(|f| failed(&f))?;
+    let mut warnings = Vec::new();
+    let mut open = |stream: u32| -> Result<MediaVideo, ToolError> {
+        let opts = still::Options {
+            decoder: still::Decoder::Software,
+            equirect: true,
+            stream: Some(stream as usize),
+            ..still::Options::default()
+        };
+        let probed =
+            still::probed(report.clone(), &opts, &stop, &mut warnings).map_err(|f| failed(&f))?;
+        let open = still::Still::open(opened.source(), &probed, None, &opts, &stop, &mut warnings)
+            .map_err(|f| failed(&f))?;
+        spherecut_media::project::stream_video(open.info())
+            .map_err(|why| ToolError::new(codes::NO_VIDEO, why).at(arg))
+    };
+    let video = open(media.video.stream)?;
+    let second = match &media.source {
+        Source::DualFisheye(d) => open(d.tracks[1]).ok(),
+        _ => None,
+    };
+    cx.call.check()?;
+    let fingerprint = spherecut_media::project::fingerprint(opened.source())
+        .map_err(|why| ToolError::new(codes::IO_ERROR, why).at(arg))?;
+    Ok((named, video, fingerprint, second))
 }
 
 /// Edit `i`'s `set_caps` at `pole`, when that cap is a patch (M3.20,
