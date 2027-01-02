@@ -1,6 +1,7 @@
 //! The project file (M2 plan sections 5 and 11, M3 plan 11.2): save and
 //! load, the checked-in schema 1 to 4 files, frozen, schema 5's
-//! fixture, refusals, relative paths, and media that has moved or changed.
+//! fixture, each opening to its project (M5.8), refusals, relative
+//! paths, and media that has moved or changed.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -559,6 +560,58 @@ fn the_checked_in_schema_5_file_loads_and_saves_the_same() {
             without_saved_by(&frozen_text) == without_saved_by(of),
         );
     }
+}
+
+/// Every schema has its checked-in file, and each opens, through the
+/// project's folder as the window and the agents open it and through
+/// `file::load`, to the project it was saved from (M5.8's gap fill):
+/// schema 1 to [`rich`], 2 and 3 to [`with_camera`] (the media at Off),
+/// 4 to [`with_camera_locked`] and 5 to [`with_timeline`], with no
+/// history beside it. The list runs to the newest schema and no file is
+/// there past it, so a schema added without a fixture fails here.
+/// M5.8's `set_media_path` moved no schema (D129).
+///
+/// Control: schema 3's file isn't schema 4's project.
+#[test]
+fn every_schema_has_a_file_that_opens_to_its_project() {
+    let expected = [
+        (1, rich()),
+        (2, with_camera()),
+        (3, with_camera()),
+        (4, with_camera_locked()),
+        (5, with_timeline()),
+    ];
+    assert_eq!(
+        expected.len() as u64,
+        file::SCHEMA,
+        "a fixture for each schema"
+    );
+    let folder = ProjectFolder::open(&data_dir()).unwrap();
+    let load = |n: u64| {
+        folder
+            .load(std::ffi::OsStr::new(&format!("schema{n}.spherecut")))
+            .unwrap()
+    };
+    for (n, want) in &expected {
+        let loaded = load(*n);
+        assert_eq!(&loaded.project, want, "schema{n}.spherecut");
+        assert!(
+            matches!(loaded.history, Kept::Missing),
+            "schema{n}.spherecut: {:?}",
+            loaded.history
+        );
+        let path = data_dir().join(format!("schema{n}.spherecut"));
+        assert_eq!(&file::load(&path).unwrap(), want, "schema{n}.spherecut");
+    }
+    assert!(
+        !data_dir()
+            .join(format!("schema{}.spherecut", file::SCHEMA + 1))
+            .exists()
+    );
+    must_fail(
+        "schema3.spherecut taken for schema 4's project",
+        load(3).project == with_camera_locked(),
+    );
 }
 
 /// Schema 4's migration (M5.1, D120): `schema4.spherecut`, frozen as M4.7
