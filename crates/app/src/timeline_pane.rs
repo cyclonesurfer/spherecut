@@ -49,6 +49,8 @@ pub const ZOOM_STEP: f64 = 1.25;
 const NAME_FROM_PT: f32 = 36.0;
 /// How near a clip's edge a press takes the edge, in points.
 pub const EDGE_PT: f32 = 6.0;
+/// How near, in points, a dragged edge or the razor snaps to a target.
+pub const SNAP_PT: f32 = 8.0;
 const GAP_PT: f32 = 2.0;
 
 /// What part of the sequence is on screen (the prototype's [`crate::proto::View`],
@@ -276,8 +278,11 @@ pub struct Gesture {
     base: Project,
     /// The sequence's frame under the press.
     from: Time,
-    /// The grabbed clip's span at the press: what snaps.
-    grabbed: (Time, Time),
+    /// The edges that move with the pointer, where they were at the
+    /// press: what snaps.
+    moving: Vec<Time>,
+    /// The clips whose edges are no snap target: those the gesture moves.
+    except: Vec<ClipId>,
     /// The last ask and its plan, with the project it makes.
     pub ask: Option<Ask>,
     pub planned: Option<Result<(Planned, Project), String>>,
@@ -296,7 +301,7 @@ pub struct TimelinePane {
     /// The last gesture made, with what it asked, for the tests.
     #[doc(hidden)]
     pub last: Option<Ask>,
-    /// A drag let go with Escape waits for its release.
+    /// A gesture left with Escape: its press starts no other.
     cancelled: bool,
     /// What is on screen; fitted to the sequence at the first draw.
     pub view: Option<View>,
@@ -431,8 +436,12 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
         ui.label("The timeline shows a project's sequence of clips");
         return;
     }
+    // The tile's rect, taken before anything is drawn: a row wider than
+    // the tile would widen the Ui past it, into the pane beside.
+    let pane = ui.max_rect();
+    ui.set_clip_rect(ui.clip_rect().intersect(pane));
     toolbar_ui(s, ui);
-    let area = ui.available_rect_before_wrap();
+    let area = Rect::from_min_max(pos2(pane.left(), ui.cursor().top()), pane.max);
     let Some(doc) = &s.reframe.doc else {
         return;
     };
@@ -526,7 +535,7 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
 
 /// The tools' row: Snap and Fit for now, and where the gesture's words go.
 fn toolbar_ui(s: &mut AppState, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         for tool in Tool::ALL {
             let key = format!("{:?}", tool.key());
             if ui
@@ -685,11 +694,41 @@ fn press(
     };
     let sequence = project.the_sequence();
     let from = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
+    let partner = |id: ClipId| project.clip(id).and_then(|c| c.link);
+    let (moving, except) = match &kind {
+        Kind::Move { clips, .. } => (
+            vec![clip.at, clip.end()],
+            clips
+                .iter()
+                .flat_map(|c| [Some(*c), partner(*c)])
+                .flatten()
+                .collect(),
+        ),
+        Kind::Trim { clip: id, edge, .. } => (
+            vec![match edge {
+                Edge::Head => clip.at,
+                Edge::Tail => clip.end(),
+            }],
+            vec![*id],
+        ),
+        // The cut itself; both its clips' edges there move.
+        Kind::Roll { .. } => (
+            vec![match edge {
+                Some(Edge::Head) => clip.at,
+                _ => clip.end(),
+            }],
+            Vec::new(),
+        ),
+        Kind::Slide { clip: id } => (vec![clip.at, clip.end()], vec![*id]),
+        // A slip moves no edge.
+        Kind::Slip { .. } => (Vec::new(), Vec::new()),
+    };
     Some(Gesture {
         kind,
         base: project.clone(),
         from,
-        grabbed: (clip.at, clip.end()),
+        moving,
+        except,
         ask: None,
         planned: None,
         snapped: None,
@@ -713,13 +752,17 @@ fn gestures(
     lanes: Rect,
     view: View,
 ) {
-    if s.timeline.gesture.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    // A press a gesture was left in with Escape starts none until it is
+    // let go.
+    if s.timeline.cancelled && !ui.input(|i| i.pointer.primary_down()) {
+        s.timeline.cancelled = false;
+    }
+    if s.timeline.gesture.is_some() && escaped(ui) {
         s.timeline.gesture = None;
         s.timeline.cancelled = true;
     }
-    if response.drag_started() {
+    if response.drag_started() && !s.timeline.cancelled {
         s.end_look();
-        s.timeline.cancelled = false;
         let origin = ui
             .input(|i| i.pointer.press_origin())
             .or_else(|| response.interact_pointer_pos());
@@ -734,8 +777,8 @@ fn gestures(
         let mut by = at.checked_sub(g.from).unwrap_or(Time::ZERO);
         g.snapped = None;
         if s.timeline.snapping {
-            let marks = s.timeline.marks;
-            if let Some((snapped, line)) = snap(s, &g, by, marks, lanes, view) {
+            let targets = targets(s, &g.base, &g.except, &g.moving);
+            if let Some((snapped, line)) = nearest(&g.moving, by, &targets, view) {
                 by = snapped;
                 g.snapped = Some(line);
             }
@@ -779,7 +822,7 @@ fn gestures(
     }
     if response.drag_stopped() {
         let g = s.timeline.gesture.take();
-        if escaped(ui) || std::mem::take(&mut s.timeline.cancelled) {
+        if escaped(ui) || s.timeline.cancelled {
             return;
         }
         let Some(g) = g else {
@@ -814,10 +857,11 @@ fn gestures(
                 };
                 let sequence = project.the_sequence();
                 let mut at = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
-                if s.timeline.snapping
-                    && let Some(t) = snap_time(s, project, at, &[], lanes, view)
-                {
-                    at = t;
+                if s.timeline.snapping {
+                    let targets = targets(s, project, &[], &[]);
+                    if let Some((by, _)) = nearest(&[at], Time::ZERO, &targets, view) {
+                        at = at.checked_add(by).unwrap_or(at);
+                    }
                 }
                 razor(s, at, track);
             }
@@ -1242,27 +1286,44 @@ pub fn set_mark(s: &mut AppState, out: bool) {
     s.timeline.marks[usize::from(out)] = Some(t);
 }
 
-/// The gesture's `by` moved so that what it drags lands on a snap
-/// target, with the target's time for its line: none yet (part 4).
-fn snap(
-    _s: &AppState,
-    _g: &Gesture,
-    _by: Time,
-    _marks: [Option<Time>; 2],
-    _lanes: Rect,
-    _view: View,
-) -> Option<(Time, Time)> {
-    None
+/// The times a snap lands on: each clip's head and tail, but those of
+/// `except` and those where a `moving` edge started (the clips at a cut
+/// a roll moves, a moved clip's linked partner), the playhead, and the
+/// sequence's In and Out.
+fn targets(s: &AppState, project: &Project, except: &[ClipId], moving: &[Time]) -> Vec<Time> {
+    let mut out: Vec<Time> = project
+        .the_sequence()
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| !except.contains(&c.id))
+        .flat_map(|c| [c.at, c.end()])
+        .filter(|t| !moving.contains(t))
+        .collect();
+    out.push(playhead(s));
+    out.extend(s.timeline.marks.iter().flatten());
+    out
 }
 
-/// `at` on a snap target within reach: none yet (part 4).
-fn snap_time(
-    _s: &AppState,
-    _project: &Project,
-    _at: Time,
-    _except: &[ClipId],
-    _lanes: Rect,
-    _view: View,
-) -> Option<Time> {
-    None
+/// `by` changed so that the `moving` edge nearest a target, moved by it,
+/// lands on that target, when one is within [`SNAP_PT`] on screen; with
+/// the target, for its line.
+fn nearest(moving: &[Time], by: Time, targets: &[Time], view: View) -> Option<(Time, Time)> {
+    let reach = f64::from(SNAP_PT) / view.pt_per_s;
+    let mut best: Option<(f64, Time, Time)> = None;
+    for m in moving {
+        let Ok(at) = m.checked_add(by) else {
+            continue;
+        };
+        for t in targets {
+            let Ok(d) = t.checked_sub(at) else {
+                continue;
+            };
+            let far = d.to_secs_f64().abs();
+            if far <= reach && best.is_none_or(|(b, _, _)| far < b) {
+                best = Some((far, by.checked_add(d).unwrap_or(by), *t));
+            }
+        }
+    }
+    best.map(|(_, by, t)| (by, t))
 }

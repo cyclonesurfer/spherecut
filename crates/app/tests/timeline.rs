@@ -1,7 +1,11 @@
 //! The timeline in the window (m5-plan 6.1, M5.5, D125): a project of
 //! several clips from two files plays through `SequencePlayer`, each
-//! frame drawn through its own clip's view, a gap black, and an edit
-//! that makes one clip several switches paths at the playhead.
+//! frame drawn through its own clip's view, a gap black; an edit that
+//! makes one clip several switches paths at the playhead; and the
+//! timeline pane lists the tracks and clips, and each of its tools,
+//! driven by the pointer and the keys, makes the project core's plan of
+//! the gesture as one undo step, Escape leaving a drag, with snapping
+//! on and off.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -13,7 +17,9 @@ use std::time::{Duration, Instant};
 
 use egui::epaint::ViewportInPixels;
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use spherecut_app::SpherecutApp;
+use spherecut_app::timeline_pane;
 use spherecut_app::viewer::DrawKey;
 use spherecut_core::project::timeline::{self as ops};
 use spherecut_core::project::{
@@ -433,5 +439,378 @@ fn an_edit_that_makes_one_clip_two_switches_paths_at_the_playhead() {
         !a.state.sequence_mode()
             && a.state.player_file() == Some(grid_clip())
             && a.state.frame_time() == at(5)
+    });
+}
+
+/// A signed count of frames as a time.
+fn by(n: i64) -> Time {
+    if n < 0 {
+        Time::ZERO.checked_sub(at(-n)).unwrap()
+    } else {
+        at(n)
+    }
+}
+
+/// The project in the window.
+fn project_of(h: &H) -> Project {
+    h.state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .clone()
+}
+
+/// The undo history's cursor: how many steps there are to undo.
+fn cursor(h: &H) -> usize {
+    h.state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .history
+        .cursor()
+}
+
+/// Where frame `n` of the sequence is on screen, over the first track.
+fn spot(h: &H, n: f64, dx: f32) -> egui::Pos2 {
+    let s = &h.state().state;
+    let (rect, view) = (s.timeline.rect.unwrap(), s.timeline.view.unwrap());
+    let secs = n / 30.0;
+    let x = rect.left() + ((secs - view.left_s) * view.pt_per_s) as f32 + dx;
+    egui::pos2(
+        x,
+        rect.top() + timeline_pane::RULER_PT + timeline_pane::TRACK_PT / 2.0,
+    )
+}
+
+/// A click at `pos` with `modifiers` held, in a step of its own after
+/// the pointer's move.
+fn click(h: &mut H, pos: egui::Pos2, modifiers: egui::Modifiers) {
+    h.hover_at(pos);
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers,
+        });
+    }
+    h.step();
+}
+
+/// What `planned` makes of `base`.
+fn applied(base: &Project, planned: ops::Planned) -> Project {
+    let mut p = base.clone();
+    p.apply(&planned.edits).unwrap();
+    p
+}
+
+/// The window's project now is `want`, one undo step labelled `label`
+/// after `base`, and undo takes it back to `base`.
+fn one_step(h: &mut H, base: &Project, steps: usize, want: &Project, label: &str) {
+    let now = project_of(h);
+    if !now.same_content(want) {
+        let clips = |p: &Project| {
+            p.the_sequence().tracks[0]
+                .clips
+                .iter()
+                .map(|c| (c.id, c.at, c.source.start, c.source.end))
+                .collect::<Vec<_>>()
+        };
+        eprintln!(
+            "{label}: asked {:?}\nwindow {:?}\nwanted {:?}\nrect {:?} view {:?}",
+            h.state().state.timeline.last,
+            clips(&now),
+            clips(want),
+            h.state().state.timeline.rect,
+            h.state().state.timeline.view,
+        );
+    }
+    assert!(
+        now.same_content(want),
+        "{label}: the window's project isn't core's plan"
+    );
+    assert!(!now.same_content(base), "{label}: changed nothing");
+    assert_eq!(cursor(h), steps + 1, "{label}: one step");
+    assert_eq!(
+        h.state()
+            .state
+            .reframe
+            .doc
+            .as_ref()
+            .unwrap()
+            .undo_label()
+            .as_deref(),
+        Some(label)
+    );
+    h.state_mut().state.undo();
+    assert!(project_of(h).same_content(base), "{label}: undo restores");
+    assert_eq!(cursor(h), steps);
+}
+
+/// A drag with the tool `key` picks, from `from` to `to`, is one step
+/// that makes of the project what core's `plan` makes of it, undone.
+fn drag_is_plan(
+    h: &mut H,
+    key: egui::Key,
+    from: (f64, f32),
+    to: (f64, f32),
+    label: &str,
+    plan: impl FnOnce(&Project) -> ops::Planned,
+) {
+    let base = project_of(h);
+    let steps = cursor(h);
+    let want = applied(&base, plan(&base));
+    let (from, to) = (spot(h, from.0, from.1), spot(h, to.0, to.1));
+    // The key's events and the press, each a pass of their own in one
+    // step.
+    h.key_press(key);
+    common::drag_line(h, from, to, 2);
+    one_step(h, &base, steps, &want, label);
+}
+
+#[test]
+fn the_pane_shows_the_tracks_and_its_tools_make_core_s_edits() {
+    let project = three_clips();
+    let path = saved(&project, "three-clips-tools");
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = window(&gpu, &rs, &path);
+    common::step_until(&mut h, Duration::from_secs(20), "the pane", |a| {
+        a.state.sequence_mode() && a.state.timeline.rect.is_some()
+    });
+    h.step();
+
+    // The pane lists the track and each clip, by its media's name.
+    let p = project_of(&h);
+    let seq = p.the_sequence();
+    let track = seq.tracks[0].id;
+    h.get_by_label(&seq.track_label(&seq.tracks[0]));
+    let [a, b, c] = [0, 1, 2].map(|k| seq.tracks[0].clips[k].id);
+    for clip in &seq.tracks[0].clips {
+        h.get_by_label(&timeline_pane::clip_label(&p, clip));
+    }
+    assert!(timeline_pane::clip_label(&p, &seq.tracks[0].clips[1]).contains("other-timeline"));
+
+    // Mute and lock are edits, one step each.
+    for (switch, label) in [("M", "Mute track"), ("L", "Lock track")] {
+        let base = project_of(&h);
+        let steps = cursor(&h);
+        h.get_by_label(switch).click();
+        h.step();
+        h.step();
+        let mut want = base.clone();
+        let muted = switch == "M";
+        want.apply(&[Edit::SetTrack {
+            track,
+            name: None,
+            muted: muted.then_some(true),
+            locked: (!muted).then_some(true),
+        }])
+        .unwrap();
+        one_step(&mut h, &base, steps, &want, label);
+    }
+
+    // Twenty-three frames across, so that a frame is some 14 points.
+    let width = h.state().state.timeline.rect.unwrap().width();
+    h.state_mut().state.timeline.view = Some(timeline_pane::View {
+        left_s: 0.0,
+        pt_per_s: f64::from(width) / (23.0 / 30.0),
+    });
+    h.step();
+
+    // Select: a drag of a clip's body moves it; Alt leaves its link.
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.step();
+    drag_is_plan(
+        &mut h,
+        egui::Key::V,
+        (18.0, 0.0),
+        (16.0, 0.0),
+        "Move clips",
+        |p| ops::move_clips(p, &[c], by(-2), None, false).unwrap(),
+    );
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.step();
+    assert!(!h.state().state.timeline.last.as_ref().unwrap().linked);
+    // A drag of an edge trims it.
+    drag_is_plan(
+        &mut h,
+        egui::Key::V,
+        (6.0, -2.0),
+        (4.0, -2.0),
+        "Trim",
+        |p| ops::trim(p, a, ops::Edge::Tail, by(-2), false, true).unwrap(),
+    );
+    // Ripple, roll, slip and slide.
+    drag_is_plan(
+        &mut h,
+        egui::Key::R,
+        (15.0, 2.0),
+        (16.0, 2.0),
+        "Ripple trim",
+        |p| ops::trim(p, c, ops::Edge::Head, by(1), true, true).unwrap(),
+    );
+    drag_is_plan(&mut h, egui::Key::N, (6.0, 2.0), (8.0, 2.0), "Roll", |p| {
+        ops::roll(p, a, by(2), true).unwrap()
+    });
+    drag_is_plan(&mut h, egui::Key::Y, (9.0, 0.0), (10.0, 0.0), "Slip", |p| {
+        ops::slip(p, b, by(1), true).unwrap()
+    });
+    drag_is_plan(
+        &mut h,
+        egui::Key::U,
+        (9.0, 0.0),
+        (10.0, 0.0),
+        "Slide",
+        |p| ops::slide(p, b, by(1), true).unwrap(),
+    );
+
+    // The razor cuts where it is clicked.
+    h.key_press(egui::Key::B);
+    h.step();
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    let pos = spot(&h, 3.0, 0.0);
+    click(&mut h, pos, egui::Modifiers::NONE);
+    let want = applied(&base, ops::razor(&base, at(3), &[track]).unwrap());
+    one_step(&mut h, &base, steps, &want, "Razor");
+
+    // Delete lifts the clip selected; Shift+Delete ripple deletes it.
+    h.key_press(egui::Key::V);
+    h.step();
+    for (modifiers, label) in [
+        (egui::Modifiers::NONE, "Lift"),
+        (egui::Modifiers::SHIFT, "Ripple delete"),
+    ] {
+        let pos = spot(&h, 9.0, 0.0);
+        click(&mut h, pos, egui::Modifiers::NONE);
+        assert_eq!(
+            h.state()
+                .state
+                .timeline
+                .selection
+                .iter()
+                .collect::<Vec<_>>(),
+            [&b]
+        );
+        let base = project_of(&h);
+        let steps = cursor(&h);
+        h.key_press_modifiers(modifiers, egui::Key::Delete);
+        h.step();
+        let planned = if modifiers.shift {
+            ops::ripple_delete(&base, &[b], true)
+        } else {
+            ops::lift(&base, &[b], true)
+        };
+        let want = applied(&base, planned.unwrap());
+        one_step(&mut h, &base, steps, &want, label);
+    }
+
+    // Escape during a drag leaves it, changing nothing.
+    let base = project_of(&h);
+    let steps = cursor(&h);
+    let from = spot(&h, 18.0, 0.0);
+    h.drag_at(from);
+    h.step();
+    for n in [17.0, 16.0] {
+        h.hover_at(spot(&h, n, 0.0));
+        h.step();
+    }
+    assert!(
+        h.state().state.timeline.gesture.is_some(),
+        "a drag under way"
+    );
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.hover_at(spot(&h, 14.0, 0.0));
+    h.step();
+    h.drop_at(spot(&h, 14.0, 0.0));
+    h.step();
+    h.step();
+    assert!(
+        project_of(&h).same_content(&base),
+        "Escape changed the project"
+    );
+    assert_eq!(cursor(&h), steps, "Escape made a step");
+    assert!(h.state().state.timeline.gesture.is_none());
+    // The control: the same drag let go is a step.
+    let to = spot(&h, 14.0, 0.0);
+    common::drag_line(&mut h, from, to, 3);
+    let same = project_of(&h).same_content(&base) && cursor(&h) == steps;
+    must_fail("a drag let go without Escape changes nothing", same);
+    h.state_mut().state.undo();
+    h.step();
+
+    // `+` over the pane zooms about the pointer; the wheel pans.
+    let pos = spot(&h, 9.0, 0.0);
+    let before = h.state().state.timeline.view.unwrap();
+    h.hover_at(pos);
+    h.key_press(egui::Key::Plus);
+    h.step();
+    let rect = h.state().state.timeline.rect.unwrap();
+    let after = h.state().state.timeline.view.unwrap();
+    let ratio = after.pt_per_s / before.pt_per_s;
+    assert!(
+        (ratio - timeline_pane::ZOOM_STEP).abs() < 1e-9,
+        "zoomed {ratio}"
+    );
+    let x = pos.x - rect.left();
+    assert!(
+        (after.secs_at(x) - before.secs_at(x)).abs() < 1e-6,
+        "the time under the pointer moved"
+    );
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -30.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.step();
+    assert!(
+        h.state().state.timeline.view.unwrap().left_s > after.left_s,
+        "the wheel panned"
+    );
+
+    // Snapping: zoomed out to the whole sequence, a frame is under the
+    // reach, and a move two frames left lands the clip on the cut three
+    // frames left; with S, it doesn't.
+    h.key_press(egui::Key::Backslash);
+    h.step();
+    h.step();
+    let frame_pt = h.state().state.timeline.view.unwrap().pt_per_s / 30.0;
+    assert!(
+        frame_pt < f64::from(timeline_pane::SNAP_PT),
+        "a frame is {frame_pt} points"
+    );
+    for (snap, frames) in [(true, -3), (false, -2)] {
+        if h.state().state.timeline.snapping != snap {
+            h.key_press(egui::Key::S);
+            h.step();
+        }
+        assert_eq!(h.state().state.timeline.snapping, snap);
+        let base = project_of(&h);
+        let steps = cursor(&h);
+        let (from, to) = (spot(&h, 18.0, 0.0), spot(&h, 16.0, 0.0));
+        common::drag_line(&mut h, from, to, 4);
+        let want = applied(
+            &base,
+            ops::move_clips(&base, &[c], by(frames), None, true).unwrap(),
+        );
+        one_step(&mut h, &base, steps, &want, "Move clips");
+    }
+
+    // The ruler: a click seeks there.
+    let mut pos = spot(&h, 9.0, 0.0);
+    pos.y = h.state().state.timeline.rect.unwrap().top() + timeline_pane::RULER_PT / 2.0;
+    click(&mut h, pos, egui::Modifiers::NONE);
+    common::step_until(&mut h, Duration::from_secs(20), "frame 9", |a| {
+        a.state.sequence_time() == Some(at(9))
     });
 }
