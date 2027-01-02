@@ -381,6 +381,92 @@ and what it replaces, as m3-plan.md's section 0 does.
   layouts, the settings, core's grid and agents' cut. The window tests (`tests/bin.rs`,
   four tests, about 12 s) are a whole `Why::Cost` line of the heavy set.
 
+### Amendment 7 (2027-01-02, M5.7's build)
+
+- **6.3, scopes and conflicts.** Each `Action` has a scope: the whole window, the
+  project's view (not the source view), the source view, the timeline while it shows,
+  or the bin under the pointer. The source view is a mode: a chord bound there wins
+  over the same chord bound for the whole window while it shows (so `,` and `.` insert
+  and overwrite there and step a frame elsewhere, amendment 6's rule). Any other two
+  bindings of one chord conflict whatever their scopes, the timeline's against the
+  window's too, since the timeline shows through most of an edit; the map never holds
+  a conflict, and a remap that would make one is refused in words naming the holder.
+  A chord matches its Ctrl, Shift and Alt exactly (Shift+R and R are two chords), but
+  a key that needs Shift on some layouts (`+`, a bracket) matches with Shift held when
+  that shifted chord is bound to nothing. Only actions that say so repeat while held
+  (steps, zooms, undo), never a shuttle key or a toggle.
+- **6.3, what is stored and what is listed.** `Settings` keeps the actions whose chords
+  differ from their defaults, by name; a stored name or chord this version doesn't
+  know, or one that would conflict, is left out rather than losing every setting. The
+  settings window's Restore defaults keeps the shortcuts (as it keeps the last folder
+  and the recent files); the Shortcuts page has its own "Restore default shortcuts".
+  An action with no default chord is listed in `MENU_ONLY` with where it is reached: a
+  menu item, which a chord added on the Shortcuts page runs too, or a pane's button or
+  a drag, which no key runs.
+- **6.3, the defaults.** Today's keys stay where they don't clash, with the editor's
+  set added: J, K and L; Shift+J and Shift+L at ½; Up and Down to the cut before and
+  after (a clip's edge on any track in a sequence, the clip's In and Out for one clip,
+  the source's In or start and Out or end in the source view); Ctrl+K cuts every
+  unlocked track at the playhead (core's razor with its tracks left out); M adds a
+  marker; V B R N Y U and S are M5.5's tools and snapping; Shift+R resets the view. K,
+  which played and paused since M2, now stops (Space still plays and pauses).
+- **5.4, rates.** `core::clock::RATES` is 1, 2, 4 and 8 and ½ and ¼, each either way:
+  −½ and −¼ are added so that Shift+J and K held with J play backwards slowly as
+  Shift+L and K with L play forwards. A clock of one rate (the audio clock) takes only
+  1. A file with sound plays on a `RatedClock`, the audio clock at 1 and the player's
+  own clock at any other rate with the sound paused: the sound is muted at every rate
+  but 1, ½ and ¼ too (5.4 mutes them), and at 1 again it starts from the time
+  reached, as after a seek. Pitch-kept 2x waits for M5.11's stretch. A speed change
+  keeps the presenter's look-ahead, so the picture never steps back a frame when the
+  clock slows down.
+- **5.4, fast and reverse play.** Fast, the decoder catches up as at 1 when it falls
+  behind (counted as dropped), and the frames a present passes over for the rate alone
+  count as skipped. Backwards, the cache's window lies before the frame that holds the
+  playhead; the workers decode each stretch before the frames held, from its keyframe
+  (or, far behind, the stretch holding the clock's time, decode-dropping the frames
+  between); the upload thread follows the run links back; the presenter shows the frame
+  holding the clock's time, or while that isn't made yet the nearest after it (never
+  an earlier one, which the clock hasn't come back to), and the snapshot's `behind`
+  says when it is more than a frame after the clock, which the transport shows as
+  "behind" (risk 5). A reverse play stops on the first frame, as a forward one stops on
+  the last. A sequence crosses its cuts backwards, the other player prepared at the run
+  before's last frame, and stops at the sequence's start.
+- **5.4, JKL.** L plays forward at 1 and doubles at each press while it plays forward
+  at 1 or more, up to 8 (from ½ or ¼ it goes to 1); J mirrors it; K pauses and puts the
+  rate back to 1; Space plays at 1. With K held a press of L or J steps a frame, and the
+  two held on together for 0.25 s of the window's time (`shuttle::HOLD`) play at ¼ that
+  way until either is let go. The keys drive the player the viewer shows: the source's
+  in the source view, else the sequence's, else the one clip's. The transport and the
+  source bar show the rate when it isn't 1.
+- **5.4, audio scrub.** A grain is asked at each keyframe seek (a drag of the scrub bar,
+  the strip, the ruler or the source bar) and each step, never while playing, and not
+  while the position runs back faster than four times real time (`scrub::BACK_LIMIT`).
+  The decode side (a file's `audio-decode`, or the sequence's `audio-mix` with readers
+  of the grain's own) decodes 40 ms there and hands it over with 5 ms fades through two
+  slots of atomics made with the output; the real-time callback, while the clock is
+  paused, plays the newest grain once after the one playing, with no lock and no
+  allocation. A paused device stream plays again while a grain is waiting. The exact
+  seek that follows a rest of the pointer asks no second grain.
+- **5.4, the loops.** The sequence player takes a loop span (`set_loop`), the window's
+  In to Out, or the sequence's start or end where a mark isn't set, while Ctrl+L
+  loops: a play that crosses the end seeks to the start and plays on, and backwards
+  from the start to the last frame, as the one clip's looping span does (so a loop is a
+  seek, with its hold at the loop point). A play from outside the span plays on as
+  without one. The source view has its own loop flag, toggled by Ctrl+L while it shows,
+  over its own In and Out on its player's span; the project's is left as it was. Both
+  players keep the time a stopped play will start from, so a play from the loop's last
+  frame goes round even when its first present comes late. This does what D125's
+  "revisit if" named: the loop moved to the sequence player.
+- **Left.** Pitch-kept fast sound (M5.11); reverse and 8x on 8K long-GOP HEVC measured
+  on odin (risk 5); the window's grains are checked for one clip on a null device, the
+  sequence's grains in the playback crate only; each `set_sequence` that changes the
+  run under the playhead still seeks (M5.4 and M5.5's item).
+- **Tier 1.** About 3.5 s of libtest's time added: `never_blocks_keys` (2.7 s), the new
+  playback tests (about 0.5 to 1 s of their binaries' time; 3.6 s one by one) and the
+  unit tests of `keymap`, `shuttle`, the clocks and the grains (a few milliseconds).
+  The window tests (`tests/keys.rs`, two tests, about 5.3 s) are a whole `Why::Cost`
+  line of the heavy set.
+
 ## 1. Summary
 
 M2 built the project model with room for many sequences, tracks and clips but holds it

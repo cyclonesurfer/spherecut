@@ -232,12 +232,14 @@ pub(crate) const HEAVY: &[Heavy] = &[
     // everyday additions; never_blocks_bin (1.7 s) and the unit tests
     // stay.
     whole(Why::Cost, "spherecut-app", "bin"),
-    // M5.7's window tests of J, K and L (and of the audio scrub and the
-    // loops), each a window on lavapipe decoding files written for it:
-    // the one clip shuttled both ways, stepped and crept at ¼, and a
-    // sequence played back across its cut with the source view's player
-    // driven after it, about 6 s against the 5 s the brief gives M5.7's
-    // everyday additions; never_blocks_keys and the unit tests stay.
+    // M5.7's window tests of J, K and L and of the loops, each a window
+    // on lavapipe decoding files written for it: the one clip shuttled
+    // both ways, stepped and crept at ¼, and a sequence played back
+    // across its cut and looped over In to Out, then the source view's
+    // player driven and looped over its own marks. About 5.3 s, which
+    // with never_blocks_keys (2.7 s) would pass the 5 s that M5.7's
+    // everyday additions may take; never_blocks_keys and the unit tests
+    // stay.
     whole(Why::Cost, "spherecut-app", "keys"),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),

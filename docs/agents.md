@@ -868,7 +868,7 @@ writes it again). Actions in one row share what an agent does.
 | View ▸ Raw lenses (M3.10) | `look` at the media's file with `mode: "raw"` |
 | The Stitch pane's seam view: Weights, Seam difference (M3.10) | `look` with `mode: "seam"`, whose A-B tiles are the difference; no tool shows the weights |
 | Undo on the notice of a camera's default stitch profile (M3.16) | None: the step is the user's (`not_top`); `edit` with `set_stitch` changes the tune |
-| The overlay (`F3`); Settings, with the Shortcuts page (File ▸ Settings…); The sphere overview (the Sphere pane); The equirect preview (View ▸ Preview the 360 output); Loop In to Out (`Ctrl+L`); View ▸ Anisotropic filtering; View ▸ Timeline, for one clip; The panes' layout: their tabs and dividers dragged; The Help menu, which lists the keys; Quit (File ▸ Quit) | None: they change no project and no file |
+| The overlay (`F3`); Settings, with the Shortcuts page (File ▸ Settings…); The sphere overview (the Sphere pane); The equirect preview (View ▸ Preview the 360 output); Loop In to Out: the clip's or the sequence's, or in the source view the source's (`Ctrl+L`); View ▸ Anisotropic filtering; View ▸ Timeline, for one clip; The panes' layout: their tabs and dividers dragged; The Help menu, which lists the keys; Quit (File ▸ Quit) | None: they change no project and no file |
 <!-- end of the generated list -->
 
 ## Errors

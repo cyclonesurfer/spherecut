@@ -119,6 +119,7 @@ Index:
 - D121. The editing operations as pure functions to lists of edits, with two new primitives
 - D122. The export's SequencePlan and decoder pool; audio across cuts re-encodes
 - D123. Playback of a sequence by two players handing over at each cut, on the sequence's audio clock
+- D124. The shortcut map of scoped actions; rates in the clock, reverse play at what the decoder reaches, scrub grains
 - D125. The timeline pane from the D53 prototype's drawing, under the viewer; one clip stays on one player
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
@@ -17401,6 +17402,66 @@ exactly. An edit that changes the sound near the playhead starts a new
 epoch of the output's clock where it stands, paused too
 (`AudioClock::restart`), and one that leaves the run under the
 playhead as it was plays on with no seek (m5-plan amendment 4).
+
+## D124. The shortcut map of scoped actions; rates in the clock, reverse play at what the decoder reaches, scrub grains
+
+*2027-01-01, M5.0 (m5-plan sections 5.4 and 6.3). Built in M5.7 (m5-plan amendment 7).*
+
+Every window action is a variant of `app::keymap::Action`, with its
+words, its section, the scope its keys work in (the window, the
+project's view, the source view, the timeline, the bin), its default
+chords, how it is reached when it has none (a menu item, a pane's
+button or a drag) and what an agent does instead. A `Keymap` from
+chords to actions, stored in `Settings` as its changes from the
+defaults, is what `keys()`, the menus' shortcut texts, the Help menu and
+the tooltips read, and File ▸ Settings… ▸ Shortcuts remaps it. The map
+never holds a conflict: a chord is one action's, but for the source
+view, a mode whose chords win over the window's while it shows (`,`
+and `.`). docs/agents.md's list of the window's actions is generated
+from the enum, and a test compares them. The defaults are an editor's:
+J, K and L, I and O, `,` and `.`, V B R N Y U and S, Ctrl+K, Up and
+Down, M, Shift+R.
+
+The clock has a rate (`Clock::set_rate`): 1, 2, 4 and 8, ½ and ¼, each
+either way. J and L double up to 8 each way, K stops at 1, K with L or
+J steps a frame and held on plays at ¼, Shift+L and Shift+J play at ½;
+the keys drive the player the viewer shows, one clip's, the
+sequence's or the source's. Fast play drops what the decoder can't keep
+up with, as at 1, and counts what the rate passes over as skipped.
+Reverse decodes the stretches before the playhead from their keyframes
+into a cache window that lies before it, shows the frame holding the
+clock's time or the nearest after it, and says when it falls behind
+(risk 5). Sound plays at 1 only: off 1 the player runs on its own clock
+with the sound paused, and back at 1 the sound starts from the time
+reached. A paused playhead that moves by a keyframe seek or a step
+plays a 40 ms grain of the sound there, faded over 5 ms, handed to the
+real-time callback through two slots of atomics, none while playing or
+while the position runs back faster than four times real time. Ctrl+L
+loops In to Out in a sequence too, a seek at the loop's end, and the
+source view loops over its own In and Out.
+
+Instead of: keys written in `keys()` and their texts by hand in the
+menus and Help (a remap would have to change four places, and nothing
+checked that they agreed); scopes that let one chord mean two actions
+anywhere but the source view (the timeline shows through most of an
+edit, so a tool key that meant something else elsewhere would act by
+where the pointer last was); sound at ½ and ¼ (slowed sound without
+M5.11's stretch drops in pitch, and section 5.4 mutes every rate but
+a pitch-kept 2x);
+reverse shown from the latest frame at or before the clock, as forward
+is (in reverse that frame is one the clock has left, and the picture
+stalled on it while the decoder filled the window); grains from the
+real-time callback's own decoding or a lock-protected queue (the
+callback never decodes, locks or allocates); a loop with no seek, the
+waiting player prepared at In before the end (it changes the hand-over's
+rules of which run comes next, to save one seek's hold at the loop
+point).
+
+Revisit if: odin's rows find reverse or 8x on 8K long-GOP HEVC too far
+behind to be worth showing (risk 5; proxies then); M5.11's stretch makes
+pitch-kept 2x cheap, which then plays sound at 2; the loop's seek shows
+a hold at the loop point Pat minds; or Pat wants one chord to mean
+different things in different panes.
 
 ## D125. The timeline pane from the D53 prototype's drawing, under the viewer; one clip stays on one player
 

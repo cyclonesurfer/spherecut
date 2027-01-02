@@ -1571,7 +1571,7 @@ impl Action {
                 &["Ctrl+L"],
                 false,
                 Keys,
-                "Loop In to Out",
+                "Loop In to Out: the clip's or the sequence's, or in the source view the source's",
                 NONE_FILE,
             ),
             Action::Anisotropic => info(
