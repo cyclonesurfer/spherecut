@@ -53,6 +53,9 @@ pub enum Pane {
     Stitch,
     /// M4's (M4 design 5.2).
     Stabilize,
+    /// M5's (m5-plan 6.1): under the viewer, shown while the window plays
+    /// a sequence (`crate::timeline_pane::shown`).
+    Timeline,
 }
 
 impl Pane {
@@ -83,6 +86,7 @@ impl Pane {
             Pane::Sphere => "Sphere",
             Pane::Stitch => "Stitch",
             Pane::Stabilize => "Stabilize",
+            Pane::Timeline => "Timeline",
         }
     }
 }
@@ -130,10 +134,14 @@ fn one_capped(
 
 /// The layout of section 7.2 with M2's, M3's and M4's tabs: the viewer,
 /// and beside it the Info, Inspector, Curves, Sphere, Stitch, Stabilize,
-/// Doctor and Files tabs, split 3 : 1.
+/// Doctor and Files tabs, split 3 : 1; and M5's timeline under the
+/// viewer, 2 : 1 ([`viewer_column`]), hidden until a project has more
+/// than one clip.
 pub fn default_tree() -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let viewer = tiles.insert_pane(Pane::Viewer);
+    let timeline = tiles.insert_pane(Pane::Timeline);
+    let viewer = viewer_column(&mut tiles, viewer, timeline);
     let (upper, lower) = Pane::SIDE.split_at(Pane::UPPER);
     let mut tabs = |panes: &[Pane]| {
         let panes = panes.iter().map(|p| tiles.insert_pane(*p)).collect();
@@ -149,50 +157,114 @@ pub fn default_tree() -> Tree<Pane> {
     Tree::new(egui::Id::unique("spherecut-tiles"), root, tiles)
 }
 
+/// The viewer over the timeline, 2 : 1: the column the viewer's tile
+/// takes in the layout (m5-plan 6.1).
+fn viewer_column(tiles: &mut Tiles<Pane>, viewer: TileId, timeline: TileId) -> TileId {
+    let column = tiles.insert_vertical_tile(vec![viewer, timeline]);
+    if let Some(Tile::Container(Container::Linear(l))) = tiles.get_mut(column) {
+        l.shares.set_share(viewer, 2.0);
+        l.shares.set_share(timeline, 1.0);
+    }
+    column
+}
+
+/// A saved layout without the timeline gets it under the viewer: the
+/// viewer's tile is replaced where it is by a column of the two
+/// ([`viewer_column`]), taking its share or tab. A viewer in a grid, or
+/// none, leaves the timeline to join Info's tabs as a side pane does.
+fn with_timeline(tree: &mut Tree<Pane>) -> bool {
+    if tree.tiles.find_pane(&Pane::Timeline).is_some() {
+        return true;
+    }
+    let Some(viewer) = tree.tiles.find_pane(&Pane::Viewer) else {
+        return false;
+    };
+    let parent = tree.tiles.parent_of(viewer);
+    let fits = match parent.and_then(|p| tree.tiles.get(p)) {
+        None => tree.root == Some(viewer),
+        Some(Tile::Container(Container::Linear(_) | Container::Tabs(_))) => true,
+        Some(_) => false,
+    };
+    if !fits {
+        return false;
+    }
+    let timeline = tree.tiles.insert_pane(Pane::Timeline);
+    let column = viewer_column(&mut tree.tiles, viewer, timeline);
+    match parent.and_then(|p| tree.tiles.get_mut(p)) {
+        Some(Tile::Container(Container::Linear(l))) => {
+            let share = l.shares[viewer];
+            if let Some(c) = l.children.iter_mut().find(|c| **c == viewer) {
+                *c = column;
+            }
+            l.shares.set_share(column, share);
+        }
+        Some(Tile::Container(Container::Tabs(t))) => {
+            if let Some(c) = t.children.iter_mut().find(|c| **c == viewer) {
+                *c = column;
+            }
+            if t.active == Some(viewer) {
+                t.active = Some(column);
+            }
+        }
+        _ => tree.root = Some(column),
+    }
+    true
+}
+
 /// A saved layout with every pane: one from before a pane was added gets
 /// it as a tab. A pane of the lower row (at [`Pane::UPPER`] or later in
 /// [`Pane::SIDE`]) joins the tabs that hold the first other pane of that
 /// row, in `SIDE`'s order, that the layout holds in tabs: Curves' tabs,
 /// else Sphere's, for the Stitch pane. Any other pane, and a lower-row
 /// pane where no tabs hold another of its row, joins the tabs that hold
-/// Info, else the first tabs, else the root.
+/// Info, else the first tabs, else the root. The timeline goes under the
+/// viewer ([`with_timeline`]), or, where it can't, as any other pane.
 pub fn with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
-    let lower = &Pane::SIDE[Pane::UPPER..];
     for pane in std::iter::once(Pane::Viewer).chain(Pane::SIDE) {
-        if tree.tiles.find_pane(&pane).is_some() {
-            continue;
-        }
-        let id = tree.tiles.insert_pane(pane);
-        let tabs_of = |p: &Pane| {
-            tree.tiles
-                .find_pane(p)
-                .and_then(|tile| tree.tiles.parent_of(tile))
-                .filter(|p| {
-                    matches!(
-                        tree.tiles.get(*p),
-                        Some(Tile::Container(Container::Tabs(_)))
-                    )
-                })
-        };
-        let row = lower
-            .contains(&pane)
-            .then(|| lower.iter().filter(|p| **p != pane).find_map(tabs_of))
-            .flatten();
-        let tabs = row.or_else(|| tabs_of(&Pane::Info)).or_else(|| {
-            tree.tiles
-                .iter()
-                .find_map(|(id, t)| matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id))
-        });
-        match tabs.or(tree.root) {
-            Some(parent) => {
-                if let Some(Tile::Container(c)) = tree.tiles.get_mut(parent) {
-                    c.add_child(id);
-                }
-            }
-            None => tree.root = Some(id),
-        }
+        add_pane(&mut tree, pane);
+    }
+    if !with_timeline(&mut tree) {
+        add_pane(&mut tree, Pane::Timeline);
     }
     tree
+}
+
+/// `pane` added to `tree` as [`with_every_pane`] adds a side pane, unless
+/// it holds it already.
+fn add_pane(tree: &mut Tree<Pane>, pane: Pane) {
+    let lower = &Pane::SIDE[Pane::UPPER..];
+    if tree.tiles.find_pane(&pane).is_some() {
+        return;
+    }
+    let id = tree.tiles.insert_pane(pane);
+    let tabs_of = |p: &Pane| {
+        tree.tiles
+            .find_pane(p)
+            .and_then(|tile| tree.tiles.parent_of(tile))
+            .filter(|p| {
+                matches!(
+                    tree.tiles.get(*p),
+                    Some(Tile::Container(Container::Tabs(_)))
+                )
+            })
+    };
+    let row = lower
+        .contains(&pane)
+        .then(|| lower.iter().filter(|p| **p != pane).find_map(tabs_of))
+        .flatten();
+    let tabs = row.or_else(|| tabs_of(&Pane::Info)).or_else(|| {
+        tree.tiles
+            .iter()
+            .find_map(|(id, t)| matches!(t, Tile::Container(Container::Tabs(_))).then_some(*id))
+    });
+    match tabs.or(tree.root) {
+        Some(parent) => {
+            if let Some(Tile::Container(c)) = tree.tiles.get_mut(parent) {
+                c.add_child(id);
+            }
+        }
+        None => tree.root = Some(id),
+    }
 }
 
 /// How the startup doctor check runs.
@@ -361,6 +433,18 @@ pub struct AppState {
     /// open for it (M3 plan 15, `crate::proxy`): dropped with the master's
     /// file, so it never outlives it.
     pub proxy: Option<crate::proxy::Open>,
+    /// The sequence playing, for a project that isn't one clip at 0 (M5.5,
+    /// `crate::sequence`): made the first time one opens, kept after.
+    pub seq: Option<crate::sequence::SeqPlay>,
+    /// The timeline pane's own state (M5.5).
+    pub timeline: crate::timeline_pane::TimelinePane,
+    /// What the sequence player is made of: none once it failed to start,
+    /// or with no player.
+    pub(crate) seq_parts: Option<crate::sequence::SeqParts>,
+    /// The one clip's place in the sequence and start in its source,
+    /// `(at, start)`, as the last pass on the one player saw it: where an
+    /// edit that makes a sequence of it puts the playhead.
+    pub(crate) seq_map: Option<(Time, Time)>,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -556,6 +640,15 @@ impl SpherecutApp {
                 fix: "Nothing to do: the isotropic filter is used".into(),
             });
         }
+        let mut seq_parts = crate::sequence::SeqParts {
+            backend: backend.clone(),
+            clock: clock.clone(),
+            audio: audio.is_some(),
+            repaint: repaint.clone(),
+            hw: None,
+            hw_later: None,
+            render_node: None,
+        };
         let mut parts = PlayerParts::new(backend, gpu.clone(), clock);
         parts.audio = audio;
         parts.repaint = repaint;
@@ -573,6 +666,9 @@ impl SpherecutApp {
             DoctorRun::Report(r) => parts.hw = Some(HwSupport::from_report(r)),
             DoctorRun::Never => {}
         }
+        seq_parts.hw = parts.hw.clone();
+        seq_parts.hw_later = parts.hw_later.clone();
+        seq_parts.render_node = parts.render_node.clone();
         let player = match Player::new(parts, config) {
             Ok(p) => Some(p),
             Err(e) => {
@@ -648,8 +744,15 @@ impl SpherecutApp {
             camera_pair: None,
             proxy_found: None,
             proxy: None,
+            seq: None,
+            timeline: crate::timeline_pane::TimelinePane::default(),
+            seq_parts: None,
+            seq_map: None,
             controls: Controls::default(),
         };
+        if state.player.is_some() {
+            state.seq_parts = Some(seq_parts);
+        }
         if let Some(path) = open.into_iter().next() {
             state.open(path);
         }
@@ -690,6 +793,7 @@ impl SpherecutApp {
             p.set_painted(ctx.input(|i| i.viewport().visible()).unwrap_or(true));
             p.present(Instant::now())
         });
+        crate::sequence::present(s, Instant::now());
         s.export
             .pace
             .pass(s.export_held(), s.viewer_lead(), s.snapshot.want_play);
@@ -748,6 +852,14 @@ impl SpherecutApp {
         if judged | self.state.reword_lens_short() {
             ctx.request_repaint();
         }
+        // The timeline under the viewer while a sequence plays (m5-plan
+        // 6.1), its space the viewer's otherwise.
+        if let Some(t) = self.tree.tiles.find_pane(&Pane::Timeline) {
+            let shown = crate::timeline_pane::shown(&self.state);
+            if self.tree.tiles.is_visible(t) != shown {
+                self.tree.tiles.set_visible(t, shown);
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let mut behavior = Behavior {
                 state: &mut self.state,
@@ -778,6 +890,9 @@ impl SpherecutApp {
     pub fn begin_shutdown(&self) {
         if let Some(p) = &self.state.player {
             p.begin_shutdown();
+        }
+        if let Some(q) = &self.state.seq {
+            q.player.begin_shutdown();
         }
     }
 
@@ -818,6 +933,7 @@ impl AppState {
         r.strip.cancel();
         r.curves.cancel();
         r.front_drag = None;
+        self.timeline.cancel();
         if lost && let Some(doc) = &mut r.doc {
             doc.end_preview();
         }
@@ -950,6 +1066,7 @@ impl AppState {
             self.event(e);
         }
         self.reframe_tick();
+        crate::sequence::tick(self);
         crate::stabilize::stab_tick(self);
         if let Some((path, lenses, report, found)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
@@ -1075,6 +1192,10 @@ impl AppState {
     /// the window's opens a camera source's, are shown as lenses rather
     /// than each through the other's calibration.
     pub fn stitched(&self) -> bool {
+        // A sequence's pairs are stitched by `crate::sequence::picture`.
+        if self.sequence_mode() {
+            return false;
+        }
         let Some(doc) = &self.reframe.doc else {
             return false;
         };
@@ -1124,7 +1245,7 @@ impl AppState {
     /// and View ▸ Raw lenses. A pair shown stitched
     /// ([`AppState::stitched`]) is no raw view.
     pub fn raw_view(&self) -> bool {
-        if self.stitched() {
+        if self.stitched() || self.sequence_mode() {
             return false;
         }
         // An Insta360 LRV opened alone, with no project: flat, both
@@ -1161,6 +1282,9 @@ impl AppState {
         filter: Filter,
     ) -> Option<(ViewerSource, DrawKey)> {
         let view = viewer::overview_view();
+        if self.sequence_mode() {
+            return crate::sequence::picture(self, view, filter, DebugMode::Off);
+        }
         let stitched = self.stitched();
         let frames = &self.presented.as_ref()?.frames;
         if !stitched {
@@ -1202,6 +1326,7 @@ impl AppState {
                     debug: DebugMode::Off,
                     rig_rev: *rig_rev,
                     caps_rev,
+                    source: 0,
                 },
             )),
             Err(e) => {
@@ -1530,6 +1655,19 @@ impl AppState {
             ui.menu_button("Edit", |ui| self.edit_menu(ui));
             ui.menu_button("View", |ui| {
                 let now = ui.input(|i| i.time);
+                // The timeline for one clip too (M5.5); a sequence always
+                // shows it.
+                let mut timeline = self.timeline.shown || self.sequence_mode();
+                if ui
+                    .add_enabled(
+                        !self.sequence_mode(),
+                        egui::Checkbox::new(&mut timeline, "Timeline"),
+                    )
+                    .changed()
+                {
+                    self.timeline.shown = timeline;
+                }
+                ui.separator();
                 for p in Preset::ALL {
                     if ui
                         .selectable_label(self.view.preset == p, p.label())
@@ -1762,19 +1900,63 @@ impl AppState {
         if pressed(ui, Modifiers::ALT, Key::CloseBracket) {
             self.seek_key(true);
         }
+        // In a sequence, I and O mark the sequence's In and Out (M5.5).
         if pressed(ui, Modifiers::NONE, Key::I) {
-            self.set_in();
+            if self.sequence_mode() {
+                crate::timeline_pane::set_mark(self, false);
+            } else {
+                self.set_in();
+            }
         }
         if pressed(ui, Modifiers::NONE, Key::O) {
-            self.set_out();
+            if self.sequence_mode() {
+                crate::timeline_pane::set_mark(self, true);
+            } else {
+                self.set_out();
+            }
+        }
+        if pressed(ui, Modifiers::NONE, Key::Backslash) {
+            self.timeline.view = None;
         }
         if pressed(ui, Modifiers::NONE, Key::M) {
             self.add_marker();
         }
+        // Shift+Delete ripple deletes the timeline's clips selected, Delete
+        // lifts them (M5.5); without clips selected Delete takes the keys.
+        let timeline = crate::timeline_pane::shown(self);
+        let clips = timeline && !self.timeline.selection.is_empty();
+        if clips
+            && (pressed(ui, Modifiers::SHIFT, Key::Delete)
+                || pressed(ui, Modifiers::SHIFT, Key::Backspace))
+        {
+            crate::timeline_pane::delete(self, true);
+        }
         if pressed(ui, Modifiers::NONE, Key::Delete) || pressed(ui, Modifiers::NONE, Key::Backspace)
         {
-            self.remove_selected();
+            if clips {
+                crate::timeline_pane::delete(self, false);
+            } else {
+                self.remove_selected();
+            }
         }
+        // Shift+R looks forward, level, before R, the ripple tool, takes
+        // the key (M5.5): egui matches a key without Shift whether it is
+        // held or not.
+        if pressed(ui, Modifiers::SHIFT, Key::R) && !self.view_held() {
+            self.view.reset();
+        }
+        if timeline {
+            for tool in crate::timeline_pane::Tool::ALL {
+                if pressed(ui, Modifiers::NONE, tool.key()) {
+                    self.timeline.tool = tool;
+                }
+            }
+            if pressed(ui, Modifiers::NONE, Key::S) {
+                self.timeline.snapping = !self.timeline.snapping;
+            }
+        }
+        // R alone no longer resets the view.
+        pressed(ui, Modifiers::NONE, Key::R);
         if pressed(ui, Modifiers::NONE, Key::Space) || pressed(ui, Modifiers::NONE, Key::K) {
             self.toggle_play();
         }
@@ -1794,23 +1976,39 @@ impl AppState {
             self.step(-1);
         }
         if pressed(ui, Modifiers::NONE, Key::Home) {
-            self.seek(Time::ZERO, SeekMode::Exact);
+            if self.sequence_mode() {
+                self.seek_sequence(Time::ZERO, SeekMode::Exact);
+            } else {
+                self.seek(Time::ZERO, SeekMode::Exact);
+            }
         }
         if pressed(ui, Modifiers::NONE, Key::End) {
             self.seek_last();
         }
-        // The view keys do nothing while the view is held.
+        // The view keys do nothing while the view is held. R (the
+        // timeline's ripple tool since M5.5) was taken above.
         let held = self.view_held();
-        if pressed(ui, Modifiers::NONE, Key::R) && !held {
-            self.view.reset();
+        // + and - zoom the timeline with the pointer over it (M5.5), else
+        // the view.
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let over = crate::timeline_pane::hovered(self, pointer);
+        if pressed(ui, Modifiers::NONE, Key::Plus) || pressed(ui, Modifiers::NONE, Key::Equals) {
+            if over {
+                crate::timeline_pane::zoom_keys(self, crate::timeline_pane::ZOOM_STEP, pointer);
+            } else if !held {
+                self.view.zoom(ZOOM_STEP, glam::DVec2::ZERO);
+            }
         }
-        if (pressed(ui, Modifiers::NONE, Key::Plus) || pressed(ui, Modifiers::NONE, Key::Equals))
-            && !held
-        {
-            self.view.zoom(ZOOM_STEP, glam::DVec2::ZERO);
-        }
-        if pressed(ui, Modifiers::NONE, Key::Minus) && !held {
-            self.view.zoom(1.0 / ZOOM_STEP, glam::DVec2::ZERO);
+        if pressed(ui, Modifiers::NONE, Key::Minus) {
+            if over {
+                crate::timeline_pane::zoom_keys(
+                    self,
+                    1.0 / crate::timeline_pane::ZOOM_STEP,
+                    pointer,
+                );
+            } else if !held {
+                self.view.zoom(1.0 / ZOOM_STEP, glam::DVec2::ZERO);
+            }
         }
         if pressed(ui, Modifiers::NONE, Key::F3) {
             self.settings.overlay = !self.settings.overlay;
@@ -1834,6 +2032,9 @@ impl AppState {
             let mut config = p.config();
             self.settings
                 .apply(&mut config, self.cache_override.is_some());
+            if let Some(q) = &self.seq {
+                q.player.set_config(config.clone());
+            }
             p.set_config(config);
         }
     }
@@ -1845,6 +2046,14 @@ impl AppState {
         if !self.snapshot.want_play {
             self.end_look();
         }
+        if let Some(q) = self.seq.as_ref().filter(|q| q.live) {
+            if self.snapshot.want_play {
+                q.player.pause();
+            } else {
+                q.player.play();
+            }
+            return;
+        }
         let Some(p) = &self.player else { return };
         if self.snapshot.want_play {
             p.pause();
@@ -1855,6 +2064,10 @@ impl AppState {
 
     pub fn step(&mut self, frames: i32) {
         self.end_look();
+        if let Some(q) = self.seq.as_ref().filter(|q| q.live) {
+            q.player.step(frames);
+            return;
+        }
         // Under a proxy, a step of the master's frames, not the LRV's.
         if let Some(at) = crate::proxy::step_to(self, frames) {
             if let Some(p) = &self.player {
@@ -1868,7 +2081,19 @@ impl AppState {
         }
     }
 
+    /// Seek to `at` in the focused clip's source time: the one player's
+    /// file time, or in a sequence that time of the focused clip mapped
+    /// into the sequence.
     pub fn seek(&mut self, at: Time, mode: SeekMode) {
+        if self.sequence_mode() {
+            let t = self
+                .reframe
+                .doc
+                .as_ref()
+                .map_or(at, |d| crate::sequence::sequence_of(d.clip(), at));
+            self.seek_sequence(t, mode);
+            return;
+        }
         self.end_look();
         let at = crate::proxy::to_player(self, at);
         if let Some(p) = &self.player {
@@ -1877,6 +2102,16 @@ impl AppState {
     }
 
     fn jump(&mut self, secs: i64) {
+        if let (Some(at), Some(d)) = (self.sequence_time(), self.sequence_duration()) {
+            let to = if secs >= 0 {
+                at.checked_add(Time::from_secs(secs))
+            } else {
+                at.checked_sub(Time::from_secs(-secs))
+            };
+            let to = to.unwrap_or(Time::ZERO).clamp(Time::ZERO, d);
+            self.seek_sequence(to, SeekMode::Exact);
+            return;
+        }
         let at = self.clock_info().0;
         let to = if secs >= 0 {
             at.checked_add(Time::from_secs(secs))
@@ -1892,6 +2127,11 @@ impl AppState {
     }
 
     fn seek_last(&mut self) {
+        if let Some(d) = self.sequence_duration() {
+            // The sequence holds a time past its last frame to that frame.
+            self.seek_sequence(d, SeekMode::Exact);
+            return;
+        }
         if let Some(d) = self.duration() {
             let at = transport::last_frame_time(d, self.clock_info().1);
             self.seek(at, SeekMode::Exact);
@@ -1915,6 +2155,10 @@ impl AppState {
     pub fn placeholder(&self) -> Option<&'static str> {
         if self.shown.is_some() {
             return None;
+        }
+        if self.sequence_mode() {
+            // A gap and an offline clip are black, the offline clip named.
+            return (!crate::sequence::black(self)).then_some("Decoding…");
         }
         Some(match self.snapshot.state {
             PlayState::Empty if self.reframe.loading() => "Opening the project…",
@@ -1985,7 +2229,10 @@ impl AppState {
             view = ViewParams::equirect(front.quat());
         }
         let filter = self.view.filter;
-        let shown = if self.stitched() {
+        let shown = if self.sequence_mode() {
+            let debug = self.reframe.stitch.seam.debug();
+            crate::sequence::picture(self, view, filter, debug)
+        } else if self.stitched() {
             let debug = self.reframe.stitch.seam.debug();
             self.overview_frame
                 .as_ref()
@@ -2045,6 +2292,17 @@ impl AppState {
         }
         drop(presented);
         self.picture_notes(ui, &response, rect, framing.filter(|_| flat));
+        // A sequence's offline clip, black, named (M5.5).
+        if let Some(name) = crate::sequence::offline_name(self) {
+            let line = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 24.0));
+            ui.put(
+                line,
+                egui::Label::new(
+                    egui::RichText::new(format!("Offline: {name}"))
+                        .color(egui::Color32::LIGHT_GRAY),
+                ),
+            );
+        }
     }
 
     /// In the raw view of a pair whose doc has a rig, each lens's 90° and
@@ -2303,6 +2561,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             Pane::Sphere => crate::overview::overview_ui(self.state, ui),
             Pane::Stitch => crate::stitch::stitch_ui(self.state, ui),
             Pane::Stabilize => crate::stabilize::stabilize_ui(self.state, ui),
+            Pane::Timeline => crate::timeline_pane::timeline_ui(self.state, ui),
             Pane::Files => {
                 if let Some(path) = self.state.files.ui(ui) {
                     self.state.settings.last_dir = self.state.files.dir().map(PathBuf::from);

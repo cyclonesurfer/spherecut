@@ -1,0 +1,1268 @@
+//! The timeline pane (m5-plan 6.1, D125): the project's sequence under
+//! the viewer, drawn as D53's prototype (`crate::proto`) drew its fake
+//! one, over core's `Time` and the sequence's tracks and clips.
+//!
+//! From the top: a row of the tools and the snapping switch; the ruler,
+//! with the sequence's In and Out; and a row for each track, video above
+//! audio (the topmost video track, the last, first), each with its name,
+//! which a double click renames, and its mute and lock switches, each an
+//! edit. A clip is a rounded rect with its media's file name, brighter
+//! while selected, with a mark on a clip linked to another. The playhead
+//! crosses the ruler and the tracks; a click or a drag on the ruler
+//! scrubs. Ctrl and the wheel, and `+` and `-` with the pointer over
+//! the pane, zoom about the pointer; the wheel and Shift and the wheel
+//! pan; `\` fits the whole sequence.
+//!
+//! The pane shows while the window plays a sequence, and for one clip
+//! when View ▸ Timeline asks for it (the reframer's layout, M2's, has no
+//! timeline until a project has more than one clip).
+//!
+//! Times on screen are seconds as `f64` (the prototype's [`View`]); a
+//! time the pane gives to an edit or a seek is the sequence's frame
+//! under the pointer, exact, so that the window cuts on the frame grid
+//! (D120).
+
+use std::collections::BTreeSet;
+
+use egui::{Color32, FontId, Pos2, Rect, Stroke, pos2, vec2};
+use spherecut_core::project::timeline::{self as ops, Edge, Planned};
+use spherecut_core::project::{Clip, ClipId, Edit, Project, Sequence, TrackId, TrackKind};
+use spherecut_core::{FrameRate, Rational, Rounding, Time};
+use spherecut_media::backend::SeekMode;
+use spherecut_media::doctor::Severity;
+
+use crate::app::{AppState, escaped};
+use crate::notices::{Notice, NoticeKind};
+use crate::proto::tick_step;
+
+/// A track's row, in points.
+pub const TRACK_PT: f32 = 40.0;
+/// The ruler's height.
+pub const RULER_PT: f32 = 22.0;
+/// The tracks' names and switches, left of them.
+pub const HEADER_PT: f32 = 132.0;
+/// The fewest seconds on screen, zoomed in all the way.
+pub const MIN_SPAN_S: f64 = 0.5;
+/// How much a `+` or `-`, or a wheel's notch with Ctrl, zooms.
+pub const ZOOM_STEP: f64 = 1.25;
+/// A clip this wide or more has its name written in it.
+const NAME_FROM_PT: f32 = 36.0;
+/// How near a clip's edge a press takes the edge, in points.
+pub const EDGE_PT: f32 = 6.0;
+const GAP_PT: f32 = 2.0;
+
+/// What part of the sequence is on screen (the prototype's [`crate::proto::View`],
+/// with a shorter least span).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    /// The time at the tracks' left edge, in seconds.
+    pub left_s: f64,
+    pub pt_per_s: f64,
+}
+
+impl View {
+    /// The whole sequence, `end` seconds long, in `width` points.
+    pub fn fit(end: f64, width: f32) -> View {
+        View {
+            left_s: 0.0,
+            pt_per_s: f64::from(width.max(1.0)) / Self::room(end),
+        }
+    }
+
+    /// `end` with room after it to move or trim the last clip into.
+    fn room(end: f64) -> f64 {
+        end * 1.05 + 1.0
+    }
+
+    /// Between the whole sequence and [`MIN_SPAN_S`] on screen, and no
+    /// further left than 0 or right than the end.
+    pub fn clamp(&mut self, end: f64, width: f32) {
+        let w = f64::from(width.max(1.0));
+        let room = Self::room(end);
+        self.pt_per_s = self.pt_per_s.clamp(w / room, w / MIN_SPAN_S);
+        self.left_s = self.left_s.clamp(0.0, (room - w / self.pt_per_s).max(0.0));
+    }
+
+    /// Zoom by `factor` about `x` points from the tracks' left, which
+    /// keeps the time under it unless the clamp moves it.
+    pub fn zoom_about(&mut self, factor: f64, x: f32, end: f64, width: f32) {
+        let t = self.secs_at(x);
+        self.pt_per_s *= factor;
+        self.clamp(end, width);
+        self.left_s = t - f64::from(x) / self.pt_per_s;
+        self.clamp(end, width);
+    }
+
+    /// Moved `dx` points later.
+    pub fn pan(&mut self, dx: f32, end: f64, width: f32) {
+        self.left_s += f64::from(dx) / self.pt_per_s;
+        self.clamp(end, width);
+    }
+
+    /// Points from the tracks' left.
+    pub fn x_of(&self, t: Time) -> f32 {
+        ((t.to_secs_f64() - self.left_s) * self.pt_per_s) as f32
+    }
+
+    /// Seconds at `x` points from the tracks' left.
+    pub fn secs_at(&self, x: f32) -> f64 {
+        self.left_s + f64::from(x) / self.pt_per_s
+    }
+}
+
+/// `secs` as an exact time, to the microsecond, never before 0.
+pub fn time_of_secs(secs: f64) -> Time {
+    let us = (secs.max(0.0) * 1_000_000.0).round() as i64;
+    Time::seconds(Rational::new(us, 1_000_000).unwrap_or(Rational::ZERO))
+}
+
+/// `t` on the nearest of `sequence`'s frames.
+pub fn on_grid(sequence: &Sequence, t: Time) -> Time {
+    on_rate(sequence.rate, t)
+}
+
+/// `t` on the nearest frame at `rate`.
+fn on_rate(rate: FrameRate, t: Time) -> Time {
+    rate.time_to_frame(t, Rounding::Nearest)
+        .and_then(|n| rate.frame_to_time(n))
+        .unwrap_or(t)
+        .max(Time::ZERO)
+}
+
+/// The tracks top to bottom: video, the last (topmost) first, then
+/// audio in order.
+pub fn rows(sequence: &Sequence) -> Vec<TrackId> {
+    let video = sequence
+        .tracks
+        .iter()
+        .rev()
+        .filter(|t| t.kind == TrackKind::Video);
+    let audio = sequence
+        .tracks
+        .iter()
+        .filter(|t| t.kind == TrackKind::Audio);
+    video.chain(audio).map(|t| t.id).collect()
+}
+
+/// The timeline's tools (m5-plan 6.1), each with its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tool {
+    /// V: a click selects, a drag moves the clips or trims an edge.
+    #[default]
+    Select,
+    /// B: a click cuts the clip under the pointer there.
+    Razor,
+    /// R: a drag of an edge trims it and moves what follows.
+    Ripple,
+    /// N: a drag of a cut moves it, one clip's out and the next's in.
+    Roll,
+    /// Y: a drag moves the source under a clip that stays put.
+    Slip,
+    /// U: a drag moves a clip between its neighbours, trimming them.
+    Slide,
+}
+
+impl Tool {
+    pub const ALL: [Tool; 6] = [
+        Tool::Select,
+        Tool::Razor,
+        Tool::Ripple,
+        Tool::Roll,
+        Tool::Slip,
+        Tool::Slide,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tool::Select => "Select",
+            Tool::Razor => "Razor",
+            Tool::Ripple => "Ripple",
+            Tool::Roll => "Roll",
+            Tool::Slip => "Slip",
+            Tool::Slide => "Slide",
+        }
+    }
+
+    pub fn key(self) -> egui::Key {
+        match self {
+            Tool::Select => egui::Key::V,
+            Tool::Razor => egui::Key::B,
+            Tool::Ripple => egui::Key::R,
+            Tool::Roll => egui::Key::N,
+            Tool::Slip => egui::Key::Y,
+            Tool::Slide => egui::Key::U,
+        }
+    }
+}
+
+/// What a drag of the lanes does: core's operation and its clips.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Kind {
+    /// `move_clips` of the clips, to the track under the pointer when it
+    /// is another of the same kind than `track`, the grabbed clip's.
+    Move {
+        clips: Vec<ClipId>,
+        track: TrackId,
+    },
+    /// `trim` of one edge, rippling or not.
+    Trim {
+        clip: ClipId,
+        edge: Edge,
+        ripple: bool,
+    },
+    /// `roll` of the cut at `clip`'s end.
+    Roll {
+        clip: ClipId,
+    },
+    Slip {
+        clip: ClipId,
+    },
+    Slide {
+        clip: ClipId,
+    },
+}
+
+impl Kind {
+    /// The step's label in Edit's history.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Kind::Move { .. } => "Move clips",
+            Kind::Trim { ripple: false, .. } => "Trim",
+            Kind::Trim { ripple: true, .. } => "Ripple trim",
+            Kind::Roll { .. } => "Roll",
+            Kind::Slip { .. } => "Slip",
+            Kind::Slide { .. } => "Slide",
+        }
+    }
+}
+
+/// What a gesture asks of core: its kind, by how much (the sequence's
+/// frames, signed), with linked partners or not, and for a move the
+/// track it goes to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ask {
+    pub kind: Kind,
+    pub by: Time,
+    pub linked: bool,
+    pub to: Option<TrackId>,
+}
+
+/// Core's plan of `ask` on `project`: the operation the gesture makes.
+pub fn plan(project: &Project, ask: &Ask) -> Result<Planned, spherecut_core::project::Problem> {
+    let Ask {
+        kind,
+        by,
+        linked,
+        to,
+    } = ask;
+    match kind {
+        Kind::Move { clips, .. } => ops::move_clips(project, clips, *by, *to, *linked),
+        Kind::Trim { clip, edge, ripple } => {
+            ops::trim(project, *clip, *edge, *by, *ripple, *linked)
+        }
+        Kind::Roll { clip } => ops::roll(project, *clip, *by, *linked),
+        Kind::Slip { clip } => ops::slip(project, *clip, *by, *linked),
+        Kind::Slide { clip } => ops::slide(project, *clip, *by, *linked),
+    }
+}
+
+/// A drag of the lanes under way: planned on the project as it was at
+/// the press, each move, and drawn in its place until it is let go (one
+/// undo step) or Escape leaves it.
+#[derive(Debug)]
+pub struct Gesture {
+    pub kind: Kind,
+    /// The project at the press.
+    base: Project,
+    /// The sequence's frame under the press.
+    from: Time,
+    /// The grabbed clip's span at the press: what snaps.
+    grabbed: (Time, Time),
+    /// The last ask and its plan, with the project it makes.
+    pub ask: Option<Ask>,
+    pub planned: Option<Result<(Planned, Project), String>>,
+    /// Where a snap took the pointer's time, for its line.
+    pub snapped: Option<Time>,
+}
+
+/// The pane's own state.
+#[derive(Debug)]
+pub struct TimelinePane {
+    pub tool: Tool,
+    /// S: edges snap to cuts, the playhead and In and Out.
+    pub snapping: bool,
+    /// The drag under way.
+    pub gesture: Option<Gesture>,
+    /// The last gesture made, with what it asked, for the tests.
+    #[doc(hidden)]
+    pub last: Option<Ask>,
+    /// A drag let go with Escape waits for its release.
+    cancelled: bool,
+    /// What is on screen; fitted to the sequence at the first draw.
+    pub view: Option<View>,
+    /// The clips selected.
+    pub selection: BTreeSet<ClipId>,
+    /// The sequence's In and Out, the window's marks (not saved: the
+    /// project holds no sequence range before M5.9's markers).
+    pub marks: [Option<Time>; 2],
+    /// View ▸ Timeline: the pane shown for one clip too.
+    pub shown: bool,
+    /// A drag of the ruler under way, and whether playback went on after.
+    scrub: Option<bool>,
+    /// The track being renamed, and its name so far.
+    rename: Option<(TrackId, String)>,
+    /// The tracks' area at the last draw, in points.
+    pub rect: Option<Rect>,
+    /// The project generation the selection is of.
+    generation: u64,
+}
+
+impl Default for TimelinePane {
+    fn default() -> Self {
+        TimelinePane {
+            tool: Tool::Select,
+            snapping: true,
+            gesture: None,
+            last: None,
+            cancelled: false,
+            view: None,
+            selection: BTreeSet::new(),
+            marks: [None; 2],
+            shown: false,
+            scrub: None,
+            rename: None,
+            rect: None,
+            generation: 0,
+        }
+    }
+}
+
+impl TimelinePane {
+    /// The clip the reframer's tools act on, when one clip is selected.
+    pub fn focus(&self) -> Option<ClipId> {
+        match self.selection.len() {
+            1 => self.selection.first().copied(),
+            _ => None,
+        }
+    }
+
+    /// Whether a drag of the pane is under way.
+    pub fn dragging(&self) -> bool {
+        self.scrub.is_some() || self.gesture.is_some()
+    }
+
+    /// A gesture let go of, unkept.
+    pub fn cancel(&mut self) {
+        self.gesture = None;
+    }
+}
+
+/// Whether the pane shows now: while the window plays a sequence, or
+/// for one clip when View ▸ Timeline asks.
+pub fn shown(s: &AppState) -> bool {
+    s.reframe.doc.is_some() && (s.sequence_mode() || s.timeline.shown)
+}
+
+/// The time under the playhead, in the sequence: the sequence's, or the
+/// one clip's frame mapped into it.
+pub fn playhead(s: &AppState) -> Time {
+    if let Some(t) = s.sequence_time() {
+        return t;
+    }
+    match &s.reframe.doc {
+        Some(d) => crate::sequence::sequence_of(d.clip(), s.frame_time()),
+        None => Time::ZERO,
+    }
+}
+
+/// A seek to sequence time `t`: the sequence's, or the one clip's
+/// source at that time.
+fn seek_to(s: &mut AppState, t: Time, mode: SeekMode) {
+    if s.sequence_mode() {
+        s.seek_sequence(t, mode);
+        return;
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let at = crate::sequence::source_of(doc.project.the_clip(), t);
+    s.seek(at, mode);
+}
+
+/// The selection kept to clips still there, and dropped with another
+/// project.
+fn prune(s: &mut AppState) {
+    let generation = s.reframe.generation();
+    let Some(doc) = &s.reframe.doc else {
+        s.timeline.selection.clear();
+        return;
+    };
+    if s.timeline.generation != generation {
+        s.timeline.generation = generation;
+        s.timeline.selection.clear();
+        s.timeline.view = None;
+        s.timeline.marks = [None; 2];
+    }
+    s.timeline
+        .selection
+        .retain(|c| doc.project.clip(*c).is_some());
+}
+
+/// The file name of `media`'s path in `project`.
+pub fn media_name(project: &Project, media: spherecut_core::project::MediaId) -> String {
+    project.media_by_id(media).map_or_else(String::new, |m| {
+        m.path.file_name().map_or_else(
+            || m.path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    })
+}
+
+/// The label a clip's widget carries: its id and its media's name.
+pub fn clip_label(project: &Project, clip: &spherecut_core::project::Clip) -> String {
+    format!("Clip {} {}", clip.id, media_name(project, clip.media))
+}
+
+/// The pane.
+pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
+    prune(s);
+    if !shown(s) {
+        s.timeline.rect = None;
+        ui.label("The timeline shows a project's sequence of clips");
+        return;
+    }
+    toolbar_ui(s, ui);
+    let area = ui.available_rect_before_wrap();
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let project = doc.project.clone();
+    let sequence = project.the_sequence();
+    let header = Rect::from_min_max(area.min, pos2(area.left() + HEADER_PT, area.bottom()));
+    let tracks = Rect::from_min_max(pos2(header.right(), area.top()), area.max);
+    let ruler = Rect::from_min_max(tracks.min, pos2(tracks.right(), tracks.top() + RULER_PT));
+    let lanes = Rect::from_min_max(pos2(tracks.left(), ruler.bottom()), tracks.max);
+    s.timeline.rect = Some(tracks);
+    let end = sequence.end().to_secs_f64();
+    let width = tracks.width();
+    let mut view = s.timeline.view.unwrap_or_else(|| View::fit(end, width));
+    view.clamp(end, width);
+    navigate(s, ui, tracks, &mut view, end);
+    s.timeline.view = Some(view);
+
+    let rows = rows(sequence);
+    headers_ui(s, ui, header, &project, &rows);
+    ruler_ui(s, ui, ruler, view);
+    let response = ui.interact(
+        lanes,
+        egui::Id::unique("timeline-lanes"),
+        egui::Sense::click_and_drag(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Grid, ui.is_enabled(), "Timeline tracks")
+    });
+    gestures(s, ui, &response, &project, &rows, lanes, view);
+    let preview = s
+        .timeline
+        .gesture
+        .as_ref()
+        .and_then(|g| g.planned.as_ref()?.as_ref().ok())
+        .map(|(_, p)| p.clone());
+    let snapped = s.timeline.gesture.as_ref().and_then(|g| g.snapped);
+    let shown_project = preview.as_ref().unwrap_or(&project);
+    let p = ui.painter_at(tracks);
+    p.rect_filled(lanes, 0.0, Color32::from_gray(24));
+    for (row, id) in rows.iter().enumerate() {
+        let Some((_, track)) = shown_project.track(*id) else {
+            continue;
+        };
+        let r = row_rect(lanes, row);
+        if row % 2 == 1 {
+            p.rect_filled(r, 0.0, Color32::from_gray(28));
+        }
+        for clip in &track.clips {
+            let cr = clip_rect(lanes, view, row, clip.at, clip.end());
+            if cr.right() < lanes.left() || cr.left() > lanes.right() {
+                continue;
+            }
+            let label = clip_label(shown_project, clip);
+            // A hover-only widget per clip, for its label: the lanes'
+            // own response takes the pointer.
+            let w = ui.interact(
+                cr.intersect(lanes),
+                egui::Id::unique(("timeline-clip", clip.id)),
+                egui::Sense::hover(),
+            );
+            w.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+            paint_clip(
+                &p,
+                cr,
+                track.kind,
+                &media_name(shown_project, clip.media),
+                s.timeline.selection.contains(&clip.id),
+                clip.link.is_some(),
+                track.muted,
+            );
+        }
+    }
+    if let Some(t) = snapped {
+        let x = lanes.left() + view.x_of(t);
+        p.vline(
+            x,
+            tracks.top()..=tracks.bottom(),
+            Stroke::new(1.0, Color32::from_rgb(250, 250, 120)),
+        );
+    }
+    // The playhead, over everything.
+    let x = tracks.left() + view.x_of(playhead(s));
+    if x >= tracks.left() && x <= tracks.right() {
+        p.vline(
+            x,
+            tracks.top()..=tracks.bottom(),
+            Stroke::new(1.5, Color32::from_rgb(230, 70, 60)),
+        );
+    }
+}
+
+/// The tools' row: Snap and Fit for now, and where the gesture's words go.
+fn toolbar_ui(s: &mut AppState, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        for tool in Tool::ALL {
+            let key = format!("{:?}", tool.key());
+            if ui
+                .selectable_label(s.timeline.tool == tool, tool.label())
+                .on_hover_text(format!("{} tool ({key})", tool.label()))
+                .clicked()
+            {
+                s.timeline.tool = tool;
+            }
+        }
+        ui.separator();
+        if ui
+            .selectable_label(s.timeline.snapping, "Snap")
+            .on_hover_text("Snap to cuts, the playhead, In and Out (S)")
+            .clicked()
+        {
+            s.timeline.snapping = !s.timeline.snapping;
+        }
+        if ui
+            .button("Fit")
+            .on_hover_text("The whole sequence (\\)")
+            .clicked()
+        {
+            s.timeline.view = None;
+        }
+        if let Some(doc) = &s.reframe.doc {
+            let seq = doc.project.the_sequence();
+            let clips: usize = seq.tracks.iter().map(|t| t.clips.len()).sum();
+            ui.label(format!(
+                "{} tracks, {clips} clips, {}",
+                seq.tracks.len(),
+                crate::transport::format_time(seq.end())
+            ));
+        }
+        if let Some(words) = s.timeline.gesture.as_ref().and_then(gesture_words) {
+            ui.label(words);
+        }
+    });
+}
+
+/// What the gesture under way says: its step and how far, what a clamp
+/// left out, or why core refused it.
+fn gesture_words(g: &Gesture) -> Option<String> {
+    let ask = g.ask.as_ref()?;
+    let sign = if ask.by < Time::ZERO { "-" } else { "+" };
+    let by = crate::transport::format_time(abs(ask.by));
+    Some(match g.planned.as_ref()? {
+        Ok((planned, _)) if planned.clamped != Time::ZERO => format!(
+            "{} {sign}{by} (held back {})",
+            g.kind.label(),
+            crate::transport::format_time(abs(planned.clamped))
+        ),
+        Ok(_) => format!("{} {sign}{by}", g.kind.label()),
+        Err(why) => format!("{}: {why}", g.kind.label()),
+    })
+}
+
+/// `t` without its sign.
+fn abs(t: Time) -> Time {
+    if t < Time::ZERO {
+        Time::ZERO.checked_sub(t).unwrap_or(Time::ZERO)
+    } else {
+        t
+    }
+}
+
+/// What a press at `pos` is on: a clip, its row's track, and the edge
+/// within [`EDGE_PT`] of it, if the clip is wide enough to have one.
+fn hit_at<'a>(
+    project: &'a Project,
+    rows: &[TrackId],
+    lanes: Rect,
+    view: View,
+    pos: Pos2,
+) -> Option<(&'a Clip, TrackId, Option<Edge>)> {
+    let (_, track) = row_at(rows, lanes, pos)?;
+    let t = project.track(track)?.1;
+    let x = |at: Time| lanes.left() + view.x_of(at);
+    let near = |c: &Clip| {
+        let (x0, x1) = (x(c.at), x(c.end()));
+        if x1 - x0 < 3.0 * EDGE_PT {
+            None
+        } else if (pos.x - x0).abs() <= EDGE_PT {
+            Some(Edge::Head)
+        } else if (pos.x - x1).abs() <= EDGE_PT {
+            Some(Edge::Tail)
+        } else {
+            None
+        }
+    };
+    // The clip under the pointer first, so that at a cut between two
+    // clips the side the pointer is on takes the edge.
+    let at = time_of_secs(view.secs_at(pos.x - lanes.left()));
+    if let Some(c) = t.clip_at(at) {
+        return Some((c, track, near(c)));
+    }
+    // In a gap, the edge of a clip within reach.
+    t.clips
+        .iter()
+        .find_map(|c| near(c).map(|edge| (c, track, Some(edge))))
+}
+
+/// The clip whose end is the cut at `clip`'s `edge`, where another clip
+/// of its track meets it: the clip a roll there rolls.
+fn cut_at(project: &Project, track: TrackId, clip: &Clip, edge: Edge) -> Option<ClipId> {
+    let t = project.track(track)?.1;
+    match edge {
+        Edge::Tail => t
+            .clips
+            .iter()
+            .any(|n| n.at == clip.end())
+            .then_some(clip.id),
+        Edge::Head => t.clips.iter().find(|p| p.end() == clip.at).map(|p| p.id),
+    }
+}
+
+/// The gesture a press at `pos` starts with the tool in hand, if any;
+/// the select tool's move takes the selection when the clip is in it,
+/// else selects the clip alone.
+fn press(
+    s: &mut AppState,
+    project: &Project,
+    rows: &[TrackId],
+    lanes: Rect,
+    view: View,
+    pos: Pos2,
+) -> Option<Gesture> {
+    let (clip, track, edge) = hit_at(project, rows, lanes, view, pos)?;
+    let kind = match (s.timeline.tool, edge) {
+        (Tool::Select, Some(edge)) => Kind::Trim {
+            clip: clip.id,
+            edge,
+            ripple: false,
+        },
+        (Tool::Select, None) => {
+            if !s.timeline.selection.contains(&clip.id) {
+                s.timeline.selection.clear();
+                s.timeline.selection.insert(clip.id);
+            }
+            Kind::Move {
+                clips: s.timeline.selection.iter().copied().collect(),
+                track,
+            }
+        }
+        (Tool::Ripple, Some(edge)) => Kind::Trim {
+            clip: clip.id,
+            edge,
+            ripple: true,
+        },
+        (Tool::Roll, Some(edge)) => Kind::Roll {
+            clip: cut_at(project, track, clip, edge)?,
+        },
+        (Tool::Slip, _) => Kind::Slip { clip: clip.id },
+        (Tool::Slide, _) => Kind::Slide { clip: clip.id },
+        (Tool::Razor | Tool::Ripple | Tool::Roll, _) => return None,
+    };
+    let sequence = project.the_sequence();
+    let from = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
+    Some(Gesture {
+        kind,
+        base: project.clone(),
+        from,
+        grabbed: (clip.at, clip.end()),
+        ask: None,
+        planned: None,
+        snapped: None,
+    })
+}
+
+/// The lanes' pointer: a click selects (or, with the razor, cuts), a
+/// drag is the tool's gesture, planned on the project as it was at the
+/// press each move and recorded as one step when let go; Escape leaves
+/// it, changing nothing.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the lanes' geometry and the project drawn, as the pane laid them out"
+)]
+fn gestures(
+    s: &mut AppState,
+    ui: &egui::Ui,
+    response: &egui::Response,
+    project: &Project,
+    rows: &[TrackId],
+    lanes: Rect,
+    view: View,
+) {
+    if s.timeline.gesture.is_some() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        s.timeline.gesture = None;
+        s.timeline.cancelled = true;
+    }
+    if response.drag_started() {
+        s.end_look();
+        s.timeline.cancelled = false;
+        let origin = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| response.interact_pointer_pos());
+        s.timeline.gesture = origin.and_then(|o| press(s, project, rows, lanes, view, o));
+    }
+    if response.dragged()
+        && let Some(pos) = response.interact_pointer_pos()
+        && let Some(mut g) = s.timeline.gesture.take()
+    {
+        let sequence = g.base.the_sequence();
+        let at = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
+        let mut by = at.checked_sub(g.from).unwrap_or(Time::ZERO);
+        g.snapped = None;
+        if s.timeline.snapping {
+            let marks = s.timeline.marks;
+            if let Some((snapped, line)) = snap(s, &g, by, marks, lanes, view) {
+                by = snapped;
+                g.snapped = Some(line);
+            }
+        }
+        let alt = ui.input(|i| i.modifiers.alt);
+        let to = match &g.kind {
+            Kind::Move { track, .. } => row_at(rows, lanes, pos)
+                .map(|(_, t)| t)
+                .filter(|t| t != track)
+                .filter(|t| {
+                    let kind = |id: TrackId| g.base.track(id).map(|(_, tr)| tr.kind);
+                    kind(*t) == kind(*track)
+                }),
+            _ => None,
+        };
+        let ask = Ask {
+            kind: g.kind.clone(),
+            by,
+            linked: !alt,
+            to,
+        };
+        if g.ask.as_ref() != Some(&ask) {
+            g.planned = if ask.by == Time::ZERO && ask.to.is_none() {
+                None
+            } else {
+                Some(
+                    plan(&g.base, &ask)
+                        .map_err(|e| e.message)
+                        .and_then(|planned| {
+                            let mut p = g.base.clone();
+                            if !planned.edits.is_empty() {
+                                p.apply(&planned.edits).map_err(|e| e.problem.message)?;
+                            }
+                            Ok((planned, p))
+                        }),
+                )
+            };
+            g.ask = Some(ask);
+        }
+        s.timeline.gesture = Some(g);
+    }
+    if response.drag_stopped() {
+        let g = s.timeline.gesture.take();
+        if escaped(ui) || std::mem::take(&mut s.timeline.cancelled) {
+            return;
+        }
+        let Some(g) = g else {
+            return;
+        };
+        let (Some(ask), Some(Ok((planned, _)))) = (g.ask, g.planned) else {
+            return;
+        };
+        let same = s
+            .reframe
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.project.revision() == g.base.revision());
+        if !same {
+            // Something else edited the project during the drag: its plan
+            // is of a project that is no longer there.
+            return;
+        }
+        if !planned.edits.is_empty() && s.edit(g.kind.label(), &planned.edits) {
+            s.timeline.last = Some(ask);
+        }
+        return;
+    }
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let hit = clip_under(project, rows, lanes, view, pos);
+        match s.timeline.tool {
+            Tool::Razor => {
+                let Some((_, track)) = row_at(rows, lanes, pos) else {
+                    return;
+                };
+                let sequence = project.the_sequence();
+                let mut at = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
+                if s.timeline.snapping
+                    && let Some(t) = snap_time(s, project, at, &[], lanes, view)
+                {
+                    at = t;
+                }
+                razor(s, at, track);
+            }
+            _ => {
+                let shift = ui.input(|i| i.modifiers.shift);
+                select(s, hit, shift);
+            }
+        }
+    }
+}
+
+/// The razor at sequence time `at` on `track`: core's cut of the clip
+/// there and its linked partner, one step.
+pub fn razor(s: &mut AppState, at: Time, track: TrackId) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    match ops::razor(&doc.project, at, &[track]) {
+        Ok(planned) if !planned.edits.is_empty() => {
+            s.edit("Razor", &planned.edits);
+        }
+        Ok(_) => {}
+        Err(e) => refused(s, "Razor", &e.message),
+    }
+}
+
+/// Delete (`ripple` false) lifts the selection, Shift+Delete ripple
+/// deletes it, with the clips' linked partners, one step.
+pub fn delete(s: &mut AppState, ripple: bool) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let clips: Vec<ClipId> = s.timeline.selection.iter().copied().collect();
+    if clips.is_empty() {
+        return;
+    }
+    let (label, planned) = if ripple {
+        (
+            "Ripple delete",
+            ops::ripple_delete(&doc.project, &clips, true),
+        )
+    } else {
+        ("Lift", ops::lift(&doc.project, &clips, true))
+    };
+    match planned {
+        Ok(planned) if !planned.edits.is_empty() => {
+            if s.edit(label, &planned.edits) {
+                s.timeline.selection.clear();
+            }
+        }
+        Ok(_) => {}
+        Err(e) => refused(s, label, &e.message),
+    }
+}
+
+/// An operation core refused, as the Edit notice says a refused edit.
+fn refused(s: &mut AppState, label: &str, why: &str) {
+    s.notices.push(
+        Notice::new(
+            NoticeKind::Edit,
+            Severity::Warning,
+            format!("{label}: not done"),
+        )
+        .impact(crate::stitch::drawable(why)),
+    );
+}
+
+/// Zoom and pan over the tracks: Ctrl and the wheel (or a pinch) zoom
+/// about the pointer, the wheel and Shift and the wheel pan. egui gives
+/// Ctrl and the wheel as a zoom, and Shift and the wheel as a sideways
+/// scroll.
+fn navigate(s: &AppState, ui: &egui::Ui, tracks: Rect, view: &mut View, end: f64) {
+    let Some(pos) = ui.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    if !tracks.contains(pos) || s.timeline.rename.is_some() {
+        return;
+    }
+    let x = pos.x - tracks.left();
+    let (zoom, scroll) = ui.input(|i| (i.zoom_delta(), i.smooth_scroll_delta));
+    if zoom != 1.0 {
+        view.zoom_about(f64::from(zoom), x, end, tracks.width());
+    }
+    let pan = scroll.x + scroll.y;
+    if pan != 0.0 {
+        view.pan(-pan, end, tracks.width());
+    }
+}
+
+/// Zoom the pane by `factor` about the pointer (or its middle): `+` and
+/// `-`.
+pub fn zoom_keys(s: &mut AppState, factor: f64, pointer: Option<Pos2>) {
+    let (Some(rect), Some(doc)) = (s.timeline.rect, &s.reframe.doc) else {
+        return;
+    };
+    let end = doc.project.the_sequence().end().to_secs_f64();
+    let mut view = s
+        .timeline
+        .view
+        .unwrap_or_else(|| View::fit(end, rect.width()));
+    let x = pointer.map_or(rect.width() / 2.0, |p| p.x - rect.left());
+    view.zoom_about(factor, x, end, rect.width());
+    s.timeline.view = Some(view);
+}
+
+/// Whether the pointer is over the pane's tracks.
+pub fn hovered(s: &AppState, pointer: Option<Pos2>) -> bool {
+    shown(s) && matches!((s.timeline.rect, pointer), (Some(r), Some(p)) if r.contains(p))
+}
+
+fn row_rect(lanes: Rect, row: usize) -> Rect {
+    let top = lanes.top() + row as f32 * TRACK_PT;
+    Rect::from_min_max(pos2(lanes.left(), top), pos2(lanes.right(), top + TRACK_PT))
+}
+
+fn clip_rect(lanes: Rect, view: View, row: usize, at: Time, end: Time) -> Rect {
+    let r = row_rect(lanes, row);
+    let x0 = lanes.left() + view.x_of(at);
+    let x1 = lanes.left() + view.x_of(end);
+    Rect::from_x_y_ranges(
+        x0..=x1.max(x0 + 1.0),
+        r.top() + GAP_PT..=r.bottom() - GAP_PT,
+    )
+}
+
+/// The row under `pos`, if any.
+pub fn row_at(rows: &[TrackId], lanes: Rect, pos: Pos2) -> Option<(usize, TrackId)> {
+    if !lanes.contains(pos) {
+        return None;
+    }
+    let row = ((pos.y - lanes.top()) / TRACK_PT).floor() as usize;
+    rows.get(row).map(|t| (row, *t))
+}
+
+/// The clip under `pos`, if any.
+fn clip_under(
+    project: &Project,
+    rows: &[TrackId],
+    lanes: Rect,
+    view: View,
+    pos: Pos2,
+) -> Option<ClipId> {
+    let (_, track) = row_at(rows, lanes, pos)?;
+    let t = time_of_secs(view.secs_at(pos.x - lanes.left()));
+    project.track(track)?.1.clip_at(t).map(|c| c.id)
+}
+
+/// A click of the select tool: `hit` alone selected, or with Shift added
+/// to the selection or taken from it; a click on no clip clears it.
+fn select(s: &mut AppState, hit: Option<ClipId>, shift: bool) {
+    let sel = &mut s.timeline.selection;
+    match (hit, shift) {
+        (Some(c), true) => {
+            if !sel.remove(&c) {
+                sel.insert(c);
+            }
+        }
+        (Some(c), false) => {
+            sel.clear();
+            sel.insert(c);
+        }
+        (None, false) => sel.clear(),
+        (None, true) => {}
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one clip's drawing: its rect, kind, name and three switches"
+)]
+fn paint_clip(
+    p: &egui::Painter,
+    r: Rect,
+    kind: TrackKind,
+    name: &str,
+    selected: bool,
+    linked: bool,
+    muted: bool,
+) {
+    let hue = match kind {
+        TrackKind::Video => 0.58,
+        TrackKind::Audio => 0.33,
+    };
+    let value = if selected { 0.72 } else { 0.48 };
+    let saturation = if muted { 0.1 } else { 0.45 };
+    let fill: Color32 = egui::ecolor::Hsva::new(hue, saturation, value, 1.0).into();
+    p.rect_filled(r, 3.0, fill);
+    let inside = p.with_clip_rect(r.shrink(1.0).intersect(p.clip_rect()));
+    if r.width() >= NAME_FROM_PT {
+        inside.text(
+            pos2(r.left().max(p.clip_rect().left()) + 4.0, r.top() + 2.0),
+            egui::Align2::LEFT_TOP,
+            name,
+            FontId::proportional(11.0),
+            Color32::WHITE,
+        );
+    }
+    if linked {
+        // A link's mark: two rings at the clip's lower left.
+        let c = pos2(r.left() + 7.0, r.bottom() - 6.0);
+        let ring = Stroke::new(1.2, Color32::from_rgb(250, 220, 120));
+        inside.circle_stroke(c, 2.5, ring);
+        inside.circle_stroke(c + vec2(3.5, 0.0), 2.5, ring);
+    }
+    let edge = if selected {
+        Color32::from_rgb(250, 210, 60)
+    } else {
+        Color32::from_gray(12)
+    };
+    p.rect_stroke(r, 3.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+}
+
+/// Each track's name and its mute and lock switches, top to bottom as
+/// [`rows`] has them; a double click on a name renames the track, Enter
+/// keeping the name and Escape leaving it.
+fn headers_ui(
+    s: &mut AppState,
+    ui: &mut egui::Ui,
+    header: Rect,
+    project: &Project,
+    rows: &[TrackId],
+) {
+    let sequence = project.the_sequence();
+    let mut edits: Vec<(&'static str, Edit)> = Vec::new();
+    for (row, id) in rows.iter().enumerate() {
+        let Some(track) = sequence.tracks.iter().find(|t| t.id == *id) else {
+            continue;
+        };
+        let top = header.top() + RULER_PT + row as f32 * TRACK_PT;
+        let r = Rect::from_min_size(pos2(header.left(), top), vec2(header.width(), TRACK_PT));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(r.shrink2(vec2(4.0, 6.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        let label = sequence.track_label(track);
+        match &mut s.timeline.rename {
+            Some((t, name)) if *t == track.id => {
+                let field = child.add(egui::TextEdit::singleline(name).desired_width(64.0));
+                if field.lost_focus() {
+                    let keep = child.input(|i| i.key_pressed(egui::Key::Enter));
+                    let name = std::mem::take(name);
+                    s.timeline.rename = None;
+                    if keep && name != track.name {
+                        edits.push((
+                            "Rename track",
+                            Edit::SetTrack {
+                                track: track.id,
+                                name: Some(name),
+                                muted: None,
+                                locked: None,
+                            },
+                        ));
+                    }
+                } else {
+                    field.request_focus();
+                }
+            }
+            _ => {
+                let name = child.add(
+                    egui::Label::new(egui::RichText::new(&label).monospace())
+                        .sense(egui::Sense::click()),
+                );
+                if name.double_clicked() {
+                    s.timeline.rename = Some((track.id, track.name.clone()));
+                }
+            }
+        }
+        let mute = child
+            .selectable_label(track.muted, "M")
+            .on_hover_text(format!("Mute {label}"));
+        if mute.clicked() {
+            edits.push((
+                if track.muted {
+                    "Unmute track"
+                } else {
+                    "Mute track"
+                },
+                Edit::SetTrack {
+                    track: track.id,
+                    name: None,
+                    muted: Some(!track.muted),
+                    locked: None,
+                },
+            ));
+        }
+        let lock = child
+            .selectable_label(track.locked, "L")
+            .on_hover_text(format!("Lock {label}"));
+        if lock.clicked() {
+            edits.push((
+                if track.locked {
+                    "Unlock track"
+                } else {
+                    "Lock track"
+                },
+                Edit::SetTrack {
+                    track: track.id,
+                    name: None,
+                    muted: None,
+                    locked: Some(!track.locked),
+                },
+            ));
+        }
+    }
+    for (label, edit) in edits {
+        s.edit(label, &[edit]);
+    }
+}
+
+/// The ruler: ticks at a fifth of the labelled step, the In and Out, and
+/// the scrub: a click seeks exactly, a drag seeks to keyframes as it
+/// moves and exactly once let go, playback paused meanwhile.
+fn ruler_ui(s: &mut AppState, ui: &mut egui::Ui, ruler: Rect, view: View) {
+    let response = ui.interact(
+        ruler,
+        egui::Id::unique("timeline-ruler"),
+        egui::Sense::click_and_drag(),
+    );
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Slider, ui.is_enabled(), "Timeline ruler")
+    });
+    let p = ui.painter_at(ruler);
+    p.rect_filled(ruler, 0.0, Color32::from_gray(34));
+    let step = tick_step(view.pt_per_s);
+    let minor = step / 5.0;
+    let last = view.secs_at(ruler.width());
+    let mut k = (view.left_s / minor).floor() as i64;
+    while (k as f64) * minor <= last {
+        let t = k as f64 * minor;
+        let x = ruler.left() + ((t - view.left_s) * view.pt_per_s) as f32;
+        let major = k.rem_euclid(5) == 0;
+        let tall = if major { 10.0 } else { 4.0 };
+        p.vline(
+            x,
+            ruler.bottom() - tall..=ruler.bottom(),
+            Stroke::new(1.0, Color32::from_gray(150)),
+        );
+        if major {
+            p.text(
+                pos2(x + 3.0, ruler.top() + 2.0),
+                egui::Align2::LEFT_TOP,
+                crate::transport::format_time(time_of_secs(t)),
+                FontId::monospace(10.0),
+                Color32::from_gray(200),
+            );
+        }
+        k += 1;
+    }
+    // The In and Out, and the span between them shaded.
+    let [mark_in, mark_out] = s.timeline.marks;
+    let mx = |t: Time| ruler.left() + view.x_of(t);
+    if let (Some(a), Some(b)) = (mark_in, mark_out) {
+        let span = Rect::from_x_y_ranges(mx(a)..=mx(b), ruler.y_range());
+        p.rect_filled(span, 0.0, Color32::from_rgba_unmultiplied(90, 140, 220, 50));
+    }
+    for (t, word) in [(mark_in, "In"), (mark_out, "Out")] {
+        if let Some(t) = t {
+            let x = mx(t);
+            p.vline(
+                x,
+                ruler.y_range(),
+                Stroke::new(1.5, Color32::from_rgb(90, 140, 220)),
+            );
+            p.text(
+                pos2(x + 2.0, ruler.bottom() - 2.0),
+                egui::Align2::LEFT_BOTTOM,
+                word,
+                FontId::proportional(9.0),
+                Color32::from_rgb(150, 190, 250),
+            );
+        }
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let rate = doc.project.the_sequence().rate;
+    let time_at = |pos: Pos2| on_rate(rate, time_of_secs(view.secs_at(pos.x - ruler.left())));
+    if response.drag_started() {
+        let playing = s.snapshot.want_play;
+        s.end_look();
+        if playing {
+            s.toggle_play();
+        }
+        s.timeline.scrub = Some(playing);
+    }
+    if response.dragged()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let t = time_at(pos);
+        seek_to(s, t, SeekMode::Keyframe);
+    }
+    if response.drag_stopped() {
+        if let Some(pos) = response.interact_pointer_pos() {
+            let t = time_at(pos);
+            seek_to(s, t, SeekMode::Exact);
+        }
+        if s.timeline.scrub.take() == Some(true) {
+            s.toggle_play();
+        }
+    } else if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let t = time_at(pos);
+        seek_to(s, t, SeekMode::Exact);
+    }
+}
+
+/// `I` and `O` in a sequence: the sequence's In and Out at the playhead
+/// (Out at the end of the frame under it, so that frame is the last in).
+pub fn set_mark(s: &mut AppState, out: bool) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let sequence = doc.project.the_sequence();
+    let t = on_grid(sequence, playhead(s));
+    let t = if out {
+        t.checked_add(sequence.rate.frame_duration()).unwrap_or(t)
+    } else {
+        t
+    };
+    s.timeline.marks[usize::from(out)] = Some(t);
+}
+
+/// The gesture's `by` moved so that what it drags lands on a snap
+/// target, with the target's time for its line: none yet (part 4).
+fn snap(
+    _s: &AppState,
+    _g: &Gesture,
+    _by: Time,
+    _marks: [Option<Time>; 2],
+    _lanes: Rect,
+    _view: View,
+) -> Option<(Time, Time)> {
+    None
+}
+
+/// `at` on a snap target within reach: none yet (part 4).
+fn snap_time(
+    _s: &AppState,
+    _project: &Project,
+    _at: Time,
+    _except: &[ClipId],
+    _lanes: Rect,
+    _view: View,
+) -> Option<Time> {
+    None
+}

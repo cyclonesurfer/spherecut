@@ -59,6 +59,11 @@ pub struct DrawKey {
     /// none, and a new one for each change of them, so that an undone
     /// `set_caps` or a patch's job landing redraws a paused frame.
     pub caps_rev: u64,
+    /// The player the frames came from: 0 for the window's one player,
+    /// 1 and 2 for a sequence's players A and B (M5.5), whose slots and
+    /// opens are counted apart, so that two players' frames of one slot,
+    /// open and time are never taken for each other.
+    pub source: u64,
 }
 
 impl DrawKey {
@@ -74,6 +79,7 @@ impl DrawKey {
             debug: DebugMode::Off,
             rig_rev: 0,
             caps_rev: 0,
+            source: 0,
         }
     }
 }

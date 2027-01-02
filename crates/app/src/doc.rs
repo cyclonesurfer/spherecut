@@ -12,9 +12,10 @@ use std::sync::Arc;
 use glam::DQuat;
 use spherecut_core::project::folder::{Identity, ProjectLock};
 use spherecut_core::project::{
-    AimDir, AnyKey, AnyKeys, AnyValue, Clip, DualFisheye, Ease, Edit, EditError, ExportSettings,
-    History, InitialView, Key, KeyId, KeyTrack, Marker, MarkerId, Media, Orient, Orientation,
-    Origin, Output, Problem, Project, Source, Target, TargetId, View, ViewAnim, follow_spin,
+    AimDir, AnyKey, AnyKeys, AnyValue, Clip, ClipId, DualFisheye, Ease, Edit, EditError,
+    ExportSettings, History, InitialView, Key, KeyId, KeyTrack, Marker, MarkerId, Media, Orient,
+    Orientation, Origin, Output, Problem, Project, Source, Target, TargetId, View, ViewAnim,
+    follow_spin,
 };
 use spherecut_core::{FrameRate, Rational, Rounding, Time};
 use spherecut_sphere::orient::Ypr;
@@ -145,6 +146,13 @@ pub struct Doc {
     pub lock: Option<Arc<ProjectLock>>,
     /// The keys selected, one or more, in one lane or across lanes.
     pub selection: BTreeSet<KeyId>,
+    /// The clip the reframer's tools act on (M5.5): the strip's keys, the
+    /// Inspector, the viewer's keyed view and the camera panes are this
+    /// clip's and its media's. `None`, or a clip no longer there, is the
+    /// project's first clip, M2's one clip. The window sets it to the clip
+    /// selected in the timeline, else the clip under the playhead
+    /// (`crate::sequence`).
+    pub focus: Option<ClipId>,
     /// The clip's view with a drag's change in it, shown until the drag
     /// ends (amendment 2 item 39): the project changes, through `apply`
     /// and its checks, only then. Any edit, undo or redo drops it.
@@ -180,10 +188,18 @@ pub struct Doc {
     rig_given: u64,
 }
 
-/// `project`'s one clip's media's source when it is a camera's two
-/// fisheye lenses: [`Doc::camera`].
-fn camera_in(project: &Project) -> Option<&DualFisheye> {
-    match &project.media_by_id(project.the_clip().media)?.source {
+/// The clip `focus` names in `project`, else its first clip: the clip
+/// [`Doc::clip`] gives.
+fn focused(project: &Project, focus: Option<ClipId>) -> &Clip {
+    focus
+        .and_then(|id| project.clip(id))
+        .unwrap_or_else(|| project.the_clip())
+}
+
+/// The focused clip's media's source when it is a camera's two fisheye
+/// lenses: [`Doc::camera`].
+fn camera_in(project: &Project, focus: Option<ClipId>) -> Option<&DualFisheye> {
+    match &project.media_by_id(focused(project, focus).media)?.source {
         Source::DualFisheye(d) => Some(d),
         _ => None,
     }
@@ -195,6 +211,7 @@ fn camera_in(project: &Project) -> Option<&DualFisheye> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct RigLook {
     revision: u64,
+    focus: Option<ClipId>,
     tune_preview: Option<Tune>,
     sides: Option<[u32; 2]>,
     default_tune: bool,
@@ -224,6 +241,7 @@ impl Doc {
             identity: None,
             lock: None,
             selection: BTreeSet::new(),
+            focus: None,
             preview: None,
             front_preview: None,
             rig: None,
@@ -281,8 +299,9 @@ impl Doc {
             .unwrap_or_else(|| format!("{} (untitled)", self.project.the_sequence().name))
     }
 
+    /// The focused clip ([`Doc::focus`]), else the project's first.
     pub fn clip(&self) -> &Clip {
-        self.project.the_clip()
+        focused(&self.project, self.focus)
     }
 
     /// The media file the clip shows.
@@ -293,7 +312,7 @@ impl Doc {
     /// The clip's media's source when it is a camera's two fisheye lenses
     /// (M3 plan 11.1).
     pub fn camera(&self) -> Option<&DualFisheye> {
-        camera_in(&self.project)
+        camera_in(&self.project, self.focus)
     }
 
     /// The rig's revision, 0 with no rig: the viewer's key holds it, so
@@ -324,6 +343,7 @@ impl Doc {
     ) -> Result<(), RigError> {
         let look = RigLook {
             revision: self.project.revision(),
+            focus: self.focus,
             tune_preview: self.tune_preview,
             sides,
             default_tune,
@@ -334,7 +354,7 @@ impl Doc {
         self.rig_looked = Some(look);
         // The project's field alone is borrowed, so the rig's fields can
         // change beside it.
-        let (Some(source), Some(sides)) = (camera_in(&self.project), sides) else {
+        let (Some(source), Some(sides)) = (camera_in(&self.project, self.focus), sides) else {
             self.rig = None;
             self.rig_took = None;
             return Ok(());

@@ -591,6 +591,28 @@ impl SequencePlayer {
         }
     }
 
+    /// Drop the sequence and close both players' files, as an error of
+    /// [`set_sequence`](Self::set_sequence) drops it, but with the files
+    /// let go too: nothing plays or shows, and no slot or decoder is held,
+    /// until a sequence is given again, whose files then open afresh. For
+    /// the window, which goes back to one file's player when a project
+    /// becomes one clip again (M5.5). The players' events so far are kept
+    /// for [`events`](Self::events). Never waits.
+    pub fn close_at(&self, now: Instant) {
+        let Ok(mut ui) = self.ui.try_borrow_mut() else {
+            return;
+        };
+        let ui = &mut *ui;
+        self.clear(ui, now);
+        for s in 0..2 {
+            self.take_events(ui, s);
+            self.players[s].close();
+            ui.sides[s] = Side::default();
+        }
+        ui.offline.clear();
+        ui.mix = None;
+    }
+
     /// `t` held to the plan's frames: its start to its last frame's time.
     fn held(plan: &SequencePlan, t: Time) -> Time {
         let last = plan

@@ -17,11 +17,13 @@ pub const KEYS_HELP: &str = "Space or K: play or pause\n\
     Drag: look around (level; with Ctrl, free)\n\
     Scroll or Ctrl+scroll: zoom about the pointer;  + and -: zoom\n\
     1, 2, 3: Rect, Fisheye, Tiny planet\n\
-    R: look forward, level;  F3: the overlay\n\
+    Shift+R: look forward, level;  F3: the overlay\n\
     Alt+K: key the view;  Alt+[ and Alt+]: the key before or after\n\
     I and O: in and out at the frame;  M: a marker;  Delete: the keys selected\n\
     Ctrl+L: loop in to out;  Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y: undo, redo\n\
-    Ctrl+O: open;  Ctrl+S: save;  Ctrl+Shift+S: save as";
+    Ctrl+O: open;  Ctrl+S: save;  Ctrl+Shift+S: save as\n\
+    Timeline: V select, B razor, R ripple, N roll, Y slip, U slide;  S: snapping\n\
+    Delete: lift the clips selected;  Shift+Delete: ripple delete;  \\: fit";
 
 /// How long the pointer rests on the scrub bar before the frame under it
 /// is sought exactly.
@@ -166,6 +168,12 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
     // Under a proxy, on the master's grid (M3 plan 15's time map).
     let at = crate::proxy::transport_at(s).unwrap_or(at);
     let duration = s.duration();
+    // A sequence's time and length (M5.5); the strip shows the focused
+    // clip's source at the playhead.
+    let (at, duration, strip_at) = match (s.sequence_time(), s.sequence_duration()) {
+        (Some(t), Some(d)) => (t, Some(d), s.frame_time()),
+        _ => (at, duration, at),
+    };
     ui.horizontal(|ui| {
         let label = if s.snapshot.want_play {
             "Pause"
@@ -198,7 +206,11 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
             format_time(at),
             duration.map_or_else(|| "--:--:--.---".to_owned(), format_time)
         ));
-        if let Some(n) = frame_number(at, s.clock_info().1) {
+        let number = match &s.reframe.doc {
+            Some(doc) if s.sequence_mode() => doc.rate().time_to_frame(at, Rounding::Floor).ok(),
+            _ => frame_number(at, s.clock_info().1),
+        };
+        if let Some(n) = number {
             ui.monospace(format!("#{n}"));
         }
         if let Some(doc) = &s.reframe.doc {
@@ -215,7 +227,7 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
         }
     });
     if s.reframe.doc.is_some() {
-        crate::timeline::strip_ui(s, ui, at, now);
+        crate::timeline::strip_ui(s, ui, strip_at, now);
     } else {
         scrub_bar(s, ui, at, duration, now);
     }
@@ -237,7 +249,7 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
         ));
         if ui
             .button("Reset")
-            .on_hover_text("Look forward, level (R)")
+            .on_hover_text("Look forward, level (Shift+R)")
             .clicked()
         {
             s.view.reset();

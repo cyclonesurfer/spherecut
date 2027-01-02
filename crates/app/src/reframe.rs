@@ -403,12 +403,7 @@ fn open_file(path: &Path) -> Loaded {
         Err(e) => return Err(locked(path, e)),
     };
     let loaded = folder.load(&name).map_err(|e| e.to_string())?;
-    // The timeline pane reads a sequence of clips from M5.5 on (m5-plan
-    // 6.1); until then the window says why it can't open one.
-    loaded
-        .project
-        .single_clip("the window")
-        .map_err(|p| p.message)?;
+    // A sequence of clips plays through the sequence player (M5.5).
     let status = file::media_status(&loaded.project);
     Ok(Opened {
         project: loaded.project,
@@ -642,7 +637,7 @@ impl AppState {
         self.reframe.span_reset();
     }
 
-    fn load_project(&mut self, path: PathBuf) {
+    pub(crate) fn load_project(&mut self, path: PathBuf) {
         self.drop_doc();
         self.close_media();
         let p = path.clone();
@@ -1327,7 +1322,10 @@ impl AppState {
                 .impact(format!("{why}; undo starts from here")),
             ),
         }
-        let media = doc.media().cloned();
+        // A sequence of clips opens in the sequence's player, on the next
+        // pass (`crate::sequence::tick`), not the one clip's file here.
+        let one = !crate::sequence::wants(&doc.project);
+        let media = doc.media().cloned().filter(|_| one);
         let status = media
             .as_ref()
             .and_then(|m| doc.project.media().iter().position(|x| x.id == m.id))
@@ -1474,6 +1472,9 @@ impl AppState {
     /// the keys' edits are at. Under a proxy, on the master's grid
     /// (`proxy::frame_time`).
     pub fn frame_time(&self) -> Time {
+        if let Some(t) = self.sequence_frame_time() {
+            return t;
+        }
         if let Some(t) = crate::proxy::frame_time(self) {
             return t;
         }
