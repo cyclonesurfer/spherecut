@@ -301,6 +301,7 @@ impl OpenJob {
                 seen: DecodeStats::default(),
                 spec: self.lock,
                 went_back: false,
+                back_stuck: None,
             };
             if let Err(e) = shared.spawn(format!("decode-v{stream}"), move || worker.run()) {
                 let error = PlayerError::new("thread_failed", format!("starting a decoder: {e}"));
@@ -507,6 +508,9 @@ struct Worker {
     /// It decoded backwards last: forward again, it goes on from the end
     /// of the run holding the frame at the playhead.
     went_back: bool,
+    /// Backwards, a pass before the frame at this time, with the playhead
+    /// at the second, put no frame in: no pass again until one moves.
+    back_stuck: Option<(Time, Time)>,
 }
 
 impl Worker {
@@ -579,6 +583,11 @@ impl Worker {
         let Some((earliest, full)) = cache.back_reach(self.stream) else {
             return wait(&cache);
         };
+        let playhead = cache.playhead();
+        if self.back_stuck == Some((earliest.time, playhead)) {
+            return wait(&cache);
+        }
+        self.back_stuck = None;
         let tick = Time::from_pts(1, dec.info().time_base).ok();
         let before = tick.and_then(|t| earliest.time.checked_sub(t).ok());
         let Some(before) = before.filter(|b| !full && *b >= Time::ZERO) else {
@@ -598,26 +607,47 @@ impl Worker {
         } else {
             (before, earliest.time)
         };
-        let outcome = dec.seek(seek_to, SeekMode::Keyframe, token);
-        self.take_events(dec);
-        let first = match outcome {
-            Ok(SeekOutcome::Frame { frame, .. }) => frame,
-            Ok(SeekOutcome::Stopped) => return Err(Halt::Stopped),
-            Err(e) => return Err(self.fail(e)),
+        // A time among a keyframe's leading pictures (an open GOP's
+        // B-frames shown before it, decoded after it) lands on that
+        // keyframe, at or after the frame to come before: further back,
+        // by a frame and then twice as far each time, until a seek lands
+        // before it or the start is asked for.
+        let mut target = seek_to;
+        let mut back = frame.or(tick).unwrap_or(Time::ZERO);
+        let first = loop {
+            let outcome = dec.seek(target, SeekMode::Keyframe, token);
+            self.take_events(dec);
+            let first = match outcome {
+                Ok(SeekOutcome::Frame { frame, .. }) => frame,
+                Ok(SeekOutcome::Stopped) => return Err(Halt::Stopped),
+                Err(e) => return Err(self.fail(e)),
+            };
+            if first.time < earliest.time || target <= Time::ZERO || back <= Time::ZERO {
+                break first;
+            }
+            let Ok(next) = target.checked_sub(back) else {
+                break first;
+            };
+            self.took(dec, first);
+            target = next.max(Time::ZERO);
+            back = back.checked_add(back).unwrap_or(back);
         };
-        // A keyframe at or after the frame it should come before: no
-        // stretch before it to decode.
+        // A keyframe at or after the frame it should come before, from
+        // the start too: no stretch before it to decode.
         if first.time >= earliest.time {
             self.took(dec, first);
             self.unsaved = false;
             return wait(&cache);
         }
         let mut last = first;
+        let mut stored = 0u64;
         loop {
             self.took(dec, last.clone());
             self.unsaved = false;
-            if cache.try_insert_until(self.stream, last.clone(), token) == Insert::Stopped {
-                return Err(Halt::Stopped);
+            match cache.try_insert_until(self.stream, last.clone(), token) {
+                Insert::Stopped => return Err(Halt::Stopped),
+                Insert::Stored => stored += 1,
+                _ => {}
             }
             if last.time >= stop_at || !self.shared.reverse.load(Ordering::Acquire) {
                 break;
@@ -633,6 +663,15 @@ impl Worker {
         if behind {
             let passed = frames_between(&Place::of_frame(&last), &Place::of_frame(&earliest));
             self.shared.perf.add(Counter::DecodeDropped, passed);
+        }
+        if stored == 0 {
+            // Nothing went in (the window took none of it): decoding the
+            // same stretch again would put nothing in either, so wait for
+            // the playhead or the window to move.
+            self.back_stuck = Some((earliest.time, playhead));
+            let seen = cache.generation();
+            cache.wait_for_change(seen, WAIT_SLICE);
+            return Ok(());
         }
         self.shared.cache.wake();
         self.shared.repaint();

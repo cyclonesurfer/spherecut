@@ -3190,16 +3190,38 @@ fn rate(num: i64, den: i64) -> Rational {
 /// time) before each of `presents` presents, once the frame due then is
 /// Ready in a slot. Every present shows the frame at or before its time.
 fn at_rate(r: Rational, from: i64, presents: usize, wall: Time) -> AtRate {
+    at_rate_on(
+        clip(600),
+        "clip.synthetic".into(),
+        config(64),
+        r,
+        from,
+        presents,
+        wall,
+    )
+}
+
+/// [`at_rate`] on `path` through `backend`, a 30 fps file, with `config`
+/// (on six slots).
+fn at_rate_on(
+    backend: impl MediaBackend + 'static,
+    path: PathBuf,
+    config: PlayerConfig,
+    r: Rational,
+    from: i64,
+    presents: usize,
+    wall: Time,
+) -> AtRate {
     let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
     let player = player(
-        clip(600),
+        backend,
         clock.clone(),
         PlayerConfig {
             gpu_slots: 6,
-            ..config(64)
+            ..config
         },
     );
-    player.open("clip.synthetic".into());
+    player.open(path);
     show(&player, 0);
     if from != 0 {
         player.seek(at(from), SeekMode::Exact);
@@ -3255,7 +3277,7 @@ fn at_rate(r: Rational, from: i64, presents: usize, wall: Time) -> AtRate {
         now += INTERVAL;
         let p = player.present(now).expect("a frame presented");
         assert!(p.frames[0].frame.time <= p.time.max(Time::ZERO), "{p:?}");
-        shown.push(pts(&p)[0]);
+        shown.push(due(p.frames[0].frame.time));
         // The playhead reaches the cache, as the next UI frame would give
         // it when the lock was busy.
         let time = p.time;
@@ -3432,6 +3454,316 @@ fn reverse_shows_the_frames_before_in_order_across_keyframes_and_stops_at_the_st
     common::join(run.player);
 }
 
+/// Reverse over open GOPs (the M5.7 review's finding C): the B-frames
+/// shown before each keyframe but decoded after it (x264's open GOP) are
+/// where a keyframe seek into them lands on that keyframe, so the stretch
+/// before it is decoded from the keyframe before, and every frame comes
+/// up in turn, nothing dropped. The closed GOP is the control: its seeks
+/// land before the time asked for.
+#[test]
+fn reverse_over_open_gops_shows_the_frames_before_each_keyframe() {
+    let dir = TempDir::new("open-gop");
+    let wall = present_interval();
+    for open in [true, false] {
+        let path = media::write(
+            &Spec {
+                name: format!("gop-{open}"),
+                codec: Codec::H264,
+                gop: Some(Gop {
+                    keyint: 8,
+                    bframes: 3,
+                    open,
+                    radl: 0,
+                }),
+                frames: 60,
+                ..Spec::default()
+            },
+            &dir.0,
+        )
+        .unwrap();
+        // From 50 back past the keyframes at 48, 40, 32 and 24 to 24.
+        let run = at_rate_on(
+            FfmpegBackend::new(),
+            path,
+            config(64),
+            rate(-1, 1),
+            50,
+            52,
+            wall,
+        );
+        assert_eq!(
+            run.shown,
+            due_at(50, 52, wall, rate(-1, 1)),
+            "open GOP {open}"
+        );
+        assert_eq!(run.shown.last(), Some(&24));
+        assert_eq!(player_decode_dropped(&run.player), 0, "open GOP {open}");
+        common::join(run.player);
+    }
+}
+
+/// Paused at −1 with the window before the playhead full (the M5.7
+/// review's finding A), the workers decode nothing more: paused between
+/// frames, so that the window's reach isn't on a frame's time; at 29.97
+/// fps, whose frames a second back never land on; and with the cache's
+/// bytes, not its reach, filling the window. Each had the worker decode
+/// the same stretch again and again, none of it let in, once a play
+/// backwards had filled the window from a stretch before it. (The
+/// surface cap is the cache's test
+/// `back_reach_is_full_exactly_when_the_frame_before_would_not_go_in`:
+/// synthetic frames hold no surface.)
+#[test]
+fn paused_backwards_with_the_window_full_nothing_more_is_decoded() {
+    // From frame 300 at −1, half a frame each present for `steps`
+    // presents, then paused there.
+    let case = |rate: FrameRate, width: u32, mib: u64, steps: usize| {
+        let backend = SyntheticBackend::new(SyntheticClip {
+            rate,
+            width,
+            height: width / 2,
+            frames: 600,
+            keyint: 60,
+            ..SyntheticClip::default()
+        });
+        let clock = Arc::new(ManualClock::new(rate.frame_duration()));
+        let player = player(backend, clock.clone(), config(mib));
+        player.open("clip.synthetic".into());
+        let from = rate.frame_to_time(300).unwrap();
+        player.seek(from, SeekMode::Exact);
+        let up = until(WAIT, || {
+            let p = player.present(Instant::now())?;
+            (p.frames[0].frame.time == from).then_some(())
+        });
+        assert!(up.is_some(), "frame 300 never came up");
+        assert!(player.set_rate(Rational::from_integer(-1)));
+        let mut now = Instant::now();
+        player.play_at(now);
+        let half = Time(
+            rate.frame_duration()
+                .0
+                .checked_mul(Rational::new(1, 2).unwrap())
+                .unwrap(),
+        );
+        for _ in 0..steps {
+            clock.advance(half);
+            now += INTERVAL;
+            let time = player.present(now).expect("a frame presented").time;
+            let given = until(WAIT, || {
+                (player.cache().playhead() == time)
+                    .then_some(())
+                    .or_else(|| player.present(now).and(None))
+            });
+            assert!(given.is_some(), "the playhead never reached {time:?}");
+        }
+        player.pause_at(now);
+        player
+    };
+    let players = [
+        ("between frames", case(RATE, 64, 64, 101)),
+        ("29.97", case(FrameRate::FPS_29_97, 64, 64, 100)),
+        // About six frames of 640x320 in a stream's window.
+        ("bytes", case(RATE, 640, 4, 100)),
+    ];
+    for (what, player) in &players {
+        let full = until(WAIT, || {
+            let _ = player.present(Instant::now());
+            player
+                .cache()
+                .back_reach(0)
+                .and_then(|(_, full)| full.then_some(()))
+        });
+        assert!(full.is_some(), "{what}: the window never filled");
+    }
+    // Once full, nothing over a quarter of a second.
+    let before: Vec<u64> = players
+        .iter()
+        .map(|(_, p)| p.perf().count(Counter::FramesDecoded))
+        .collect();
+    std::thread::sleep(Duration::from_millis(250));
+    for ((what, player), before) in players.iter().zip(before) {
+        let _ = player.present(Instant::now());
+        let decoded = player.perf().count(Counter::FramesDecoded) - before;
+        assert_eq!(decoded, 0, "{what}: decoded again while full");
+    }
+    for (_, player) in players {
+        common::join(player);
+    }
+}
+
+/// Backwards with a span (the M5.7 review's finding B): a play that
+/// crosses the span's start stops there, or with a looping span goes on
+/// from its last frame; a play from before the start, looping or not,
+/// runs on to the stream's start and stops there, as forward a play from
+/// past the end plays on to the stream's end.
+#[test]
+fn backwards_a_span_acts_where_its_start_is_crossed_and_not_before() {
+    // From frame `from` at −1, the clock a frame back at each present.
+    let back = |from: i64, looping: bool, presents: i64| {
+        let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+        let player = opened(clip(600), clock.clone(), config(64));
+        player.set_span(Some(PlaySpan {
+            start: at(200),
+            end: at(400),
+            looping,
+        }));
+        player.seek(at(from), SeekMode::Exact);
+        show(&player, from);
+        assert!(player.set_rate(rate(-1, 1)));
+        let mut now = Instant::now();
+        player.play_at(now);
+        let mut shown = Vec::new();
+        for _ in 0..presents {
+            clock.advance(RATE.frame_duration());
+            now += INTERVAL;
+            if let Some(p) = player.present(now) {
+                shown.push(
+                    RATE.time_to_frame(p.frames[0].frame.time, spherecut_core::Rounding::Floor)
+                        .unwrap(),
+                );
+            }
+        }
+        (player, shown)
+    };
+    let ended = |player: &Player| {
+        player
+            .events()
+            .iter()
+            .any(|e| matches!(e, PlayerEvent::Ended))
+    };
+    // Before the start, looping or not: on to frame 0, and stopped there.
+    for looping in [false, true] {
+        let (player, shown) = back(30, looping, 40);
+        assert!(
+            shown.iter().all(|&k| k <= 30),
+            "looping {looping}: {shown:?}"
+        );
+        let s = snapshot(&player);
+        assert!(
+            !s.want_play && s.clock == Time::ZERO,
+            "looping {looping}: {s:?}"
+        );
+        assert!(ended(&player));
+        common::join(player);
+    }
+    // Across the start: stopped on it.
+    let (player, shown) = back(210, false, 20);
+    assert!(shown.iter().all(|&k| (200..=210).contains(&k)), "{shown:?}");
+    let s = snapshot(&player);
+    assert!(!s.want_play && s.clock == at(200), "{s:?}");
+    assert!(ended(&player));
+    common::join(player);
+    // Looping, across the start: on from the last frame.
+    let (player, _) = back(210, true, 20);
+    lands_on(&player, 399);
+    assert!(snapshot(&player).want_play);
+    common::join(player);
+}
+
+/// The A/V offset keeps the picture to the sound, which plays at 1 alone
+/// (the M5.7 review's finding F): at 2x and at −1 a present is for the
+/// clock's time, not the offset's 100 ms on, and backwards the span's
+/// start is crossed where the clock crosses it, not three frames later.
+/// At 1 the offset holds, the control.
+#[test]
+fn off_1_the_av_offset_moves_no_frame() {
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let player = opened(
+        clip(600),
+        clock.clone(),
+        PlayerConfig {
+            av_offset_ms: 100,
+            ..config(64)
+        },
+    );
+    player.set_span(Some(PlaySpan {
+        start: at(200),
+        end: at(400),
+        looping: false,
+    }));
+    player.seek(at(300), SeekMode::Exact);
+    show(&player, 300);
+    let hundred = Time(Rational::new(1, 10).unwrap());
+    // The time of a present while it plays at `r`, and the clock's.
+    let playing_at = |r: Rational| {
+        player.pause();
+        assert!(player.set_rate(r));
+        player.play();
+        let t = until(WAIT, || {
+            let p = player.present(Instant::now())?;
+            snapshot(&player).playing.then_some(p.time)
+        })
+        .expect("it never played");
+        (t, clock.now())
+    };
+    let (t, c) = playing_at(Rational::ONE);
+    let e = must_fail("the clock's time at 1", is(t, &c));
+    eprintln!("control: {e:?}");
+    assert_eq!(t, c.checked_add(hundred).unwrap());
+    for r in [rate(2, 1), rate(-1, 1)] {
+        let (t, c) = playing_at(r);
+        assert_eq!(t, c, "{r:?}");
+    }
+    // Back from 210: stopped on 200 once the clock is at 199.
+    player.pause();
+    player.seek(at(210), SeekMode::Exact);
+    lands_on(&player, 210);
+    player.play();
+    let mut now = Instant::now();
+    for _ in 0..11 {
+        clock.advance(RATE.frame_duration());
+        now += INTERVAL;
+        let _ = player.present(now);
+    }
+    let s = snapshot(&player);
+    assert!(!s.want_play && s.clock == at(200), "{s:?}");
+    common::join(player);
+}
+
+/// A step's instant path (the M5.7 review's finding J): a step back from
+/// the span's first frame, before the span, then a play backwards runs
+/// on from there to the stream's start, as after a seek there, instead
+/// of taking the step for a play that crossed the span's start and
+/// stopping on it.
+#[test]
+fn a_step_before_the_spans_start_then_a_play_back_plays_on() {
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let player = opened(clip(30), clock.clone(), config(64));
+    player.set_span(Some(PlaySpan {
+        start: at(5),
+        end: at(15),
+        looping: false,
+    }));
+    player.seek(at(5), SeekMode::Exact);
+    show(&player, 5);
+    assert!(player.set_rate(rate(-1, 1)));
+    // The frame before up in a slot, for the instant step.
+    let up = until(WAIT, || {
+        let _ = player.present(Instant::now());
+        player
+            .slots()
+            .views()
+            .iter()
+            .any(|v| v.frame.time == at(4) && matches!(v.state, SlotState::Ready))
+            .then_some(())
+    });
+    assert!(up.is_some(), "frame 4 never went up");
+    player.step(-1);
+    assert_eq!(snapshot(&player).clock, at(4), "not the instant step");
+    player.play();
+    let _ = player.present(Instant::now());
+    clock.set(at(2), Instant::now());
+    lands_on(&player, 2);
+    let s = snapshot(&player);
+    assert!(s.want_play, "{s:?}");
+    assert!(
+        !player
+            .events()
+            .iter()
+            .any(|e| matches!(e, PlayerEvent::Ended))
+    );
+    common::join(player);
+}
+
 fn player_decode_dropped(player: &Player) -> u64 {
     player.perf().count(Counter::DecodeDropped)
 }
@@ -3473,12 +3805,15 @@ fn reverse_plays_at_what_the_decoder_reaches_and_says_when_it_falls_short() {
     let held: Vec<i64> = player.cache().held().iter().map(|(_, f)| f.pts).collect();
     // The stretch holding 290 is decoded from its keyframe, 240; nothing
     // between it and what was held from 500 back was made, and those
-    // frames count as dropped.
+    // frames count as dropped. (How far back from 500 the worker decoded
+    // before the clock leapt depends on the threads' timing: the gap is
+    // taken from what is held, as the review's finding D asked.)
     assert!(held.contains(&240) && held.contains(&289), "{held:?}");
-    assert!(dropped >= 200, "{dropped}");
+    let gap_end = held.iter().copied().filter(|&k| k >= 292).min().unwrap();
+    assert!(gap_end >= 440, "frames passed over were made: {held:?}");
     assert!(
-        !held.iter().any(|&k| (292..440).contains(&k)),
-        "frames passed over were made: {held:?}"
+        dropped >= (gap_end - 292) as u64,
+        "{dropped} dropped, the gap 292..{gap_end}"
     );
     // Forward again, paused: a step goes on from the frame shown.
     player.pause();

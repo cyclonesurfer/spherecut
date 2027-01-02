@@ -552,7 +552,8 @@ fn a_sequence_plays_its_cuts_at_a_displays_cadence_as_the_plan_says() {
 /// the frame is ready, each present shows the frame under the clock as
 /// the plan says, across all 15 cuts backwards (the other player landed
 /// on the last frame of the run before), each run one open or seek and
-/// no frame passed over. Past the start it stops on the first frame.
+/// no frame passed over, an A/V offset moving no frame. Past the start
+/// it stops on the first frame.
 #[test]
 fn a_sequence_plays_backwards_across_its_cuts_and_stops_at_the_start() {
     let seq = sequence(&back_to_back(&GATE));
@@ -560,6 +561,12 @@ fn a_sequence_plays_backwards_across_its_cuts_and_stops_at_the_start() {
     let cuts = cuts(&plan);
     let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
     let sp = sequence_player(clock.clone());
+    // An A/V offset of three frames, which off 1, with no sound to keep
+    // the picture to, moves no frame (the M5.7 review's finding F).
+    sp.set_config(PlayerConfig {
+        av_offset_ms: 100,
+        ..config()
+    });
     let mut now = Instant::now();
     sp.set_sequence(&seq, now).unwrap();
     let last = plan.count() - 1;

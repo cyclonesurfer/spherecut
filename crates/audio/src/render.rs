@@ -225,6 +225,13 @@ impl Callback {
     fn play_grain(&mut self, out: &mut [f32], epoch: u64) -> Option<Rendered> {
         let g = &self.shared.grains;
         let frames = out.len() / usize::from(self.shared.channels);
+        // The grain playing was dropped (a play began): it stops here.
+        if let Some((id, _, _)) = self.grain
+            && id <= g.done()
+        {
+            g.mark(None);
+            self.grain = None;
+        }
         if self.grain.is_none() {
             let done = g.done();
             let (id, slot) = g.newest(done)?;

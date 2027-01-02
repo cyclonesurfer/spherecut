@@ -63,7 +63,7 @@ pub(crate) struct Grains {
     /// The slot the callback reads, plus 1; 0 for none.
     reading: AtomicU64,
     /// The newest generation the callback is done with (played, cut
-    /// short or passed over).
+    /// short or passed over), or that a play dropped.
     done: AtomicU64,
     /// Grains played to their end.
     played: AtomicU64,
@@ -137,15 +137,25 @@ impl Grains {
             .update(|[id, _, _]| [id + 1, at.0.num(), at.0.den()]);
     }
 
-    /// The newest grain asked for after generation `seen`, and its time.
+    /// The newest grain asked for after generation `seen`, and its time;
+    /// none once it is dropped ([`drop_all`](Self::drop_all)).
     pub(crate) fn asked_after(&self, seen: u64) -> Option<(u64, Time)> {
         let [id, num, den] = self.asked.read();
         let id = u64::try_from(id).ok()?;
-        if id <= seen {
+        if id <= seen || id <= self.done() {
             return None;
         }
         let at = Rational::new(num, den).map(Time).ok()?;
         Some((id, at))
+    }
+
+    /// Drop every grain asked for or handed over so far: none of them is
+    /// decoded or played from now on, and the one playing stops at the
+    /// callback's next look. Any thread; never waits.
+    pub(crate) fn drop_all(&self) {
+        let [id, _, _] = self.asked.read();
+        let published = self.published.load(Ordering::Acquire) / 2;
+        self.finish(u64::try_from(id).unwrap_or(0).max(published));
     }
 
     /// Whether a grain handed over is still to be played or playing.
@@ -307,5 +317,28 @@ mod tests {
         // A slot holding another grain reads as silence.
         assert_eq!(grains.copy(slot, id + 1, 0, &mut out), None);
         assert!(out.iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn dropped_grains_are_neither_decoded_nor_played() {
+        let grains = Grains::new(1000, 1);
+        // One handed over and one asked for after it: a play drops both.
+        grains.ask(Time::from_secs(1));
+        let (first, _) = grains.asked_after(0).unwrap();
+        grains.put(first, 1000, &[1.0; 40]);
+        grains.ask(Time::from_secs(2));
+        assert!(grains.pending() && grains.asked_after(first).is_some());
+        grains.drop_all();
+        assert!(!grains.pending());
+        assert!(grains.newest(grains.done()).is_none());
+        assert!(grains.asked_after(first).is_none());
+        // One decoded meanwhile and handed over after the drop: not played.
+        grains.put(first + 1, 2000, &[1.0; 40]);
+        assert!(grains.newest(grains.done()).is_none());
+        // The next asked for plays.
+        grains.ask(Time::from_secs(3));
+        let (next, _) = grains.asked_after(first + 1).unwrap();
+        grains.put(next, 3000, &[1.0; 40]);
+        assert_eq!(grains.newest(grains.done()).map(|(g, _)| g), Some(next));
     }
 }

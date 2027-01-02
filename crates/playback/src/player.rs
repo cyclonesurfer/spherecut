@@ -51,8 +51,9 @@
 //! yet the nearest after it (never one before it, which the clock has
 //! not come back to), and says when the frame on screen is more than a
 //! frame after the clock ([`PlayerSnapshot::behind`]): reverse plays at
-//! what the decoder reaches. It stops at the start, or a looping span
-//! goes on from its last frame. A file with sound is muted at every
+//! what the decoder reaches. It stops at the stream's start, and at a
+//! span's start when it crosses it, where a looping span goes on from
+//! its last frame. A file with sound is muted at every
 //! rate but 1 (its clock paused, the video on the player's own clock at
 //! the rate), and at 1 again its sound starts from the time reached.
 //!
@@ -1130,6 +1131,11 @@ impl Player {
         }
         ui.want_play = true;
         self.shared.playing.store(true, Ordering::Release);
+        // A scrub grain asked just before plays no more: off 1 the sound's
+        // clock stays paused, where the output plays grains.
+        if let Some(audio) = &ui.audio {
+            audio.drop_grains();
+        }
         let past = ui
             .span
             .filter(|s| ui.target.is_none() && ui.clock.time_at(now) >= s.end);
@@ -1203,6 +1209,13 @@ impl Player {
             return false;
         }
         self.follow(&mut ui, rate);
+        // Playing on at another rate: a scrub grain asked before it plays
+        // no more (at 1 the running clock drops it anyway).
+        if ui.want_play
+            && let Some(audio) = &ui.audio
+        {
+            audio.drop_grains();
+        }
         true
     }
 
@@ -1376,6 +1389,9 @@ impl Player {
             // Shown now, so that the next step goes on from it though no
             // present came between.
             ui.unpresented |= self.show_each(ui, &next, now);
+            // A play from where a step put the playhead, past the span's
+            // end too, plays on from there, as after a seek.
+            ui.span_prev = None;
             if let Some(t) = next.first().map(|v| v.frame.time) {
                 ui.clock.set(t, now);
                 Self::give_playhead(&self.shared, ui, t);
@@ -1514,11 +1530,16 @@ impl Player {
         if ui.lock == Some(LockStatus::Pending) {
             return None;
         }
-        let offset =
-            Time(Rational::new(i64::from(ui.config.av_offset_ms), 1000).unwrap_or(Rational::ZERO));
-        // The offset applies while playing: paused, the frame at the
-        // clock's time shows, as a frame-exact seek or step put it. A
-        // sequence's player gives the time itself, offset and all.
+        // The offset applies while playing at 1, the one rate with sound:
+        // paused, the frame at the clock's time shows, as a frame-exact
+        // seek or step put it, and at any other rate there is no sound to
+        // keep it to. A sequence's player gives the time itself, offset
+        // and all.
+        let offset = if ui.rate == Rational::ONE {
+            Time(Rational::new(i64::from(ui.config.av_offset_ms), 1000).unwrap_or(Rational::ZERO))
+        } else {
+            Time::ZERO
+        };
         let pick = ui.pick;
         let at = |ui: &mut Ui| {
             if let Some(t) = pick {
@@ -2157,7 +2178,10 @@ impl Player {
 
     /// Keep playback to the span: once a play crosses its end, pause on
     /// the frame before it, or with `looping` seek back to its start and
-    /// play on. A play that a seek put past the end plays on.
+    /// play on; backwards, once it crosses the start, pause there, or with
+    /// `looping` go on from the last frame. A play that a seek put past
+    /// the end (backwards, before the start) plays on, to the stream's
+    /// end or start.
     fn check_span(&self, ui: &mut Ui, t: Time, now: Instant) {
         let prev = if ui.clock.is_running() {
             // A present's time is ahead of the clock by the latency and
@@ -2175,6 +2199,27 @@ impl Player {
         let (Some(span), Some(prev)) = (ui.span, prev) else {
             return;
         };
+        if !ui.rate.is_positive() {
+            if prev < span.start || t >= span.start {
+                return;
+            }
+            if span.looping && span.end > span.start {
+                let last = span
+                    .end
+                    .checked_sub(Time::seconds(
+                        Rational::new(1, 1_000_000_000).unwrap_or(Rational::ZERO),
+                    ))
+                    .unwrap_or(span.start)
+                    .max(span.start);
+                self.seek_with(ui, last, SeekMode::Exact, now);
+                return;
+            }
+            Self::pause_ui(&self.shared, ui, now);
+            ui.clock.set(span.start, now);
+            ui.span_prev = None;
+            self.shared.event(PlayerEvent::Ended);
+            return;
+        }
         if prev >= span.end || t < span.end {
             return;
         }
@@ -2208,30 +2253,16 @@ impl Player {
         self.shared.event(PlayerEvent::Ended);
     }
 
-    /// Playing backwards, stop at the start, the span's or the source's,
-    /// once the clock passes it, on the first frame; or with a looping
-    /// span, go on from its last frame.
+    /// Playing backwards, stop on the first frame once the clock passes
+    /// the stream's start (a span's start is [`check_span`]'s, crossed).
+    ///
+    /// [`check_span`]: Self::check_span
     fn check_start(&self, ui: &mut Ui, t: Time, now: Instant) {
-        if !ui.clock.is_running() {
-            return;
-        }
-        let start = ui.span.map_or(Time::ZERO, |s| s.start);
-        if t >= start {
-            return;
-        }
-        if let Some(span) = ui.span.filter(|s| s.looping && s.end > s.start) {
-            let last = span
-                .end
-                .checked_sub(Time::seconds(
-                    Rational::new(1, 1_000_000_000).unwrap_or(Rational::ZERO),
-                ))
-                .unwrap_or(span.start)
-                .max(span.start);
-            self.seek_with(ui, last, SeekMode::Exact, now);
+        if !ui.clock.is_running() || t >= Time::ZERO {
             return;
         }
         Self::pause_ui(&self.shared, ui, now);
-        ui.clock.set(start, now);
+        ui.clock.set(Time::ZERO, now);
         ui.span_prev = None;
         self.shared.event(PlayerEvent::Ended);
     }

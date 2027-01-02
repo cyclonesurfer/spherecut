@@ -100,6 +100,8 @@ pub struct OutputStats {
     pub fallbacks: u64,
     /// Scrub grains played to their end ([`grain`]).
     pub grains: u64,
+    /// Whether a grain handed over waits to be played, or plays.
+    pub grain_waiting: bool,
     pub last_fallback: Option<Fallback>,
 }
 
@@ -240,6 +242,12 @@ impl Output {
         self.shared.wake_for_grain();
     }
 
+    /// Drop the grains asked for or handed over so far, for a play that
+    /// begins: none of them plays, and the one playing stops. Never waits.
+    pub fn drop_grains(&self) {
+        self.shared.grains.drop_all();
+    }
+
     /// Never waits: the overlay reads it on the UI thread. (Only
     /// `audio-out` takes the device's lock, to replace it when it opens
     /// the device again; meanwhile the device shows as unknown.)
@@ -268,6 +276,7 @@ impl Output {
             on_system_clock: sh.read().system,
             fallbacks: sh.fallbacks.load(Ordering::Relaxed),
             grains: sh.grains.played(),
+            grain_waiting: sh.grains.pending(),
             last_fallback: sh.last_fallback(),
         }
     }

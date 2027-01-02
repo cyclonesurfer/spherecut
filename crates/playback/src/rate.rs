@@ -204,6 +204,10 @@ impl AudioOutput for RatedOutput {
     fn grain(&self, at: Time) {
         self.inner.grain(at);
     }
+
+    fn drop_grains(&self) {
+        self.inner.drop_grains();
+    }
 }
 
 #[cfg(test)]

@@ -623,6 +623,67 @@ fn the_ui_thread_only_tries_the_lock() {
     assert_eq!(c.playhead(), at(1));
 }
 
+/// Playing backwards, the window is full exactly when the frame before
+/// the earliest it reaches would not go in (the M5.7 review's finding A):
+/// with the playhead half a frame in, so that the window's reach falls
+/// between two frames; with its bytes at the cap; and with its surfaces
+/// at the cap. The frames go in nearest first, as far as they go; each
+/// is frame `k` of one run, linked to its neighbours. The control is a
+/// window with room: not full, and the frame before goes in.
+#[test]
+fn back_reach_is_full_exactly_when_the_frame_before_would_not_go_in() {
+    // (what, cache, the playhead, bytes a frame, holding a surface)
+    let cases = [
+        (
+            "the reach between frames",
+            FrameCache::new(1 << 30, Time::from_secs(1)),
+            half(601),
+            10,
+            false,
+        ),
+        (
+            "bytes",
+            FrameCache::new(12_000, Time::from_secs(10)),
+            at(300),
+            1000,
+            false,
+        ),
+        (
+            "surfaces",
+            FrameCache::new(1 << 30, Time::from_secs(10)).with_surface_cap(Some(4)),
+            at(300),
+            10,
+            true,
+        ),
+    ];
+    for (what, c, head, bytes, surface) in cases {
+        c.set_reverse(true);
+        c.set_playhead(head);
+        let f = |k: i64| frame_on(k, 1, k as u64, bytes, surface);
+        assert_eq!(c.try_insert(0, f(300)), Insert::Stored, "{what}");
+        let mut k = 299;
+        while c.try_insert(0, f(k)) == Insert::Stored {
+            k -= 1;
+        }
+        let (earliest, full) = c.back_reach(0).unwrap();
+        assert_eq!((index(&earliest), full), (k + 1, true), "{what}");
+        // Nothing more would go in: a worker decoding before it would
+        // put in nothing.
+        assert_eq!(c.try_insert(0, f(k)), Insert::Full, "{what}");
+    }
+    // Control: three frames before the playhead, room for more.
+    let c = FrameCache::new(1 << 30, Time::from_secs(1));
+    c.set_reverse(true);
+    c.set_playhead(half(601));
+    for k in [300, 299, 298, 297] {
+        assert_eq!(c.try_insert(0, frame(k, 1, k as u64, 10)), Insert::Stored);
+    }
+    let (earliest, full) = c.back_reach(0).unwrap();
+    must_fail("a window with room full", full);
+    assert_eq!(index(&earliest), 297);
+    assert_eq!(c.try_insert(0, frame(296, 1, 296, 10)), Insert::Stored);
+}
+
 #[test]
 fn frames_left_on_a_vulkan_device_count_as_surfaces() {
     // Path B: a Vulkan Video frame holds an image of FFmpeg's pool in

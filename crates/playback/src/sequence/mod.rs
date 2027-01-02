@@ -723,6 +723,12 @@ impl SequencePlayer {
         for p in &self.players {
             p.follow_rate(rate);
         }
+        // Playing on at another rate: a grain asked before plays no more.
+        if ui.want_play
+            && let Some(o) = &ui.output
+        {
+            o.drop_grains();
+        }
         // The other player waits for the run the new direction reaches.
         if turned {
             for (i, side) in ui.sides.iter_mut().enumerate() {
@@ -1055,6 +1061,11 @@ impl SequencePlayer {
             ahead = ahead0;
         }
         ui.ahead = Some((at, ahead));
+        // The A/V offset keeps the picture to the sound, which plays at 1
+        // alone.
+        if ui.rate != Rational::ONE {
+            return ahead;
+        }
         let offset =
             Time(Rational::new(i64::from(ui.config.av_offset_ms), 1000).unwrap_or(Rational::ZERO));
         plus(ahead, offset)
@@ -1369,6 +1380,11 @@ impl SequencePlayer {
             return;
         };
         ui.want_play = true;
+        // A scrub grain asked just before plays no more: off 1 the
+        // output's clock stays paused, where it plays grains.
+        if let Some(o) = &ui.output {
+            o.drop_grains();
+        }
         let back = ui.backwards();
         if ui.at_end && !back {
             ui.at_end = false;

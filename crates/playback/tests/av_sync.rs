@@ -579,6 +579,33 @@ fn a_scrub_plays_faded_grains_of_the_sound_at_each_position_and_nothing_still() 
     rig.finish();
 }
 
+/// A scrub grain handed over just before a play off 1 plays no more (the
+/// M5.7 review's finding K): at 2 the sound's clock stays paused, where
+/// the output plays grains, so the play drops it. Paused at 2, a grain
+/// plays, the control.
+#[test]
+fn a_grain_handed_over_before_a_play_off_1_never_plays() {
+    let fps = FrameRate::FPS_29_97;
+    let mut rig = Rig::new(fps, 48_000, 20);
+    assert!(rig.player.set_rate(Rational::from_integer(2)));
+    rig.player
+        .seek_at(fps.frame_to_time(150).unwrap(), SeekMode::Keyframe, rig.t);
+    let control = next_grain(&mut rig, WAIT);
+    must_fail("no grain paused at 2", control.is_none());
+    rig.player
+        .seek_at(fps.frame_to_time(200).unwrap(), SeekMode::Keyframe, rig.t);
+    let waiting = until(WAIT, || rig.output_stats().grain_waiting.then_some(()));
+    assert!(waiting.is_some(), "the grain was never handed over");
+    rig.player.play_at(rig.t);
+    assert!(
+        next_grain(&mut rig, Duration::from_millis(200)).is_none(),
+        "a grain played at 2"
+    );
+    assert!(!rig.output_stats().grain_waiting);
+    assert_eq!(rig.output_stats().grains, 1);
+    rig.finish();
+}
+
 #[test]
 fn a_decode_stall_keeps_the_clock_and_video_running_and_skips_the_debt() {
     let mut rig = Rig::new(FrameRate::FPS_29_97, 48_000, 20);

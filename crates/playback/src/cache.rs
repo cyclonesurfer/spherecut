@@ -618,6 +618,33 @@ impl State {
                 && surfaces <= self.window_surfaces())
     }
 
+    /// Playing backwards, whether stream `s`'s window would let in a
+    /// frame like `at` (its bytes, whether it holds a surface) a frame's
+    /// length before it: what decoding before `at` would put in. The
+    /// length is `at`'s, else the gap to the frame linked after it, else
+    /// the shortest a frame of the stream held gives.
+    fn admits_before(&self, s: usize, at: &VideoFrame) -> bool {
+        let length = at
+            .duration
+            .or_else(|| {
+                let next = self.linked(s, at.time, 1)?;
+                next.time.checked_sub(at.time).ok()
+            })
+            .or_else(|| {
+                self.stream(s)
+                    .filter_map(|(_, e)| e.frame.duration)
+                    .filter(|d| *d > Time::ZERO)
+                    .min()
+            })
+            .filter(|d| *d > Time::ZERO);
+        let Some(t) = length.and_then(|d| at.time.checked_sub(d).ok()) else {
+            // No length to go by: the window's reach alone.
+            return at.time > self.limit(s);
+        };
+        let surface = matches!(at.transfer, Transfer::DrmPrime | Transfer::Vulkan);
+        self.admits(s, t, at.bytes() as u64, surface)
+    }
+
     /// The frame to evict next for the surface cap: of the first stream
     /// over it that has one to evict, the one [`victim`](Self::victim)'s
     /// order picks among its frames with a surface.
@@ -1321,28 +1348,22 @@ impl FrameCache {
 
     /// How far back from stream `stream`'s current frame the frames held
     /// reach, by their run links, playing backwards: the earliest frame
-    /// reached, and whether the window is full, the frames reached going
-    /// back as far as `ahead` before the playhead or holding the bytes a
-    /// window may. A worker decodes before the earliest while it isn't.
-    /// `None` when the stream has no current frame.
+    /// reached, and whether the window is full, which is when a frame
+    /// like it a frame's length before it would not be let in (the rule
+    /// an insert keeps: past the window's reach, over its bytes or over
+    /// its surfaces). A worker decodes before the earliest
+    /// while it isn't. `None` when the stream has no current frame.
     #[track_caller]
     pub fn back_reach(&self, stream: usize) -> Option<(Arc<VideoFrame>, bool)> {
         let g = self.lock();
-        let head = g.head(stream);
-        let limit = head.checked_sub(g.ahead).unwrap_or(EARLIEST);
-        let cap = g.cap();
         let current = g.current(stream)?;
         let mut at = g.get(stream, current)?;
-        let mut bytes = 0u64;
         loop {
-            if at.time <= limit || bytes > cap {
+            if !g.admits_before(stream, &at) {
                 return Some((at, true));
             }
             match g.linked(stream, at.time, -1) {
-                Some(p) => {
-                    bytes = bytes.saturating_add(p.bytes() as u64);
-                    at = p;
-                }
+                Some(p) => at = p,
                 None => return Some((at, false)),
             }
         }

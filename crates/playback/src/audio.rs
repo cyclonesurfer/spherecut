@@ -140,6 +140,8 @@ pub trait AudioOutput: Send + Sync + std::fmt::Debug {
     /// Play a scrub grain of the sound at clip time `at`, paused
     /// ([`spherecut_audio::grain`]). Never waits.
     fn grain(&self, _at: Time) {}
+    /// Drop the grains asked for so far: a play begins. Never waits.
+    fn drop_grains(&self) {}
 }
 
 /// The device a [`DeviceAudio`]'s outputs play on.
@@ -321,6 +323,10 @@ impl AudioOutput for PlayingAudio {
 
     fn grain(&self, at: Time) {
         self.output.grain(at);
+    }
+
+    fn drop_grains(&self) {
+        self.output.drop_grains();
     }
 }
 
