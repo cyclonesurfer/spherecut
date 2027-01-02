@@ -570,17 +570,20 @@ fn the_mix_turns_at_each_cut_within_an_aac_frame_and_doesnt_drift() {
     eprintln!("control: {control}");
 }
 
-/// A J cut and an L cut's sound (M5.9): three linked pairs of 12 frames
+/// A J cut and an L cut's sound (M5.9): three linked pairs of 6 frames
 /// at 30 fps, a stereo file's (660 Hz on the right), a mono file's (440
 /// Hz), the stereo file's again, laid by core's overwrite with their
-/// sound; the sound's cut at frame 12 rolled alone four frames on (an L
-/// cut: the outgoing sound over the incoming picture) and the one at 24
-/// four frames back (a J cut: the incoming sound under the outgoing
+/// sound; the sound's cut at frame 6 rolled alone two frames on (an L
+/// cut: the outgoing sound over the incoming picture) and the one at 12
+/// two frames back (a J cut: the incoming sound under the outgoing
 /// picture), core's roll with `linked: false`. The export's right channel
-/// turns within an AAC frame of the sound's cuts, frames 16 and 20, by
-/// the mix's rule that a picture linked to sound is heard through it.
+/// turns within an AAC frame of the sound's cuts, frames 8 and 10, as
+/// `plan::heard` hears a picture laid with its sound: through the audio
+/// clip. 18 frames, not 36, for the everyday check's cost (the M5.9
+/// review's seventh finding); each turn is still found in a clip of its
+/// own sound at least 2048 samples long before it.
 ///
-/// Control: the same check at the picture's cuts, frames 12 and 24,
+/// Control: the same check at the picture's cuts, frames 6 and 12,
 /// misses.
 #[test]
 fn a_j_and_an_l_cuts_sound_turns_at_the_rolled_sound_cut() {
@@ -594,7 +597,7 @@ fn a_j_and_an_l_cuts_sound_turns_at_the_rolled_sound_cut() {
     };
     let first = Range {
         start: Time::ZERO,
-        end: at(rate, 36),
+        end: at(rate, 18),
     };
     let mut p = project(&stereo, first, FLAT_1080, Codec::H264, 0.0);
     let sequence = p.the_sequence().id;
@@ -634,13 +637,13 @@ fn a_j_and_an_l_cuts_sound_turns_at_the_rolled_sound_cut() {
     for (k, (media, from)) in [(s, 10), (m, 10), (s, 30)].into_iter().enumerate() {
         let source = Range {
             start: at(rate, from),
-            end: at(rate, from + 12),
+            end: at(rate, from + 6),
         };
         let cut = Cut {
             clip: new_clip(media, source, Time::ZERO, &template.view),
             audio: Some(audio),
         };
-        let planned = overwrite(&p, video, at(rate, 12 * k as i64), &cut).unwrap();
+        let planned = overwrite(&p, video, at(rate, 6 * k as i64), &cut).unwrap();
         p.apply(&planned.edits).unwrap();
     }
     let sounds: Vec<ClipId> = p.the_sequence().tracks[1]
@@ -650,12 +653,12 @@ fn a_j_and_an_l_cuts_sound_turns_at_the_rolled_sound_cut() {
         .collect();
     assert_eq!(sounds.len(), 3);
     assert!(p.clip(template.id).is_none());
-    let l_cut = roll(&p, sounds[0], at(rate, 4), false).unwrap();
+    let l_cut = roll(&p, sounds[0], at(rate, 2), false).unwrap();
     p.apply(&l_cut.edits).unwrap();
     let j_cut = roll(
         &p,
         sounds[1],
-        Time::ZERO.checked_sub(at(rate, 4)).unwrap(),
+        Time::ZERO.checked_sub(at(rate, 2)).unwrap(),
         false,
     )
     .unwrap();
@@ -667,8 +670,8 @@ fn a_j_and_an_l_cuts_sound_turns_at_the_rolled_sound_cut() {
             .map(|c| c.end())
             .collect()
     };
-    assert_eq!(ends(0), [at(rate, 12), at(rate, 24), at(rate, 36)]);
-    assert_eq!(ends(1), [at(rate, 16), at(rate, 20), at(rate, 36)]);
+    assert_eq!(ends(0), [at(rate, 6), at(rate, 12), at(rate, 18)]);
+    assert_eq!(ends(1), [at(rate, 8), at(rate, 10), at(rate, 18)]);
 
     let scratch = Scratch::new("sequence-split");
     let out = scratch.0.join("split.mp4");
@@ -676,13 +679,13 @@ fn a_j_and_an_l_cuts_sound_turns_at_the_rolled_sound_cut() {
     job.draft = true;
     job.decoder = Decoder::Software;
     let r = run(job).unwrap();
-    assert_eq!(r.frames, 36);
+    assert_eq!(r.frames, 18);
     let mix = decoded_audio(&out);
     let right = &mix[1];
-    let sound_cuts = [0, 16 * 1600, 20 * 1600];
+    let sound_cuts = [0, 8 * 1600, 10 * 1600];
     let offsets = turns_at(right, &sound_cuts).unwrap();
     eprintln!("the turns' offsets from the sound's cuts: {offsets:?}");
-    let picture_cuts = [0, 12 * 1600, 24 * 1600];
+    let picture_cuts = [0, 6 * 1600, 12 * 1600];
     let control = must_fail("the picture's cuts", turns_at(right, &picture_cuts));
     eprintln!("control: {control}");
 }

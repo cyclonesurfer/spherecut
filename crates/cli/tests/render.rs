@@ -653,63 +653,33 @@ fn a_range_without_frames_is_out_of_range_and_one_without_dots_is_usage() {
 
 /// Without `--range` a render takes the project's saved range (M5.9,
 /// D130; the M5.9 review's second finding), as agents' `render` and the
-/// window's Export do: a project of one clip takes its trim, whatever is
-/// saved, with `saved_range_unused`; cut in two, it takes the saved In
-/// to Out and says so in its words (the review's N2); `--range ..`
-/// renders all of it; and a saved In past the end marks nothing, so the
-/// render takes all of it, with `saved_range_unused`. Control: the one
-/// clip's render isn't the saved pair's two frames.
+/// window's Export do: cut in two with its In at 2f and Out at 4f, the
+/// render is those two frames and says so in its words (the review's N2).
+/// Which range each project takes, the one clip's trim and all of it past
+/// an In at the end among them, is `changes`' unit test in
+/// `src/render.rs`, a process run each being too dear for the everyday
+/// check (the review's seventh finding).
 #[test]
 fn a_render_without_a_range_takes_the_saved_in_and_out() {
     let dir = TempDir::new("saved-range");
     let src = clip(&dir, "grid", Pattern::Grid, 6);
     let p = project(&dir, &src);
     let f = |n: i64| FrameRate::FPS_30.frame_to_time(n).unwrap();
-    let change = |edits: &dyn Fn(&Project) -> Vec<Edit>| {
-        let mut project = file::load(&p).unwrap();
-        let edits = edits(&project);
-        project.apply(&edits).unwrap();
-        file::save(&project, &p).unwrap();
-    };
-    let mark = |range: InOut| {
-        change(&|project: &Project| {
-            vec![Edit::SetRange {
-                sequence: project.the_sequence().id,
-                range,
-            }]
-        });
-    };
-    let start_of = |ran: &Ran| ran.lines[0]["result"].clone();
-    let time = |t: Time| serde_json::to_value(t).unwrap();
-    let unused = |ran: &Ran| {
-        ran.last()["warnings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|w| w["code"] == "saved_range_unused")
-    };
-    let all = json!({"start": time(f(0)), "end": time(f(6))});
-
-    // One clip: its trim.
-    mark(InOut {
-        start: Some(f(2)),
-        end: Some(f(4)),
+    let mut project = file::load(&p).unwrap();
+    let v1 = project.the_sequence().tracks[0].id;
+    let mut edits = spherecut_core::project::timeline::razor(&project, f(3), &[v1])
+        .unwrap()
+        .edits;
+    edits.push(Edit::SetRange {
+        sequence: project.the_sequence().id,
+        range: InOut {
+            start: Some(f(2)),
+            end: Some(f(4)),
+        },
     });
-    let one = dir.join("one.mp4");
-    let ran = run(&p, &one, &["--json", "--draft"]);
-    let frames = ran.ok()["frames"].clone();
-    assert_eq!(frames, 6);
-    must_fail("the one clip's render of the saved pair", frames == 2);
-    assert_eq!(start_of(&ran)["range"], all);
-    assert!(unused(&ran), "{:?}", ran.last());
+    project.apply(&edits).unwrap();
+    file::save(&project, &p).unwrap();
 
-    // Cut in two: the saved pair, said in words.
-    change(&|project: &Project| {
-        let v1 = project.the_sequence().tracks[0].id;
-        spherecut_core::project::timeline::razor(project, f(3), &[v1])
-            .unwrap()
-            .edits
-    });
     let out = dir.join("out.mp4");
     let human = spherecut()
         .args(render_args(&p, &out, &["--draft"]))
@@ -722,22 +692,6 @@ fn a_render_without_a_range_takes_the_saved_in_and_out() {
             && stderr.contains("the sequence's saved In to Out, 0.067 s to 0.133 s"),
         "{stderr}"
     );
-
-    let whole = dir.join("all.mp4");
-    let ran = run(&p, &whole, &["--json", "--draft", "--range", ".."]);
-    assert_eq!(ran.ok()["frames"], 6);
-    assert!(!unused(&ran));
-
-    // An In alone past the end marks nothing: all of it, and why.
-    mark(InOut {
-        start: Some(f(20)),
-        end: None,
-    });
-    let late = dir.join("late.mp4");
-    let ran = run(&p, &late, &["--json", "--draft"]);
-    assert_eq!(ran.ok()["frames"], 6);
-    assert_eq!(start_of(&ran)["range"], all);
-    assert!(unused(&ran), "{:?}", ran.last());
 }
 
 #[test]

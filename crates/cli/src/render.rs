@@ -1062,6 +1062,89 @@ fn summary(r: &RenderResult) -> String {
 mod tests {
     use super::*;
 
+    /// Without `--range` a render takes `Project::saved_range` (the M5.9
+    /// review's second finding): a project of one clip its trim, whatever
+    /// is saved, saying so; cut in two, the saved pair; a saved In past
+    /// the end all of it, saying why; `--range ..` all of it, saying
+    /// nothing. `tests/render.rs` renders the saved pair and reads its
+    /// words. Control: the one clip held to its saved pair.
+    #[test]
+    fn without_a_range_a_render_takes_the_saved_pair_by_one_rule() {
+        use clap::Parser;
+        use spherecut_core::project::{
+            Caps, Edit, Fingerprint, INITIAL_VIEW, InOut, Media, MediaId, MediaVideo, Source,
+            Stabilize, timeline,
+        };
+        use spherecut_core::time::FrameRate;
+        use spherecut_testkit::control::must_fail;
+
+        #[derive(Parser)]
+        struct Cli {
+            #[command(flatten)]
+            render: RenderArgs,
+        }
+        let args = |more: &[&str]| {
+            let mut all = vec!["render", "p.spherecut", "-o", "out.mp4"];
+            all.extend_from_slice(more);
+            Cli::try_parse_from(all).unwrap().render
+        };
+        let f = |n: i64| FrameRate::FPS_30.frame_to_time(n).unwrap();
+        let media = Media {
+            id: MediaId::NEW,
+            path: PathBuf::from("/clips/a.mp4"),
+            fingerprint: Fingerprint {
+                bytes: 1_000_000,
+                head: "0123456789abcdef".into(),
+            },
+            video: MediaVideo {
+                stream: 0,
+                width: 3840,
+                height: 1920,
+                rate: FrameRate::FPS_30,
+                duration: f(6),
+            },
+            source: Source::default(),
+            caps: Caps::default(),
+            stabilize: Stabilize::default(),
+        };
+        let mut project = Project::untitled(media, INITIAL_VIEW).unwrap();
+        let mark = |project: &mut Project, start: i64, end: Option<i64>| {
+            let sequence = project.the_sequence().id;
+            let range = InOut {
+                start: Some(f(start)),
+                end: end.map(f),
+            };
+            project
+                .apply(&[Edit::SetRange { sequence, range }])
+                .unwrap();
+        };
+        let take = |project: &Project, more: &[&str]| {
+            let mut warnings = Vec::new();
+            let (range, ranged) =
+                changes(&mut project.clone(), &args(more), &mut warnings).unwrap();
+            let unused = warnings.iter().any(|w| w.code == "saved_range_unused");
+            ((range.start, range.end), ranged, unused)
+        };
+        let all = (f(0), f(6));
+
+        mark(&mut project, 2, Some(4));
+        let (range, ranged, unused) = take(&project, &[]);
+        assert_eq!((range, ranged, unused), (all, false, true));
+        must_fail(
+            "the one clip's render of the saved pair",
+            range == (f(2), f(4)),
+        );
+
+        let v1 = project.the_sequence().tracks[0].id;
+        let cut = timeline::razor(&project, f(3), &[v1]).unwrap();
+        project.apply(&cut.edits).unwrap();
+        assert_eq!(take(&project, &[]), ((f(2), f(4)), true, false));
+        assert_eq!(take(&project, &["--range", ".."]), (all, true, false));
+
+        mark(&mut project, 20, None);
+        assert_eq!(take(&project, &[]), (all, false, true));
+    }
+
     #[test]
     fn a_range_takes_times_or_frames_with_either_end_left_out() {
         let t = |s: &str| s.parse::<TimeSpec>().unwrap();

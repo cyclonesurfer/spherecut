@@ -263,6 +263,14 @@ pub(crate) const HEAVY: &[Heavy] = &[
     // test a window of some 3 to 6 s, against the 3 s M5.9's everyday
     // additions may take; the unit tests stay.
     whole(Why::Cost, "spherecut-app", "tracks"),
+    // M5.9's compare and look of a project from its saved In (the M5.9
+    // review's third finding): a render waited for, three compares and a
+    // look on lavapipe, about 4 s alone and 2.2 s of agents' `render`
+    // binary, against the 2.5 s the review gives all of M5.9's everyday
+    // additions. The saved range's renders, their warnings and compare's
+    // `from` as render's answer gives it stay, in
+    // a_render_without_a_range_takes_the_saved_in_and_out.
+    named(Why::Cost, "spherecut-agent", "render", &["compare_and_look_of_a_project_start_at_its_saved_in"]),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
     named(Why::Cost, "spherecut-cli", "frame", &[

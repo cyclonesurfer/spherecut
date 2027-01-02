@@ -12,7 +12,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{Session, request};
@@ -51,6 +51,37 @@ impl Drop for TempDir {
     }
 }
 
+/// `clip.mp4`, a 2-second 512×256 equirect at 30 fps, written once for
+/// the tests' directories to copy (made for each, it took some 1.8 s of
+/// every test; the M5.9 review's seventh finding), beside the target's
+/// other test clips, as the export tests keep theirs.
+fn the_clip() -> &'static Path {
+    static CLIP: OnceLock<PathBuf> = OnceLock::new();
+    CLIP.get_or_init(|| {
+        // Named by its shape, so that a change of it isn't met by a
+        // clip kept from before.
+        let spec = Spec {
+            name: "clip-512x256-60f".into(),
+            width: 512,
+            height: 256,
+            frames: 60,
+            spherical: true,
+            ..Spec::default()
+        };
+        let cache = Path::new(env!("CARGO_TARGET_TMPDIR")).join("agent-render-media");
+        let path = cache.join(spec.file_name());
+        if !path.exists() {
+            // Written aside and renamed, so no run meets half a clip.
+            let aside = cache.join(format!("writing-{}", std::process::id()));
+            std::fs::remove_dir_all(&aside).ok();
+            let written = media::write(&spec, &aside).unwrap();
+            std::fs::rename(written, &path).unwrap();
+            std::fs::remove_dir_all(&aside).ok();
+        }
+        path
+    })
+}
+
 impl TempDir {
     /// A directory holding `clip.mp4`, a 2-second equirect at 30 fps, and
     /// `trip.spherecut`, a project of it.
@@ -59,15 +90,7 @@ impl TempDir {
             .join(format!("render-{name}-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
-        let spec = Spec {
-            name: "clip".into(),
-            width: 512,
-            height: 256,
-            frames: 60,
-            spherical: true,
-            ..Spec::default()
-        };
-        media::write(&spec, &dir).unwrap();
+        std::fs::copy(the_clip(), dir.join("clip.mp4")).unwrap();
         let d = TempDir(dir);
         ok(
             &d.tools(),
@@ -419,18 +442,19 @@ fn a_range_and_a_draft_give_what_was_asked_and_a_range_outside_the_trim_is_refus
     assert_eq!(e.code, codes::OUTPUT_EXISTS, "{e:?}");
 }
 
-/// The saved range as every surface takes it (M5.9, D130; the M5.9
-/// review's second and third findings), on the file cut in two at 30f:
-/// a render without a range takes the saved In at 10f to Out at 16f, six
-/// frames, and says so; `compare` against the project starts where that
-/// render did, without `from` and with the answer's `range.from` as it
-/// came, above the export's floor; `look`'s time 0 is the saved In's
-/// frame; `range: {}` renders all of it. A saved In past the end marks
-/// nothing: the render takes all of it, saying why (`saved_range_unused`).
-/// A project of one clip takes its trim, whatever is saved: `set_range`
-/// says so (`sequence_marks_unused`) and its render is all 60 frames,
-/// with `saved_range_unused`. Control: compared from the sequence's
-/// start, the render is under the floor.
+/// The saved range as `render` takes it (M5.9, D130; the M5.9 review's
+/// second finding), on the file cut in two at 30f: a render without a
+/// range takes the saved In at 10f to Out at 16f, six frames, and says
+/// so; `range: {}` renders all of it. A saved In past the end marks
+/// nothing: the render takes all of it, saying why
+/// (`saved_range_unused`). A project of one clip takes its trim, whatever
+/// is saved: `set_range` says so (`sequence_marks_unused`) and its render
+/// is all 60 frames, with `saved_range_unused`. `compare`'s `from` takes
+/// render's answer's `{exact, seconds}`, refused where its time is.
+/// Each render is a draft, cancelled once answered: what the saved pair
+/// renders, `compare` and `look` from it, is
+/// `compare_and_look_of_a_project_start_at_its_saved_in`, in the heavy
+/// set (the review's seventh finding).
 #[test]
 fn a_render_without_a_range_takes_the_saved_in_and_out() {
     let dir = TempDir::new("saved");
@@ -443,38 +467,86 @@ fn a_render_without_a_range_takes_the_saved_in_and_out() {
         )
     };
     let set = |range: Value| edit(json!([{"op": "set_range", "sequence": 2, "range": range}]));
-    let warned = |v: &Value, code: &str| {
-        v["warnings"]
-            .as_array()
-            .is_some_and(|w| w.iter().any(|w| w["code"] == code))
-    };
-    let draft = |name: &str| {
+    let draft = |name: &str, range: Option<Value>| {
         let mut a = dir.render(name);
         a["draft"] = json!(true);
-        ok(&tools, "render", a)
-    };
-    let cancel = |r: &Value| {
+        if let Some(r) = range {
+            a["range"] = r;
+        }
+        let r = ok(&tools, "render", a);
         let j = ok(&tools, "job", json!({"job": r["job"], "cancel": true}));
         assert!(j["state"] == "cancelled" || j["state"] == "done", "{j}");
+        r
     };
 
     // One clip: its trim, whatever is saved, and both calls say so.
     let e = set(json!({"start": "10f", "end": "16f"}));
     assert!(warned(&e, "sequence_marks_unused"), "{e}");
-    let r = draft("one.mp4");
+    let r = draft("one.mp4", None);
     assert_eq!(r["frames"], 60, "{r}");
     assert!(r.get("range").is_none(), "{r}");
     assert!(warned(&r, "saved_range_unused"), "{r}");
-    cancel(&r);
 
-    // Two clips: the saved range, rendered and compared.
+    // Two clips: the saved range.
     let e = edit(json!([{"op": "razor", "at": "30f", "tracks": [3]}]));
     assert!(!warned(&e, "sequence_marks_unused"), "{e}");
-    let r = draft("saved.mp4");
+    let r = draft("saved.mp4", None);
     assert_eq!(r["frames"], 6, "{r}");
     assert_eq!(r["range"]["saved"], true, "{r}");
     assert_eq!(r["range"]["from"]["exact"], "1/3", "{r}");
     assert!(!warned(&r, "saved_range_unused"), "{r}");
+    let all = draft("all.mp4", Some(json!({})));
+    assert_eq!(all["frames"], 60, "{all}");
+    assert!(!warned(&all, "saved_range_unused"), "{all}");
+    // compare's `from` as the answer gives it, refused at its own name
+    // before anything is rendered.
+    let e = refused(
+        &tools,
+        "compare",
+        json!({"file": dir.path("clip.mp4"), "against_project": dir.project(),
+               "from": {"exact": "-1/3", "seconds": -0.333}}),
+    );
+    assert_eq!(e.argument.as_deref(), Some("from.exact"), "{e:?}");
+
+    // An In past the end: all of it, and why.
+    set(json!({"start": "70f"}));
+    let r = draft("past.mp4", None);
+    assert_eq!(r["frames"], 60, "{r}");
+    assert!(warned(&r, "saved_range_unused"), "{r}");
+}
+
+/// Whether `v`'s warnings hold one of `code`.
+fn warned(v: &Value, code: &str) -> bool {
+    v["warnings"]
+        .as_array()
+        .is_some_and(|w| w.iter().any(|w| w["code"] == code))
+}
+
+/// `compare` and `look` of a project follow the saved range as `render`
+/// does (M5.9, D130; the M5.9 review's third finding), on the file cut
+/// in two at 30f with its In at 10f and Out at 16f: the render of the
+/// saved pair, compared against the project without `from` and with the
+/// answer's `range.from` as it came, starts where the render did and is
+/// above the export's floor; `look`'s time 0 is the saved In's frame.
+/// Control: compared from the sequence's start, the render is under the
+/// floor. In the heavy set: a render waited for, three compares and a
+/// look, some 4 s (the review's seventh finding).
+#[test]
+fn compare_and_look_of_a_project_start_at_its_saved_in() {
+    let dir = TempDir::new("saved-compare");
+    let tools = dir.tools();
+    ok(
+        &tools,
+        "edit",
+        json!({"file": dir.project(), "edits": [
+            {"op": "razor", "at": "30f", "tracks": [3]},
+            {"op": "set_range", "sequence": 2, "range": {"start": "10f", "end": "16f"}},
+        ]}),
+    );
+    let mut a = dir.render("saved.mp4");
+    a["draft"] = json!(true);
+    let r = ok(&tools, "render", a);
+    assert_eq!(r["frames"], 6, "{r}");
     let done = ok(&tools, "job", json!({"job": r["job"], "wait": 40}));
     assert_eq!(done["state"], "done", "{done}");
     assert_eq!(done["report"]["frames"], 6, "{done}");
@@ -516,19 +588,6 @@ fn a_render_without_a_range_takes_the_saved_in_and_out() {
         json!({"project": dir.project(), "times": ["0"], "size": 256, "format": "png"}),
     );
     assert_eq!(l["tiles"][0]["source"]["frame"], 10, "{l}");
-
-    let mut a = dir.render("all.mp4");
-    a["range"] = json!({});
-    let all = ok(&tools, "render", a);
-    assert_eq!(all["frames"], 60, "{all}");
-    cancel(&all);
-
-    // An In past the end: all of it, and why.
-    set(json!({"start": "70f"}));
-    let r = draft("past.mp4");
-    assert_eq!(r["frames"], 60, "{r}");
-    assert!(warned(&r, "saved_range_unused"), "{r}");
-    cancel(&r);
 }
 
 #[test]
