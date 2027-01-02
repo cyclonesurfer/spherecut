@@ -137,6 +137,10 @@ pub struct Live {
     pub timeline: bool,
     /// The pointer is over the bin.
     pub bin: bool,
+    /// A widget has the keyboard focus (a slider, a drag value, a
+    /// button reached by Tab): Up and Down are its, or egui's to move
+    /// the focus with, whatever they are bound to.
+    pub focus: bool,
 }
 
 impl Live {
@@ -157,6 +161,7 @@ impl Live {
             source: scope == Scope::Source,
             timeline: scope == Scope::Timeline,
             bin: scope == Scope::Bin,
+            focus: false,
         }
     }
 }
@@ -1885,7 +1890,8 @@ impl Keymap {
     /// says: each such press is consumed, and its action returned in
     /// order. A repeat of a held key runs only an action that
     /// [repeats](Info::repeats), and is consumed either way. Actions of
-    /// the bin's scope are left to the bin ([`pressed`](Self::pressed)).
+    /// the bin's scope are left to the bin ([`pressed`](Self::pressed)),
+    /// and Up and Down to a widget with the [focus](Live::focus).
     pub fn take(&self, input: &mut egui::InputState, live: Live) -> Vec<Action> {
         let live = Live { bin: false, ..live };
         let mut out = Vec::new();
@@ -1900,6 +1906,9 @@ impl Keymap {
             else {
                 return true;
             };
+            if live.focus && matches!(key, Key::ArrowUp | Key::ArrowDown) {
+                return true;
+            }
             let chord = Chord::of(*key, *modifiers);
             let found = self.action_for(chord, live).or_else(|| {
                 let bare = Chord {
@@ -1938,13 +1947,12 @@ impl Keymap {
         })
     }
 
-    /// Whether one of `action`'s chords is held down now, its key with
-    /// just its modifiers: the stop key held through a shuttle key's
-    /// press (K with L or J).
+    /// Whether the key of one of `action`'s chords is held down now,
+    /// whatever modifiers are held with it: the stop key held through a
+    /// shuttle key's press (K with L or J), Shift or not. A chord's
+    /// modifiers are the press's; a key held is the key.
     pub fn held(&self, input: &egui::InputState, action: Action) -> bool {
-        self.chords(action)
-            .iter()
-            .any(|c| input.key_down(c.key) && Chord::of(c.key, input.modifiers) == *c)
+        self.chords(action).iter().any(|c| input.key_down(c.key))
     }
 
     /// The keys, for the Help menu: each section's keyed actions, a line
@@ -2308,6 +2316,90 @@ mod tests {
             [Action::ShuttleForward, Action::StepForward, Action::ZoomIn]
         );
         assert_eq!(left, 1, "Q is left");
+    }
+
+    /// With a widget focused, Up and Down are left to it and the rest
+    /// taken as ever (the review's finding I).
+    #[test]
+    fn up_and_down_are_a_focused_widgets() {
+        let map = Keymap::default();
+        let press = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let take = |focus| {
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                events: vec![
+                    press(Key::ArrowUp),
+                    press(Key::ArrowDown),
+                    press(Key::ArrowLeft),
+                ],
+                ..Default::default()
+            };
+            let mut got = (Vec::new(), 0);
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.input_mut(|i| {
+                    let live = Live {
+                        focus,
+                        ..Live::default()
+                    };
+                    got = (map.take(i, live), i.events.len());
+                });
+            });
+            out.textures_delta.clear();
+            got
+        };
+        let (none, all) = (take(false), take(true));
+        assert_eq!(
+            none,
+            (vec![Action::PrevCut, Action::NextCut, Action::StepBack], 0)
+        );
+        assert_eq!(all, (vec![Action::StepBack], 2));
+    }
+
+    /// A key held is held whatever modifiers come with it: K held with
+    /// Shift down still holds the stop key, for K with Shift+L (the
+    /// review's finding K); a key let go holds nothing.
+    #[test]
+    fn a_key_is_held_whatever_the_modifiers() {
+        let map = Keymap::default();
+        let held = |keys: &[Key], modifiers: egui::Modifiers| {
+            let ctx = egui::Context::default();
+            let raw = egui::RawInput {
+                events: std::iter::once(egui::Event::ModifiersChanged(modifiers))
+                    .chain(keys.iter().map(|&key| egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }))
+                    .collect(),
+                ..Default::default()
+            };
+            let mut got = (false, false);
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.input(|i| {
+                    got = (
+                        map.held(i, Action::Stop),
+                        map.held(i, Action::ShuttleForward),
+                    );
+                });
+            });
+            out.textures_delta.clear();
+            got
+        };
+        assert_eq!(held(&[Key::K, Key::L], egui::Modifiers::NONE), (true, true));
+        assert_eq!(
+            held(&[Key::K, Key::L], egui::Modifiers::SHIFT),
+            (true, true)
+        );
+        assert_eq!(held(&[Key::L], egui::Modifiers::SHIFT), (false, true));
+        assert_eq!(held(&[], egui::Modifiers::SHIFT), (false, false));
     }
 
     /// `docs/agents.md`'s list is the one the actions make;

@@ -21,7 +21,8 @@ use egui_kittest::kittest::Queryable;
 use glam::DQuat;
 use spherecut_app::SpherecutApp;
 use spherecut_app::doc::{Doc, Lane};
-use spherecut_app::reframe::{Look, NOT_KEYED, Pending, SETTLE};
+use spherecut_app::keymap::Keymap;
+use spherecut_app::reframe::{Look, Pending, SETTLE, not_keyed};
 use spherecut_app::transport::format_time;
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_core::project::Ease;
@@ -329,7 +330,7 @@ fn a_change_off_a_key_is_a_look_around_until_the_playhead_moves() {
     assert!(since.elapsed() >= SETTLE);
     assert_eq!(look(&h), Look::Around);
     assert_eq!(doc(&h).undo_label().as_deref(), Some("Key the view"));
-    let _ = h.get_by_label(NOT_KEYED);
+    let _ = h.get_by_label(&not_keyed(&Keymap::default()));
     // The look stays where it was put.
     step(&mut h);
     assert!(apart_deg(drawn(&rs), turn(0.0, 20.0)) < 1e-6);
@@ -340,7 +341,7 @@ fn a_change_off_a_key_is_a_look_around_until_the_playhead_moves() {
     until_frame(&mut h, 11);
     step(&mut h);
     assert_eq!(look(&h), Look::Keyed);
-    assert!(h.query_by_label(NOT_KEYED).is_none());
+    assert!(h.query_by_label(&not_keyed(&Keymap::default())).is_none());
     let want = doc(&h).view_at(t(11)).orientation;
     until(&mut h, "the keyed view at 11", |_| {
         common::last_drawn(&rs).is_some_and(|d| apart_deg(d.view.orientation, want) < 1e-6)

@@ -442,7 +442,8 @@ fn rows(s: &mut AppState, ui: &mut egui::Ui) -> bool {
     ui.end_row();
 
     ui.label("Overlay");
-    changed |= ui.checkbox(&mut set.overlay, "Shown (F3)").changed();
+    let shown = set.shortcuts.hint("Shown", Action::ToggleOverlay);
+    changed |= ui.checkbox(&mut set.overlay, shown).changed();
     ui.end_row();
 
     ui.label("Proxies");

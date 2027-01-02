@@ -79,6 +79,24 @@ fn step(h: &mut H) {
     common::pace(Duration::from_millis(2));
 }
 
+/// Presses each of `keys`, in order, all in one pass: kittest's own
+/// presses take a pass for each key going down and for each coming up.
+fn one_pass(h: &mut H, keys: &[egui::Key]) {
+    let event = |key, pressed| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let events = &mut h.input_mut().events;
+    for &key in keys {
+        events.push(event(key, true));
+        events.push(event(key, false));
+    }
+    step(h);
+}
+
 /// Steps until `done`, at most 10 s.
 fn until(h: &mut H, what: &str, done: impl Fn(&H) -> bool) {
     let began = Instant::now();
@@ -167,7 +185,25 @@ fn jkl_shuttles_a_clip_both_ways_steps_with_k_held_and_creeps_at_a_quarter() {
     h.key_down(egui::Key::L);
     step(&mut h);
     assert_eq!(transport(&h), (Rational::ONE, false), "¼ before the hold");
-    until(&mut h, "¼", |h| transport(h) == (r(1, 4), true));
+    // Each pass of the hold asks for the pass that ends it (the review's
+    // finding E): paused, with nothing else moving, none would come
+    // before a key's repeat. Here other work asks for one each 50 ms, so
+    // the request shows once less than that is left.
+    let mut near_end = false;
+    for _ in 0..60 {
+        if transport(&h) == (r(1, 4), true) {
+            break;
+        }
+        let now = h.ctx.input(|i| i.time);
+        if let Some(left) = h.state().state.jkl.hold_left(now) {
+            let delay = h.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+            assert!(delay <= left, "{delay:?} to the next pass, {left:?} left");
+            near_end |= left < Duration::from_millis(50);
+        }
+        step(&mut h);
+    }
+    assert!(near_end, "never near the hold's end");
+    assert_eq!(transport(&h), (r(1, 4), true), "never ¼");
     step(&mut h);
     let _ = h.get_by_label("¼×");
     h.key_up(egui::Key::L);
@@ -175,6 +211,26 @@ fn jkl_shuttles_a_clip_both_ways_steps_with_k_held_and_creeps_at_a_quarter() {
     assert_eq!(transport(&h), (Rational::ONE, false), "let go");
     h.key_up(egui::Key::K);
     step(&mut h);
+
+    // Up with a widget focused is the widget's, or egui's to move the
+    // focus with (the review's finding I): the playhead stays. With the
+    // focus gone, Up goes to the clip's In.
+    h.state_mut().state.seek(at(60), SeekMode::Exact);
+    until(&mut h, "frame 60 again", |h| shown(h) == Some(60));
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Play")
+        .focus();
+    until(&mut h, "the button focused", |h| {
+        h.ctx.memory(|m| m.focused().is_some())
+    });
+    one_pass(&mut h, &[egui::Key::ArrowUp]);
+    for _ in 0..10 {
+        step(&mut h);
+    }
+    assert_eq!(shown(&h), Some(60), "Up moved the playhead");
+    h.ctx.memory_mut(|m| m.stop_text_input());
+    step(&mut h);
+    one_pass(&mut h, &[egui::Key::ArrowUp]);
+    until(&mut h, "Up to the In", |h| shown(h) == Some(0));
 }
 
 /// A lossless file of `pattern`, 12 frames at 30 fps, in `dir`.
@@ -287,6 +343,12 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     h.key_press(egui::Key::K);
     step(&mut h);
     assert_eq!(wanted(&h), (Rational::ONE, false));
+    // J then Space in one pass: J plays backwards and Space pauses it,
+    // the rate kept (the review's finding H); K puts it back to 1.
+    one_pass(&mut h, &[egui::Key::J, egui::Key::Space]);
+    assert_eq!(wanted(&h), (r(-1, 1), false), "J then Space");
+    h.key_press(egui::Key::K);
+    step(&mut h);
 
     // Ctrl+L loops In (frame 10) to Out (after frame 14), across the cut.
     let mark = |h: &mut H, k: i64, key: egui::Key| {
@@ -348,6 +410,11 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     h.key_press(egui::Key::K);
     step(&mut h);
     assert_eq!(wanted(&h), (Rational::ONE, false));
+    // J then Space in one pass, in the source view too.
+    one_pass(&mut h, &[egui::Key::J, egui::Key::Space]);
+    assert_eq!(wanted(&h), (r(-1, 1), false), "the source's J then Space");
+    h.key_press(egui::Key::K);
+    step(&mut h);
 
     // Its own loop over its own In (frame 3) to Out (after frame 6).
     let source_frame = |h: &H| {

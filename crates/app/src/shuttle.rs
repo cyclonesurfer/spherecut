@@ -10,6 +10,8 @@
 //! is let go, which pauses again. Shift+L and Shift+J play at ½. Space
 //! plays at 1.
 
+use std::time::Duration;
+
 use spherecut_core::{Rational, Time};
 use spherecut_media::backend::SeekMode;
 use spherecut_playback::{Player, SequencePlayer};
@@ -47,6 +49,20 @@ pub struct Jkl {
     held: Option<(bool, f64)>,
     /// ¼ play from such a hold, which ends when either key is let go.
     creeping: bool,
+}
+
+impl Jkl {
+    /// While the stop key and L (or J) are held on together after their
+    /// step and ¼ play hasn't begun: how long until it does, at the
+    /// window's time `now`. The window asks for a pass then, since the
+    /// paused player asks for none (the M5.7 review's finding E).
+    pub fn hold_left(&self, now: f64) -> Option<Duration> {
+        let (_, since) = self.held?;
+        if self.creeping {
+            return None;
+        }
+        Duration::try_from_secs_f64((HOLD - (now - since)).max(0.0)).ok()
+    }
 }
 
 /// The player the viewer's transport drives.
@@ -152,14 +168,6 @@ pub(crate) fn rate_ui(ui: &mut egui::Ui, rate: Rational, behind: bool) {
 }
 
 impl AppState {
-    /// Whether what the viewer shows plays, or will once its seek lands.
-    pub(crate) fn wants_play(&self) -> bool {
-        if crate::source_view::showing(self) {
-            return crate::source_view::wants_play(self);
-        }
-        self.snapshot.want_play
-    }
-
     /// The player the transport drives: the source's in the source view,
     /// the sequence's while it is given, else the one clip's.
     fn driven(&self) -> Option<Driven<'_>> {

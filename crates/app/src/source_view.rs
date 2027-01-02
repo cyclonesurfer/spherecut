@@ -609,12 +609,13 @@ pub fn wants_play(s: &AppState) -> bool {
     s.source.plays()
 }
 
-/// Play or pause the source.
-pub fn toggle_play(s: &mut AppState) {
-    let (Some(p), Some(o)) = (&s.source.player, &s.source.showing) else {
+/// Play or pause the source: pause it if `playing` (what its player
+/// says now), else play it.
+pub fn toggle_play(s: &mut AppState, playing: bool) {
+    let (Some(p), Some(_)) = (&s.source.player, &s.source.showing) else {
         return;
     };
-    if o.snapshot.want_play {
+    if playing {
         p.pause();
     } else {
         p.play();

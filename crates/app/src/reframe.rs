@@ -37,6 +37,7 @@ use spherecut_sphere::rig::Status;
 use crate::app::AppState;
 use crate::doc::{Doc, MAX_FOV_DEG, ViewValues};
 use crate::jobs::{Job, Poll, Threads};
+use crate::keymap::{Action, Keymap};
 use crate::notices::{
     LENSES_EAC_PAIR, LENSES_EQUIRECT, LENSES_OTHER_TRACKS, LENSES_UNSTITCHABLE, Notice,
     NoticeAction, NoticeKind,
@@ -50,8 +51,13 @@ pub const SETTLE: Duration = Duration::from_millis(400);
 pub const FRAME_FILL: f64 = 0.9;
 /// What is past the output frame is multiplied by this, in linear light.
 pub const FRAME_DIM: f64 = 0.25;
-/// The badge a look-around shows.
-pub const NOT_KEYED: &str = "Not keyed: Alt+K to key";
+/// The badge a look-around shows, with the key view's chord in `keys`.
+pub fn not_keyed(keys: &Keymap) -> String {
+    match keys.text(Action::KeyView) {
+        chord if chord.is_empty() => "Not keyed".to_owned(),
+        chord => format!("Not keyed: {chord} to key"),
+    }
+}
 /// How long an open or a save waits for an agent's call that holds the
 /// project's lock (a2-plan 3.2). Another window's is never waited for.
 pub const AGENT_WAIT: Duration = Duration::from_secs(2);
@@ -2097,6 +2103,21 @@ pub(crate) fn sequence_changed(changed: &[(String, String)]) -> Option<Notice> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::keymap::Chord;
+
+    /// The badge says the key view's chord as the map has it, and none
+    /// when it has none (the review's finding G).
+    #[test]
+    fn the_badge_says_the_chord_the_map_has() {
+        let mut keys = Keymap::default();
+        assert_eq!(not_keyed(&keys), "Not keyed: Alt+K to key");
+        let alt_k = Chord::parse("Alt+K").unwrap();
+        keys.remove(Action::KeyView, alt_k);
+        assert_eq!(not_keyed(&keys), "Not keyed");
+        keys.add(Action::KeyView, Chord::parse("Ctrl+J").unwrap())
+            .unwrap();
+        assert_eq!(not_keyed(&keys), "Not keyed: Ctrl+J to key");
+    }
 
     #[test]
     fn the_frame_fills_nine_tenths_of_the_side_it_meets() {

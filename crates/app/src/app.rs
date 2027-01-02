@@ -31,7 +31,7 @@ use crate::notices::{
 };
 use crate::overlay::OverlayState;
 use crate::panes::{FilesPane, InfoPane};
-use crate::reframe::{Look, NOT_KEYED, Reframe};
+use crate::reframe::{Look, Reframe};
 use crate::settings::{self, Settings};
 use crate::smoke::SmokeDriver;
 use crate::source::TREAT_AS_EQUIRECT;
@@ -1760,6 +1760,10 @@ impl AppState {
         if let Some(left) = crate::caps::retry_left(self) {
             ctx.request_repaint_after(left);
         }
+        // The pass at which K and L held on together begin ¼ play.
+        if let Some(left) = self.jkl.hold_left(ctx.input(|i| i.time)) {
+            ctx.request_repaint_after(left);
+        }
     }
 
     fn menu_ui(&mut self, ui: &mut egui::Ui) {
@@ -2083,6 +2087,7 @@ impl AppState {
             source: crate::source_view::showing(self),
             timeline: crate::timeline_pane::shown(self),
             bin: false,
+            focus: ui.memory(|m| m.focused().is_some()),
         };
         let map = &self.settings.shortcuts;
         let actions = ui.input_mut(|i| map.take(i, live));
@@ -2363,22 +2368,25 @@ impl AppState {
     /// Play or pause what the viewer shows: the source (M5.6), the
     /// sequence or the one player.
     pub fn toggle_play(&mut self) {
+        // What the player says now, not the pass's snapshot: a J earlier
+        // in the pass plays already (the M5.7 review's finding H).
+        let playing = self.play_wanted();
         // Space plays at 1, whatever J, K and L left.
-        if !self.wants_play() {
+        if !playing {
             self.normal_rate();
         }
         if crate::source_view::showing(self) {
-            crate::source_view::toggle_play(self);
+            crate::source_view::toggle_play(self, playing);
             return;
         }
         if self.player.is_none() {
             return;
         }
-        if !self.snapshot.want_play {
+        if !playing {
             self.end_look();
         }
         if let Some(q) = self.seq.as_ref().filter(|q| q.live) {
-            if self.snapshot.want_play {
+            if playing {
                 q.player.pause();
             } else {
                 q.player.play();
@@ -2386,7 +2394,7 @@ impl AppState {
             return;
         }
         let Some(p) = &self.player else { return };
-        if self.snapshot.want_play {
+        if playing {
             p.pause();
         } else {
             p.play();
@@ -2905,7 +2913,7 @@ impl AppState {
             let corner = framing.map_or(rect.left_top(), |f| {
                 rect.left_top() + egui::vec2(f.rect[0] as f32, f.rect[1] as f32) / ppp
             });
-            let text = egui::RichText::new(NOT_KEYED)
+            let text = egui::RichText::new(crate::reframe::not_keyed(&self.settings.shortcuts))
                 .color(egui::Color32::WHITE)
                 .background_color(egui::Color32::from_black_alpha(160));
             let at =

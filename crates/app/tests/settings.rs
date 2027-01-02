@@ -12,6 +12,7 @@ use std::sync::Arc;
 use egui::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use spherecut_app::keymap::{Action, Chord};
 use spherecut_app::settings::DecoderSetting;
 use spherecut_app::{Settings, SpherecutApp};
 use spherecut_media::backend::{FfmpegBackend, HwKind};
@@ -118,11 +119,22 @@ fn each_setting_reaches_the_player_at_once() {
     assert!(!h.state().state.settings.anisotropic);
     assert_eq!(h.state().state.view.filter, Filter::Isotropic);
 
-    h.get_by_label("Shown (F3)").click();
+    // The overlay's key, as the map has it (the review's finding G).
+    {
+        let keys = &mut h.state_mut().state.settings.shortcuts;
+        keys.remove(Action::ToggleOverlay, Chord::parse("F3").unwrap());
+        keys.add(Action::ToggleOverlay, Chord::parse("F4").unwrap())
+            .unwrap();
+    }
+    h.step();
+    assert!(h.query_by_label("Shown (F3)").is_none());
+    h.get_by_label("Shown (F4)").click();
     h.step();
     h.step();
     assert!(h.state().state.settings.overlay);
     assert!(h.state().state.overlay.last.is_some());
+    // The map is the shortcuts page's to restore, not this page's.
+    h.state_mut().state.settings.shortcuts.reset();
 
     // Everything back, but the folder and the recent files (M5.6): the
     // file opened.

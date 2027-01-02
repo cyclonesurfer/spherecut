@@ -20,6 +20,7 @@ use spherecut_sphere::perspective::{LensShape, MIN_HFOV_DEG, Morph, Projection};
 use crate::app::AppState;
 use crate::cap_controls;
 use crate::doc::{self, Doc, Lane, MAX_FOV_DEG};
+use crate::keymap::Action as KeyAction;
 use crate::reframe::Look;
 use crate::timeline::EASES;
 use crate::transport::format_time;
@@ -279,7 +280,8 @@ pub fn inspector_ui(s: &mut AppState, ui: &mut egui::Ui) {
             };
             ui.strong(format!("View at {}", format_time(t)));
             if flat {
-                view_section(ui, &mut form, t, look, morph_to);
+                let key_view = s.settings.shortcuts.text(KeyAction::KeyView);
+                view_section(ui, &mut form, t, look, morph_to, &key_view);
             } else {
                 ui.weak("A 360 output: the whole sphere is exported, turned to its front (below)");
             }
@@ -307,18 +309,32 @@ pub fn inspector_ui(s: &mut AppState, ui: &mut egui::Ui) {
     cap_controls::apply(s, asks);
 }
 
+/// The view's rows. `key_view` is the key view's chord, as the
+/// shortcut map has it (none if it has none).
 fn view_section(
     ui: &mut egui::Ui,
     form: &mut Form<'_>,
     t: Time,
     look: Look,
     morph_to: Option<Projection>,
+    key_view: &str,
 ) {
     let doc = form.doc;
+    // What keys the view, if a chord does.
+    let then = |what: &str| {
+        if key_view.is_empty() {
+            String::new()
+        } else {
+            format!(": {key_view} {what}")
+        }
+    };
     if look == Look::Around {
         ui.colored_label(
             ui.visuals().warn_fg_color,
-            "The viewer shows a look-around, not these keys: Alt+K keys it",
+            format!(
+                "The viewer shows a look-around, not these keys{}",
+                then("keys it")
+            ),
         );
     }
     let view = doc.view_at(t);
@@ -425,7 +441,7 @@ fn view_section(
             projection_rows(ui, form, t, &view, morph_to);
         });
     if !Lane::ALL.iter().all(|&l| doc.editable(l, t).is_some()) {
-        ui.weak("Not on a key: Alt+K keys the view here");
+        ui.weak(format!("Not on a key{}", then("keys the view here")));
     }
 }
 
