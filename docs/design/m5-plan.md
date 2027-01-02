@@ -745,12 +745,17 @@ and what it replaces, as m3-plan.md's section 0 does.
   leaving it alone; and agents' `probe`, `project` and `check` saying so.
 - **Left.** Audio-only media (M6). A marker has no colour; a sequence has one saved
   range; a sequence marker is renamed on the ruler, not in the inspector.
-- **Tier 1.** About 2.5 s added to the everyday check, with and without the new tests on
-  one build: export's `sequence` about 1.3 s, playback's `sequence` 0.2 s, agents'
-  `render` 0.3 to 2.4 s, core's `project_file` about 0.1 s (its mangled-files property
-  takes `schema6.spherecut` as a fifth fixture), the CLI's `render`, agents' `cut` and
-  core's other binaries within their noise. The window tests (`tests/tracks.rs`, five tests, about 12 s) are a whole
-  `Why::Cost` line of the heavy set.
+- **Tier 1 (after the review; its seventh finding).** About 1.7 s added to the everyday
+  check by the slice and its review, under the review's 2.5 s, with and without the new
+  tests on one build: agents' `render` 0.3 s, the CLI's `render` about 0.5 s, playback's
+  `sequence` 0.3 s, export's `sequence` about 0.2 s, agents' `cut` 0.1 to 0.2 s, core's
+  `project_edits` 0.15 s, the rest within their noise. The build's 2.5 s was low, and the
+  review's tests took it to about 4.8 s; so agents' `render` tests copy one clip written
+  once for the binary (its everyday part 15 to 17 s before, 3.5 to 3.7 s after), the saved
+  range's compare and look are a named `Why::Cost` line of the heavy set, the CLI's
+  saved-range rule is a unit test with one process run left, and the export's J and L
+  test renders 18 frames. The window tests (`tests/tracks.rs`, five tests, about 13 s)
+  are a whole `Why::Cost` line of the heavy set.
 
 ## 1. Summary
 
