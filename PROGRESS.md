@@ -325,6 +325,11 @@ D125). The window plays a sequence and edits it in a timeline pane.
   everyday additions are `never_blocks_timeline` (1.6 s alone, 1.9 s
   in the full run) and the unit tests of `peeks`, `timeline_pane` and
   the layouts (0.1 s): about 1.7 to 2.0 s, under the review's 2.5 s.
+  The Tier 1 sweep at the fix round's tip (the heavy set left out, as
+  `cargo xtask check` leaves it) summed 679 s of libtest time over 176
+  binaries against the 700 s total. Its 20 failures are the ones this
+  box has on main: 19 through its JPEG encoder and export's SHA pin,
+  each ending early, so a box with a working encoder adds a little.
 - **Left.** A play span or a loop over part of a sequence (Ctrl+L stays
   the one clip's), and the In and Out saved (the window holds them
   until M5.9's markers); stabilisation isn't drawn in a sequence, nor
