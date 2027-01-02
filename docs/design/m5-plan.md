@@ -307,20 +307,33 @@ and what it replaces, as m3-plan.md's section 0 does.
   a job, as opening a lone file does (`source::make`), and applies one `add_media`
   step, "Add media". It refuses, in a notice, a file the window would make no project
   of (a camera's pair it doesn't stitch, a picture whose metadata names another
-  projection), a project file, and a file already in the bin. An add doesn't apply the
+  projection), a project file, a file already in the bin, and an Insta360 LRV by its
+  name, which plays in its master's place (D80), the words naming the master (the
+  Files pane's Add is off on its row). An add doesn't apply the
   camera's default stitch profile or start an exposure analysis, as a new camera
   project does: the bin holds media, and Stitch's panes do that to the one in focus.
-  Files dropped with no project open open the first, as File ▸ Open does, and go into
-  the bin of the project it makes. What a row says beyond the media entry (offline,
+  Files dropped with no project open open the first that can make a project by its
+  name (not an LRV or a project file), as File ▸ Open does, and go into the bin of the
+  project it makes; when it makes none, the rest are named in a notice. Files dropped
+  with a project are named in a notice: the project opens. Refusals that come together
+  are listed in one notice, the last four, and one after a dismissed one shows
+  (`Notices::refuse`). File names and camera strings are shown with their control and
+  direction marks escaped. What a row says beyond the media entry (offline,
   camera, proxy, sound, and the probe's words the Info pane shows for the selection)
   comes from a job a file, two at once, kept by path and fingerprint; "Check files"
   asks again. Removing a media that clips use is refused by a notice naming each clip
-  with its track and time, as core's `in_use` refuses it.
+  with its track and time, as core's `in_use` refuses it. The Info pane shows the bin's
+  selection above the open file's lines, with Unselect (and Escape over the bin) to
+  clear it.
 - **6.2, the source view has a player of its own.** The source plays on a second
   `Player` (the one-file path, with its own clock), not on the window's one player, so
   that the project keeps its file, its camera panes, its LRV proxy and its lock, or
   the sequence player its sequence, paused where it was, and the switch back shows the
-  project at its playhead at once. It opens the media's original file (not its LRV),
+  project at its playhead at once. The player is made at each open and let go at each
+  close (told to stop, which never waits, and joined on a job), so an idle source holds
+  no slots or frames; a source closes with its project, and the next project shows its
+  own view. While the source plays the window asks for a pass every frame, and the
+  export and the stitch jobs stand aside, as for the project's playback. It opens the media's original file (not its LRV),
   a camera's pair locked and stitched through the rig its source builds, through the
   view a new clip gets; a drag there is a look-around, nothing is keyed, and the
   Edit menu's Key the view and Add marker are off. The playhead and In and Out are
@@ -329,19 +342,26 @@ and what it replaces, as m3-plan.md's section 0 does.
   a source has been opened.
 - **6.2, `,` and `.` only in the source view.** They insert and overwrite while the
   source view shows; elsewhere they still step a frame back and forward, as they did
-  since M2 (the reframer's keys, which its tests use).
+  since M2 (the reframer's keys, which its tests use). After each the playhead goes to
+  the new clip's end, as an editor's does, so a second `,` follows the first.
+- **6.2, cuts on the sequence's grid** (amendment 1's rule). A cut's length is made
+  the nearest whole number of the sequence's frames, at least one, one fewer where that
+  would pass the file's end (`timeline::on_sequence_grid`), for `,`, `.`, a drop and
+  agents' `insert` and `overwrite` alike: a file at another rate than the sequence's
+  then ends on a frame, and an insert moves what follows by whole frames.
 - **6.2, targets.** One video track and one audio track are targeted, the first of
   each kind until a T switch in the track's header picks another or turns it off. They
   are the window's, not saved, and reset when another project opens. The linked sound
   goes onto the targeted audio track when the media has sound, as the bin's facts job
-  or the source player's streams say; before either knows, the cut is refused with
-  words rather than guessed.
+  says (a source opened asks for them, drawn or not), or the source player when it plays
+  the file's sound; the player's "no" isn't taken, since it says so too when no output
+  opened. Before either knows, the cut is refused with words rather than guessed.
 - **6.2, a drop.** A bin row or the source bar's "Drag to timeline" handle dropped on
   the tracks overwrites at the drop point, as a dragged clip lands over what is there;
   Ctrl makes it an insert. A drop on a video track's row uses that track, else the
   targeted one. The cut's head and tail snap as a moved clip's do; the project core's
-  plan makes is drawn while held; a project changed while held drops the cut and says
-  so, as M5.5's gestures do.
+  plan makes is drawn while held; a project changed since the cut came over the tracks
+  drops it at the release and says so, as M5.5's gestures do.
 - **6.4, Open Recent.** The list takes each file the window opens, as the open
   starts (the Files pane, the command line, the menu, a project dropped on the window),
   and each project once saved; at most 10, newest first, each once (also when a stored
@@ -349,15 +369,17 @@ and what it replaces, as m3-plan.md's section 0 does.
   never on the UI thread, and read again after 2 s. One that isn't there is dimmed
   with "(not there)" after its name; a click opens nothing and the Project notice says
   why; it stays until "Forget missing files" is chosen. Restore defaults keeps the list.
+  A path that isn't UTF-8 isn't kept, since the settings' JSON would refuse it and store
+  nothing.
 - **Left.** The bin has no grid, no sort and no folders; a source's playhead and marks
   aren't saved; the source view plays no LRV proxy; an add applies no default stitch
   profile or exposure analysis. At the default 960-point window the source bar's Clear
   button and the lower row's last tabs (the bin among them) can sit past the strip's
   edge, behind its scroll arrow.
-- **Tier 1.** About 1.5 s of libtest's time added: `never_blocks_bin` (1.4 to 1.5 s) and
-  the unit tests of `insert`, `source_view`, `recent`, the layouts and the settings. The
-  window tests (`tests/bin.rs`, four tests, 9.3 to 9.5 s) are a whole `Why::Cost` line
-  of the heavy set.
+- **Tier 1.** After the review, about 1.8 s of libtest's time added: `never_blocks_bin`
+  (1.7 s) and the unit tests of `insert`, `source_view`, `recent`, `notices`, the
+  layouts, the settings, core's grid and agents' cut. The window tests (`tests/bin.rs`,
+  four tests, about 12 s) are a whole `Why::Cost` line of the heavy set.
 
 ## 1. Summary
 

@@ -331,10 +331,11 @@ range and put it on the timeline.
   a put equal to core's insert and overwrite, the source's range, the
   recent list's order and cap, a stored list cleaned, a saved layout
   gaining the bin.
-- **Tier 1.** `never_blocks_bin` takes 1.4 to 1.5 s alone and the new
-  unit tests a few milliseconds: about 1.5 s added to the everyday
-  check. The bin binary (four tests, 9.3 to 9.5 s) is a whole
-  `Why::Cost` line of the heavy set.
+- **Tier 1.** `never_blocks_bin` takes 1.7 s alone after the review
+  (1.4 to 1.5 s before it) and the new unit tests a few milliseconds:
+  about 1.8 s added to the everyday check, under the review's 2 s. The
+  bin binary (four tests, about 12 s) is a whole `Why::Cost` line of
+  the heavy set.
 - **Left.** No grid, sort or folders in the bin; a source's playhead and
   marks aren't saved; the source view plays the original, never the
   LRV; an add makes no stitch profile or exposure analysis; at the
@@ -342,13 +343,74 @@ range and put it on the timeline.
   row's last tabs (the bin among them) can sit past the edge, behind
   the tab strip's scroll arrow. Not in M5.6: the shortcut page and JKL
   (M5.7), relinking (M5.8), audio-track editing (M5.9).
-- **Checks.** The app's tests: 331 pass, 4 ignored, over 41 binaries,
-  in 8.7 min with the build; one fails,
+- **Review.** A fresh review (e75107b..m5/bin) found two major bugs and
+  nine minor, with nits; all eleven taken, and two nits (2027-01-02).
+  Each fix has a test that fails without it or a `must_fail` control;
+  findings 1 and 6 were checked by undoing the fix.
+  1. The source played at about 20 Hz: the repaint rule read only the
+     project's state, so a playing source got a pass each 50 ms, and
+     the export and stitch jobs didn't stand aside. `every_pass` and
+     `viewer_plays` count the source (`SourceView::busy`, `plays`).
+     Test: the source played, `every_pass` and `viewer_plays` true
+     (control: the project's own state says paused); undoing the fix
+     fails it.
+  2. A cut of a file at another rate landed off the sequence's grid,
+     and an insert moved every later clip off it. Core's
+     `timeline::on_sequence_grid` makes a cut's length whole frames of
+     the sequence (one fewer where that passes the file's end), used by
+     `,`, `.`, drops and agents' insert and overwrite; agents' words
+     say so. Tests: core's and agent's unit tests and a 29.97 fps file
+     cut in the window, every edge on the grid (control: core's insert
+     of the raw range).
+  3. An Insta360 LRV was added as an equirect media. It is refused by
+     name, the words naming its master, and the Files pane's Add is off
+     on its row. Test: the Add disabled, a drop refused naming the
+     master, nothing probed (control: the notice before).
+  4. The linked sound was dropped when the facts weren't in: the
+     source player's "no audio" means no output opened. Only its "yes"
+     is taken, else the cut waits for the facts, which a source's open
+     asks for. Test: facts forgotten and the bin hidden, `,` refused
+     (control: the player says no sound); reopened, the facts come in.
+  5. The check for a project changed during a drag never fired. The
+     revision is kept from when the cut came over the tracks. Test: V1
+     renamed while a bin row is held, the drop refused, no step.
+  6. A project opened while the source showed took the old project's
+     view. The source closes with its project (`drop_doc`), and a
+     close after a new project resets the view. Test: a turned view,
+     the source, another project: its own view (control: the turned
+     one); undoing the fix fails it.
+  7. A recent path that isn't UTF-8 stopped every setting from saving.
+     It isn't kept. Unit test with `/v/caf\xe9.mp4` (control: the list
+     with it doesn't serialise).
+  8. The bin's selection took the Info pane over for good. Its block
+     is above the open file's lines, with Unselect, and Escape over the
+     bin clears it. Test: Stream 0 shown with the block and after
+     Unselect (control: the block after Unselect).
+  9. The idle source player kept its slots and frames. It is let go at
+     each close: told to stop, which never waits, and joined on a job.
+     Tests: no player after the switch back (control: one before), and
+     never_blocks_bin's close within the bound on the marked thread.
+  10. Refusal notices replaced each other and arrived dismissed.
+      `Notices::refuse` keeps the last four under the newest and shows
+      a refusal after a dismissal. Unit test (controls: `push`'s).
+  11. Dropped files were lost without a word. A video dropped with a
+      project is named in a notice; with no project, the first that can
+      make one opens, and when it makes none the rest are named. Tests:
+      both cases, the LRV named too.
+  Nits: after `,` and `.` the playhead goes to the new clip's end, so a
+  second `,` follows the first (test: at frame 10 after a six-frame
+  insert at 4); file names, camera strings and recent paths are shown
+  with control and direction marks escaped (`proxy::printable`; unit
+  test with the raw name as control). Left: the other nits.
+- **Checks.** After the review: the app's tests, 334 pass, 4 ignored,
+  over 41 binaries, in 8.8 min with the build; one fails,
   `fine_tune_end_to_end_on_one_fixture`, on this box's JPEG encoder as
-  on main. The app's lib 166 pass (3.9 s), `bin` 4 (9.6 s),
-  `never_blocks_bin` 1 (1.5 s). Core's 222 pass. Clippy on the
-  workspace with `-D warnings`, rustdoc of app and core with `-D
-  warnings`, rustfmt, xtask's tests and agent's docs test clean.
+  on main. The app's lib 169 pass (3.6 s), `bin` 4 (12.2 s),
+  `never_blocks_bin` 1 (1.6 to 1.7 s). Core's 223 pass. Agent's lib
+  122, `cut` 8 and `docs` 6 pass; `project` 53 pass, 1 ignored, and
+  three fail on the JPEG encoder as on main. Clippy on the workspace
+  with `-D warnings`, rustdoc of app, core and agent with `-D
+  warnings`, rustfmt and xtask's tests clean.
 
 ### M5.5: the timeline pane
 
