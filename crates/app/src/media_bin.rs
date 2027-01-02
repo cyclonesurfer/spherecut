@@ -6,7 +6,7 @@
 //!
 //! **Adding.** A file comes in from the Files pane (its Add button, or a
 //! drag of its row onto the bin) or dropped on the window
-//! ([`dropped`]). Each is probed and its first video stream (a camera's
+//! (`dropped`). Each is probed and its first video stream (a camera's
 //! first lens) opened on a job, as the open of a file makes its untitled
 //! project ([`crate::source::make`]), and the media that comes back is
 //! one `add_media` step. The UI thread only polls. A file the window

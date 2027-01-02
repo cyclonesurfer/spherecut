@@ -35,6 +35,11 @@ type H = Harness<'static, SpherecutApp>;
 /// meanwhile: tests/never_blocks.rs's bound.
 const STEP: Duration = Duration::from_millis(250);
 
+/// The steps taken with the gate closed, each within [`STEP`]: enough
+/// to show the window going on while a job waits, few enough to keep the
+/// test within the everyday budget (about 0.13 s each hold).
+const HELD: usize = 4;
+
 /// A 60 Hz display's frame, between steps.
 const FRAME: Duration = Duration::from_micros(16_667);
 
@@ -150,7 +155,7 @@ fn the_bin_adds_probes_and_draws_without_holding_the_ui_thread() {
     // doesn't.
     gate.close();
     media_bin::add(&mut h.state_mut().state, vec![other, tone]);
-    for _ in 0..8 {
+    for _ in 0..HELD {
         step(&mut h, "the adds held");
         assert_eq!(media_count(h.state()), 1, "an add came in through the gate");
     }
@@ -190,7 +195,7 @@ fn the_bin_adds_probes_and_draws_without_holding_the_ui_thread() {
         .media()[1]
         .id;
     source_view::open(&mut h.state_mut().state, other);
-    for _ in 0..8 {
+    for _ in 0..HELD {
         step(&mut h, "the source held");
         assert!(
             h.state().state.shown.is_none(),

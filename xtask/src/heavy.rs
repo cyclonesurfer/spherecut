@@ -225,11 +225,11 @@ pub(crate) const HEAVY: &[Heavy] = &[
     // review gives M5.5's everyday additions; never_blocks_timeline and
     // the unit tests stay.
     whole(Why::Cost, "spherecut-app", "timeline"),
-    // M5.6's window tests of the bin and the source view, each a window
-    // on lavapipe waiting on probes and decodes of files written for it:
-    // the bin's adds, fields, Info, search and removal took 2.9 s alone,
-    // against the 1.5 s the brief gives M5.6's everyday additions;
-    // never_blocks_bin and the unit tests stay.
+    // M5.6's window tests (the bin, the source view, insert and
+    // overwrite, Open Recent), each a window on lavapipe waiting on
+    // probes and decodes of files written for it: four tests, 9.3 to
+    // 9.5 s, against the 1.5 s the brief gives M5.6's everyday additions;
+    // never_blocks_bin (1.4 to 1.5 s) and the unit tests stay.
     whole(Why::Cost, "spherecut-app", "bin"),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
