@@ -457,15 +457,47 @@ and what it replaces, as m3-plan.md's section 0 does.
   players keep the time a stopped play will start from, so a play from the loop's last
   frame goes round even when its first present comes late. This does what D125's
   "revisit if" named: the loop moved to the sequence player.
+- **After the review (2027-01-02).**
+  - *5.4, the reverse window is full by the cache's own rule.* `back_reach` says full
+    when the frame before the earliest held would not be let in (its time past the
+    window's reach, or its bytes or surfaces over the caps), not only when the reach
+    falls on a frame's time; a worker whose pass stored nothing waits for the cache to
+    change instead of decoding the same stretch again.
+  - *5.4, open GOPs backwards.* A keyframe seek to a frame among a keyframe's leading
+    pictures lands on that keyframe, after them; the worker seeks again further back,
+    a frame and then twice as far each time, until it lands before the frames held or
+    at the stream's start, so no frame before a keyframe is skipped.
+  - *5.4, a span's start backwards.* A reverse play stops (or, looping, goes round to
+    the span's last frame) where it crosses the span's start; one started before the
+    start plays on to the stream's start, as a forward play from past the end plays on.
+    A step clears the time the crossing is judged from.
+  - *5.4, the A/V offset only at 1.* The offset lines the picture up with the sound,
+    and the sound plays only at 1, so off 1 the picture is shown at the clock's time,
+    in one clip and in a sequence.
+  - *5.4, grains and play.* A play drops any grain asked or handed over, so a grain
+    asked just before a play off 1 never sounds; the callback drops one playing that
+    was dropped.
+  - *5.4, JKL.* While K and L (or J) are held on together before ¼ begins, the window
+    asks for a pass when the hold ends, since a paused player asks for none. Space
+    reads what the player says now, so J then Space in one pass pauses at −1. The stop
+    and shuttle keys are held whatever modifiers come with them.
+  - *6.3.* Up and Down are left to a widget with the keyboard focus (a drag value, a
+    slider, a button reached by Tab), whatever they are bound to. The look-around
+    badge, the Inspector's "keys it" hints and the overlay's checkbox say the chords
+    the map has, as the menus do.
 - **Left.** Pitch-kept fast sound (M5.11); reverse and 8x on 8K long-GOP HEVC measured
   on odin (risk 5); the window's grains are checked for one clip on a null device, the
   sequence's grains in the playback crate only; each `set_sequence` that changes the
-  run under the playhead still seeks (M5.4 and M5.5's item).
-- **Tier 1.** About 3.5 s of libtest's time added: `never_blocks_keys` (2.7 s), the new
-  playback tests (about 0.5 to 1 s of their binaries' time; 3.6 s one by one) and the
-  unit tests of `keymap`, `shuttle`, the clocks and the grains (a few milliseconds).
-  The window tests (`tests/keys.rs`, two tests, about 5.3 s) are a whole `Why::Cost`
-  line of the heavy set.
+  run under the playhead still seeks (M5.4 and M5.5's item). Left and Right are still
+  taken from a focused widget, as before M5.7; a reverse pass under way decodes to the
+  end of the stretch it set out to fill even once the playhead has passed back over it.
+- **Tier 1.** After the review, about 4.6 s of libtest's time added:
+  `never_blocks_keys` (2.9 s), the new playback tests (about 1.7 s of their binaries'
+  time: engine 1.3 s, sequence 0.25 s, av_sync 0.2 s, cache and lock nothing
+  measurable; 6.2 s one by one) and the unit tests of `keymap`, `shuttle`, `reframe`,
+  the clocks and the grains (within the noise of their binaries). The window tests
+  (`tests/keys.rs`, two tests, about 6 s) are a whole `Why::Cost` line of the heavy
+  set.
 
 ## 1. Summary
 

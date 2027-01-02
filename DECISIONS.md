@@ -17463,6 +17463,22 @@ pitch-kept 2x cheap, which then plays sound at 2; the loop's seek shows
 a hold at the loop point Pat minds; or Pat wants one chord to mean
 different things in different panes.
 
+*Updated 2027-01-02 (M5.7's review):* the window before the playhead
+is full when the frame before its earliest would not be let in by the
+cache's own rule (reach, bytes or surfaces), and a worker whose pass
+let nothing in waits for the window to change. Over an open GOP a seek
+that lands on the keyframe after the frame wanted seeks again further
+back, so no leading picture is skipped. A reverse play acts at a span's
+start only where it crosses it; from before the start it runs on to
+the stream's start. The A/V offset, which lines the picture up with the
+sound, applies at 1 only, where the sound plays. A play drops any grain
+asked or handed over. While K and L (or J) are held on together the
+window asks for the pass that ends the hold; Space reads the player's
+state now, so J then Space pauses; a held key is held whatever
+modifiers come with it; Up and Down are a focused widget's. The
+window's hints and badges say the chords the map has (m5-plan
+amendment 7).
+
 ## D125. The timeline pane from the D53 prototype's drawing, under the viewer; one clip stays on one player
 
 *2027-01-01, M5.0 (m5-plan section 6.1). Built in M5.5 (m5-plan amendment 5).*

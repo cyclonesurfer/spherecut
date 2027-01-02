@@ -236,10 +236,11 @@ pub(crate) const HEAVY: &[Heavy] = &[
     // on lavapipe decoding files written for it: the one clip shuttled
     // both ways, stepped and crept at ¼, and a sequence played back
     // across its cut and looped over In to Out, then the source view's
-    // player driven and looped over its own marks. About 5.3 s, which
-    // with never_blocks_keys (2.7 s) would pass the 5 s that M5.7's
-    // everyday additions may take; never_blocks_keys and the unit tests
-    // stay.
+    // player driven and looped over its own marks, with the review's
+    // checks (the hold's repaint, J then Space in one pass, Up with a
+    // widget focused). About 6 s, which with never_blocks_keys (2.9 s)
+    // would pass the 5 s that M5.7's everyday additions may take;
+    // never_blocks_keys and the unit tests stay.
     whole(Why::Cost, "spherecut-app", "keys"),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
