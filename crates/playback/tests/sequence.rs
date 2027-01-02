@@ -547,6 +547,78 @@ fn a_sequence_plays_its_cuts_at_a_displays_cadence_as_the_plan_says() {
     eprintln!("the gate and its control took {:?}", started.elapsed());
 }
 
+/// Reverse through the gate's sequence (M5.7): from its last frame back
+/// to its first on a manual clock at −1, a frame every two presents once
+/// the frame is ready, each present shows the frame under the clock as
+/// the plan says, across all 15 cuts backwards (the other player landed
+/// on the last frame of the run before), each run one open or seek and
+/// no frame passed over. Past the start it stops on the first frame.
+#[test]
+fn a_sequence_plays_backwards_across_its_cuts_and_stops_at_the_start() {
+    let seq = sequence(&back_to_back(&GATE));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let cuts = cuts(&plan);
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    let mut now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    let last = plan.count() - 1;
+    let mut run = || -> Result<(), String> {
+        shows_after_seek(&sp, &plan, now, 0);
+        sp.seek_at(at(last), SeekMode::Exact, now);
+        shows_after_seek(&sp, &plan, now, last);
+        if !sp.set_rate_at(Rational::from_integer(-1), now) {
+            return Err("−1 refused".into());
+        }
+        sp.play_at(now);
+        for k in (0..last).rev() {
+            if cuts.contains(&(k + 1)) {
+                hold(&sp, &plan, now, k + 1, "the cut", || sp.settled())?;
+            } else {
+                hold(&sp, &plan, now, k + 1, "the frame", || {
+                    sp.frame_ready(at(k))
+                })?;
+            }
+            clock.set(at(k), now);
+            for _ in 0..2 {
+                now += INTERVAL;
+                check(&plan, sp.present(now).as_ref(), k)?;
+            }
+        }
+        // Past the start: paused on the first frame.
+        clock.set(Time::ZERO.checked_sub(RATE.frame_duration()).unwrap(), now);
+        now += INTERVAL;
+        check(&plan, sp.present(now).as_ref(), 0)?;
+        let s = sp.snapshot();
+        if s.playing || s.want_play || s.rate != Rational::from_integer(-1) {
+            return Err(format!("not stopped at the start: {s:?}"));
+        }
+        if !sp
+            .events()
+            .iter()
+            .any(|e| matches!(e, SequenceEvent::Ended))
+        {
+            return Err("no Ended".into());
+        }
+        Ok(())
+    };
+    let outcome = run();
+    let [a, b] = sp.players();
+    let passed = |p: &Player| p.perf().count(Counter::Skipped) + p.perf().count(Counter::Dropped);
+    let passed_over = passed(a) + passed(b);
+    let count = |c: Counter| a.perf().count(c) + b.perf().count(c);
+    let opens = |p: &Player| common::snapshot(p).epoch;
+    let opens_and_seeks = count(Counter::Seeks) + opens(a) + opens(b);
+    let superseded = count(Counter::SeeksSuperseded);
+    join(sp);
+    outcome.unwrap();
+    assert_eq!(cuts.len(), 15);
+    // One open or seek for each of the 16 runs, taken before its cut,
+    // and two for the first run and the one after it, opened before the
+    // seek to the end.
+    assert_eq!((opens_and_seeks, superseded, passed_over), (18, 0, 0));
+}
+
 /// Play on from frame `k0`, which shows, to the end at a 60 Hz
 /// display's cadence, as the gate does, checking every present against
 /// `w`, and that the clock runs through gaps, offline clips and files

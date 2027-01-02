@@ -19,7 +19,10 @@
 //!   until the frames between are in;
 //! - while paused, the frame after it and the one before (by the run
 //!   links, so the one adjacent in the stream), so that a step either
-//!   way is instant, then more frames after.
+//!   way is instant, then more frames after;
+//! - playing backwards (M5.7), the same with before for after: the
+//!   frames before it while playing, and while paused the one before,
+//!   the one after, then more before.
 //!
 //! A Ready slot holding a frame no longer wanted (passed by the
 //! playhead, or of a run a seek left) is freed for the next; a Shown one
@@ -394,6 +397,7 @@ impl UploadThread {
             return did;
         }
         let playing = shared.playing.load(Ordering::Acquire);
+        let reverse = shared.reverse.load(Ordering::Acquire);
         let views = slots.views();
         let in_slot = |i: usize, t: Time| {
             views
@@ -455,7 +459,7 @@ impl UploadThread {
         let wanted: Vec<Option<Vec<Arc<VideoFrame>>>> = streams
             .iter()
             .enumerate()
-            .map(|(i, s)| self.wanted(i, target, s, playing, playhead, quota))
+            .map(|(i, s)| self.wanted(i, target, s, (playing, reverse), playhead, quota))
             .collect();
         let times: Vec<Option<Vec<Time>>> = wanted
             .iter()
@@ -489,16 +493,18 @@ impl UploadThread {
 
     /// The frames of stream `i` to have in slots, most wanted first;
     /// `None` to leave its slots as they are (its request hasn't landed).
-    /// A stream out of the target (it failed it) wants none.
+    /// A stream out of the target (it failed it) wants none. `how`:
+    /// whether playback is wanted, and whether it goes backwards.
     fn wanted(
         &self,
         i: usize,
         target: u64,
         stream: &StreamPass,
-        playing: bool,
+        how: (bool, bool),
         playhead: Time,
         quota: usize,
     ) -> Option<Vec<Arc<VideoFrame>>> {
+        let (playing, reverse) = how;
         let cache = &self.shared.cache;
         let base = if target != 0 {
             if stream.out {
@@ -508,9 +514,15 @@ impl UploadThread {
                 Some(l) if l.id == target => cache.get(i, l.time),
                 _ => return None,
             }
+        } else if reverse {
+            // Backwards, not a frame left far before the playhead.
+            cache.current_frame(i)
         } else {
             self.at_playhead(i, playhead)
         }?;
+        if reverse {
+            return Some(Self::wanted_back(cache, i, base, playing, quota));
+        }
         let mut out = vec![base.clone()];
         let mut ahead = base.clone();
         let mut more = |out: &mut Vec<Arc<VideoFrame>>| {
@@ -542,6 +554,45 @@ impl UploadThread {
         while out.len() < quota && more(&mut out) {}
         out.truncate(quota);
         Some(out)
+    }
+
+    /// [`wanted`](Self::wanted)'s frames from `base` playing backwards:
+    /// the frames before it as far as they follow on back (linked to the
+    /// one after, or ending where it starts), and while paused the one
+    /// after too, second.
+    fn wanted_back(
+        cache: &crate::cache::FrameCache,
+        i: usize,
+        base: Arc<VideoFrame>,
+        playing: bool,
+        quota: usize,
+    ) -> Vec<Arc<VideoFrame>> {
+        let mut out = vec![base.clone()];
+        let mut back = base.clone();
+        let mut less = |out: &mut Vec<Arc<VideoFrame>>| {
+            let prev = cache
+                .preceding(i, back.time)
+                .filter(|(f, linked)| {
+                    *linked || frames_between(&Place::of_frame(f), &Place::of_frame(&back)) == 0
+                })
+                .map(|(f, _)| f);
+            if let Some(f) = &prev {
+                back = f.clone();
+                out.push(f.clone());
+            }
+            prev.is_some()
+        };
+        if !playing {
+            less(&mut out);
+            if out.len() < quota
+                && let Some(n) = cache.next_after(i, base.time)
+            {
+                out.push(n);
+            }
+        }
+        while out.len() < quota && less(&mut out) {}
+        out.truncate(quota);
+        out
     }
 
     /// Stream `i`'s frame at the playhead, as the cache holds it: the

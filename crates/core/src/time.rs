@@ -114,6 +114,12 @@ impl Rational {
         Rational { num: n, den: 1 }
     }
 
+    /// `num / den` as given, for constants: `den` positive and the
+    /// fraction in lowest terms, as [`new`](Self::new) would leave it.
+    pub(crate) const fn ratio(num: i64, den: i64) -> Self {
+        Rational { num, den }
+    }
+
     pub(crate) fn from_i128(num: i128, den: i128) -> Result<Self, TimeError> {
         if den == 0 {
             return Err(TimeError::ZeroDenominator);

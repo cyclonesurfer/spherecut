@@ -210,12 +210,70 @@ pub fn pick_pair(
     epoch: u64,
     t: Time,
 ) -> Option<[SlotView; 2]> {
-    let held = |m: usize| {
+    pick_pair_in(views, members, epoch, t, false)
+}
+
+/// [`pick_pair`] backwards (M5.7, D124): the pair at the smallest clip
+/// time T whose frame ends after `t` ([`ends_after`]), so that a frame
+/// the clock has not come back to yet never goes up.
+pub fn pick_pair_back(
+    views: &[SlotView],
+    members: [usize; 2],
+    epoch: u64,
+    t: Time,
+) -> Option<[SlotView; 2]> {
+    pick_pair_in(views, members, epoch, t, true)
+}
+
+/// Whether the frame of slot `v` ends after `t`: it starts after `t`, or
+/// `t` falls within it. A frame of no known duration lasts as long as
+/// `fallback`, the shortest known duration of its stream's frames, or
+/// not at all. Backwards these are the frames the clock has reached.
+pub fn ends_after(v: &SlotView, t: Time, fallback: Option<Time>) -> bool {
+    let f = v.frame;
+    f.time > t
+        || f.duration
+            .or(fallback)
+            .and_then(|d| f.time.checked_add(d).ok())
+            .is_some_and(|end| end > t)
+}
+
+/// The shortest known frame duration among `views` of `stream` in
+/// `epoch`: the length [`ends_after`] gives a frame of none.
+pub fn shortest_duration(views: &[SlotView], stream: usize, epoch: u64) -> Option<Time> {
+    views
+        .iter()
+        .filter(|v| v.frame.epoch == epoch && v.frame.stream == stream)
+        .filter_map(|v| v.frame.duration)
+        .min()
+}
+
+fn pick_pair_in(
+    views: &[SlotView],
+    members: [usize; 2],
+    epoch: u64,
+    t: Time,
+    back: bool,
+) -> Option<[SlotView; 2]> {
+    let fallback = [
+        shortest_duration(views, members[0], epoch),
+        shortest_duration(views, members[1], epoch),
+    ];
+    let held = move |m: usize| {
+        let fallback = if m == members[0] {
+            fallback[0]
+        } else {
+            fallback[1]
+        };
         views.iter().filter(move |v| {
             matches!(v.state, SlotState::Ready | SlotState::Shown)
                 && v.frame.epoch == epoch
                 && v.frame.stream == m
-                && v.frame.time <= t
+                && if back {
+                    ends_after(v, t, fallback)
+                } else {
+                    v.frame.time <= t
+                }
         })
     };
     // Member `m`'s slot at exactly `time`, by the rule above.
@@ -225,10 +283,10 @@ pub fn pick_pair(
             rank(a).cmp(&rank(b)).then_with(|| b.index.cmp(&a.index))
         })
     };
-    let common = held(members[0])
+    let times = held(members[0])
         .map(|v| v.frame.time)
-        .filter(|&time| at(members[1], time).is_some())
-        .max()?;
+        .filter(|&time| at(members[1], time).is_some());
+    let common = if back { times.min() } else { times.max() }?;
     Some([*at(members[0], common)?, *at(members[1], common)?])
 }
 

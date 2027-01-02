@@ -47,6 +47,20 @@
 //! stays ended, and says so no second time. After a failure the decoder
 //! is sought to that place, not taken to be at its last frame.
 //!
+//! **Backwards** (M5.7). Playing backwards, a worker decodes the
+//! stretch before the frames held back from the playhead: it seeks to
+//! the keyframe before the earliest of them ([`FrameCache::back_reach`])
+//! and decodes forward from there into the cache, without waiting for
+//! room, until it reaches that frame, which joins the new run to the old
+//! one ([`Insert::Known`]), so that the upload thread and a step find the
+//! frames before by their links. It waits while the window before the
+//! playhead is full, and at the stream's first frame. When the clock has
+//! run more than two frames before the earliest frame held, it decodes
+//! the stretch holding the clock's time instead, and the frames between
+//! count as decode-dropped: reverse plays at what the decoder reaches,
+//! and the presenter says when it falls short. Forward again, decoding
+//! goes on from the end of the run holding the frame at the playhead.
+//!
 //! **A locked pair** (M3 plan section 9). Once the group locks, the cache
 //! runs both members from the group base ([`FrameCache::set_group`]), and
 //! a request's playhead holds the base until both have landed it. The
@@ -91,7 +105,7 @@ use spherecut_media::{HwDevice, MediaError};
 use spherecut_render::vkshare::SharedVideo;
 
 use crate::audio::{AudioOutputFactory, PlayerThreads};
-use crate::cache::Insert;
+use crate::cache::{Insert, WAIT_SLICE};
 use crate::decoder::{self, DecoderChoice, DecoderPreference, HwSupport, StreamFormat};
 use crate::lock::{LockSpec, LockStatus};
 use crate::perf::{Counter, Stage};
@@ -197,6 +211,10 @@ impl OpenJob {
         }
         shared.cache.clear();
         shared.slots.discard_all();
+        // A file with sound plays at the rates other than 1 on the
+        // player's clock, with the sound muted (M5.7): the workers and the
+        // presenter follow the one clock that switches.
+        let audio = audio.map(|a| crate::rate::RatedOutput::wrap(a, self.clock.clone()));
         let clock = audio.as_ref().map_or(self.clock.clone(), |a| a.clock());
         let old_audio = {
             let mut st = shared.status();
@@ -282,6 +300,7 @@ impl OpenJob {
                 catching_up: None,
                 seen: DecodeStats::default(),
                 spec: self.lock,
+                went_back: false,
             };
             if let Err(e) = shared.spawn(format!("decode-v{stream}"), move || worker.run()) {
                 let error = PlayerError::new("thread_failed", format!("starting a decoder: {e}"));
@@ -485,6 +504,9 @@ struct Worker {
     seen: DecodeStats,
     /// How the pair is locked, for a pair opened locked.
     spec: Option<LockSpec>,
+    /// It decoded backwards last: forward again, it goes on from the end
+    /// of the run holding the frame at the playhead.
+    went_back: bool,
 }
 
 impl Worker {
@@ -493,17 +515,128 @@ impl Worker {
             return;
         };
         loop {
-            let idle = self.pending.is_none() && self.is_idle();
+            let back = self.backwards();
+            let idle = self.pending.is_none()
+                && if back {
+                    self.idle_back()
+                } else {
+                    self.is_idle()
+                };
             if !self.take_commands(idle) {
                 break;
             }
             if let Some(req) = self.pending.take() {
                 self.resolve(dec.as_mut(), req);
+            } else if self.backwards() {
+                if !self.idle_back() {
+                    let token = self.token.clone();
+                    let _ = self.go_back(dec.as_mut(), &token);
+                }
             } else if !self.is_idle() {
                 self.decode_ahead(dec.as_mut());
             }
         }
         tracing::debug!(stream = self.stream, "decode worker ends");
+    }
+
+    /// Whether playback goes backwards. Forward again after it went
+    /// backwards, decoding goes on from the end of the run holding the
+    /// frame at the playhead, not from where the decoder was.
+    fn backwards(&mut self) -> bool {
+        let back = self.shared.reverse.load(Ordering::Acquire);
+        if self.went_back && !back {
+            let cache = &self.shared.cache;
+            self.resume = cache
+                .at_or_before(self.stream, cache.playhead())
+                .map(|f| f.time);
+        }
+        self.went_back = back;
+        back
+    }
+
+    /// Backwards, nothing to decode until a request comes: a failure, no
+    /// frame yet, or the latest request stopped. The end doesn't count.
+    fn idle_back(&self) -> bool {
+        self.failed || self.last.is_none() || self.token.is_stopped()
+    }
+
+    /// Decode the stretch before the frames held back from the playhead
+    /// (see the module docs), or wait a slice for the playhead to move
+    /// while the window before it is full, at the stream's first frame,
+    /// or with no current frame held.
+    fn go_back(&mut self, dec: &mut dyn VideoDecode, token: &StopToken) -> Result<(), Halt> {
+        let cache = self.shared.cache.clone();
+        let seen = cache.generation();
+        let wait = |cache: &crate::cache::FrameCache| {
+            cache.wait_for_change(seen, WAIT_SLICE);
+            Ok(())
+        };
+        self.resume = None;
+        self.end_catch_up(dec);
+        // Backwards nothing waits for room: a frame that did is passed
+        // over.
+        self.unsaved = false;
+        let Some((earliest, full)) = cache.back_reach(self.stream) else {
+            return wait(&cache);
+        };
+        let tick = Time::from_pts(1, dec.info().time_base).ok();
+        let before = tick.and_then(|t| earliest.time.checked_sub(t).ok());
+        let Some(before) = before.filter(|b| !full && *b >= Time::ZERO) else {
+            return wait(&cache);
+        };
+        // More than two frames behind the clock, the stretch holding its
+        // time instead.
+        let frame = earliest.duration.or(self.frame_length);
+        let now = self.clock.time_at(Instant::now());
+        let behind = self.clock.is_running()
+            && frame
+                .and_then(|f| f.checked_add(f).ok())
+                .and_then(|two| now.checked_add(two).ok())
+                .is_some_and(|t| t < earliest.time);
+        let (seek_to, stop_at) = if behind {
+            (now.max(Time::ZERO), now.max(Time::ZERO))
+        } else {
+            (before, earliest.time)
+        };
+        let outcome = dec.seek(seek_to, SeekMode::Keyframe, token);
+        self.take_events(dec);
+        let first = match outcome {
+            Ok(SeekOutcome::Frame { frame, .. }) => frame,
+            Ok(SeekOutcome::Stopped) => return Err(Halt::Stopped),
+            Err(e) => return Err(self.fail(e)),
+        };
+        // A keyframe at or after the frame it should come before: no
+        // stretch before it to decode.
+        if first.time >= earliest.time {
+            self.took(dec, first);
+            self.unsaved = false;
+            return wait(&cache);
+        }
+        let mut last = first;
+        loop {
+            self.took(dec, last.clone());
+            self.unsaved = false;
+            if cache.try_insert_until(self.stream, last.clone(), token) == Insert::Stopped {
+                return Err(Halt::Stopped);
+            }
+            if last.time >= stop_at || !self.shared.reverse.load(Ordering::Acquire) {
+                break;
+            }
+            match dec.next_frame(token) {
+                Ok(NextFrame::Frame(f)) => last = f,
+                Ok(NextFrame::End) => break,
+                Ok(NextFrame::Stopped) => return Err(Halt::Stopped),
+                Err(e) => return Err(self.fail(e)),
+            }
+            self.take_events(dec);
+        }
+        if behind {
+            let passed = frames_between(&Place::of_frame(&last), &Place::of_frame(&earliest));
+            self.shared.perf.add(Counter::DecodeDropped, passed);
+        }
+        self.shared.cache.wake();
+        self.shared.repaint();
+        Ok(())
     }
 
     /// Nothing to decode until a request comes: the end or a failure was

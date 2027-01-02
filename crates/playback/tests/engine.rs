@@ -3165,3 +3165,325 @@ fn a_5k7_source_plays_inside_a_256_mib_cache() {
     )));
     common::join(player);
 }
+
+/// What [`at_rate`] saw: each present's frame, the skipped and dropped
+/// counts, and the player and its clock, playing still.
+struct AtRate {
+    shown: Vec<i64>,
+    counts: (u64, u64),
+    player: Player,
+    clock: Arc<ManualClock>,
+    now: Instant,
+}
+
+/// A 60 Hz display's present interval, as the presents are given it.
+const INTERVAL: Duration = Duration::from_nanos(16_666_667);
+
+/// `rate` as a rational: a whole number, or over `den`.
+fn rate(num: i64, den: i64) -> Rational {
+    Rational::new(num, den).unwrap()
+}
+
+/// A 30 fps clip of 600 frames on six slots, shown at frame `from` and
+/// played at `r` (M5.7), presented every [`INTERVAL`] at the instants
+/// given, the clock moved on by `wall` of wall time (times `r` of media
+/// time) before each of `presents` presents, once the frame due then is
+/// Ready in a slot. Every present shows the frame at or before its time.
+fn at_rate(r: Rational, from: i64, presents: usize, wall: Time) -> AtRate {
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let player = player(
+        clip(600),
+        clock.clone(),
+        PlayerConfig {
+            gpu_slots: 6,
+            ..config(64)
+        },
+    );
+    player.open("clip.synthetic".into());
+    show(&player, 0);
+    if from != 0 {
+        player.seek(at(from), SeekMode::Exact);
+        show(&player, from);
+    }
+    // More presents than the median is taken over, all an interval apart.
+    let mut now = Instant::now();
+    for _ in 0..40 {
+        now += INTERVAL;
+        let _ = player.present(now);
+    }
+    assert!(player.set_rate(r), "{r:?}");
+    assert_eq!(player.rate(), r);
+    player.play_at(now);
+    let epoch = snapshot(&player).epoch;
+    let due = |t: Time| {
+        RATE.time_to_frame(t, spherecut_core::Rounding::Floor)
+            .unwrap()
+    };
+    let mut shown = vec![from];
+    for _ in 0..presents {
+        let next = clock
+            .now()
+            .checked_add(Time(wall.0.checked_mul(r).unwrap()))
+            .unwrap();
+        let k = due(next);
+        if k >= 0 {
+            let up = until(WAIT, || {
+                player
+                    .slots()
+                    .views()
+                    .iter()
+                    .any(|v| {
+                        v.frame.epoch == epoch
+                            && v.frame.time == at(k)
+                            && matches!(v.state, SlotState::Ready | SlotState::Shown)
+                    })
+                    .then_some(())
+            });
+            assert!(
+                up.is_some(),
+                "frame {k} never went up at {r:?}: cache {:?}, held {:?}",
+                player.cache().stats(),
+                player
+                    .cache()
+                    .held()
+                    .iter()
+                    .map(|(_, f)| f.pts)
+                    .collect::<Vec<_>>()
+            );
+        }
+        clock.advance(wall);
+        now += INTERVAL;
+        let p = player.present(now).expect("a frame presented");
+        assert!(p.frames[0].frame.time <= p.time.max(Time::ZERO), "{p:?}");
+        shown.push(pts(&p)[0]);
+        // The playhead reaches the cache, as the next UI frame would give
+        // it when the lock was busy.
+        let time = p.time;
+        drop(p);
+        let given = until(WAIT, || {
+            (player.cache().playhead() == time)
+                .then_some(())
+                .or_else(|| player.present(now).and(None))
+        });
+        assert!(
+            given.is_some() || time < Time::ZERO,
+            "the playhead never reached {time:?}"
+        );
+    }
+    let perf = player.perf().clone();
+    AtRate {
+        shown,
+        counts: (perf.count(Counter::Skipped), perf.count(Counter::Dropped)),
+        player,
+        clock,
+        now,
+    }
+}
+
+/// The frames due at each present of [`at_rate`]: frame `from`, then the
+/// frame at `from` plus `n` presents of `wall` at `r`, as a frame index.
+fn due_at(from: i64, presents: usize, wall: Time, r: Rational) -> Vec<i64> {
+    (0..=presents as i64)
+        .map(|n| {
+            let t = at(from)
+                .checked_add(Time(
+                    wall.0
+                        .checked_mul(r)
+                        .unwrap()
+                        .checked_mul(Rational::from_integer(n))
+                        .unwrap(),
+                ))
+                .unwrap();
+            RATE.time_to_frame(t, spherecut_core::Rounding::Floor)
+                .unwrap()
+                .max(0)
+        })
+        .collect()
+}
+
+/// A present's interval of wall time, as the clock is moved.
+fn present_interval() -> Time {
+    Time(Rational::new(1, 60).unwrap())
+}
+
+/// Fast forward (M5.7): at 2x, 4x and 8x each present of a 60 Hz display
+/// shows the frame due at the clock's time, one, two and four frames on;
+/// the frames the rate passes over are skipped, not dropped. A stall
+/// still drops what it passes over beyond a present's share. The control
+/// passes the same frames at 1x, the clock moved as far by hand: each is
+/// dropped, since nothing there is the rate's.
+#[test]
+fn fast_forward_shows_the_frames_due_and_skips_what_the_rate_passes_over() {
+    let wall = present_interval();
+    for (r, per) in [(2, 1), (4, 2), (8, 4)] {
+        let run = at_rate(rate(r, 1), 0, 60, wall);
+        assert_eq!(run.shown, due_at(0, 60, wall, rate(r, 1)), "{r}x");
+        assert_eq!(run.counts, (60 * (per - 1), 0), "{r}x");
+        // A stall: four presents' time at once.
+        let AtRate {
+            player,
+            clock,
+            mut now,
+            ..
+        } = run;
+        let before = player.perf().count(Counter::Skipped);
+        clock.advance(Time(wall.0.checked_mul(Rational::from_integer(4)).unwrap()));
+        let k = 60 * per as i64 + 4 * per as i64;
+        let mut seen = vec![60 * per as i64];
+        let up = until(WAIT, || {
+            now += Duration::from_nanos(1);
+            let p = player.present(now)?;
+            let shown = pts(&p)[0];
+            if seen.last() != Some(&shown) {
+                seen.push(shown);
+            }
+            (shown == k).then_some(())
+        });
+        assert!(
+            up.is_some(),
+            "{r}x: frame {k} never came up after the stall"
+        );
+        let skipped = player.perf().count(Counter::Skipped) - before;
+        let dropped = player.perf().count(Counter::Dropped);
+        // What came up on the way (the frames in slots first) shared the
+        // frames passed over: each show's share up to the rate's skipped,
+        // the rest dropped.
+        let gaps: Vec<u64> = seen.windows(2).map(|w| (w[1] - w[0] - 1) as u64).collect();
+        let share: u64 = gaps.iter().map(|&g| g.min(per - 1)).sum();
+        let passed: u64 = gaps.iter().sum();
+        assert_eq!(
+            (skipped, dropped),
+            (share, passed - share),
+            "{r}x: {seen:?}"
+        );
+        assert!(dropped >= 1, "{r}x: the stall dropped nothing: {seen:?}");
+        common::join(player);
+    }
+    // Control: 1x with the clock moved two frames a present by hand.
+    let twice = Time(wall.0.checked_mul(Rational::from_integer(4)).unwrap());
+    let run = at_rate(Rational::ONE, 0, 30, twice);
+    assert_eq!(run.shown, due_at(0, 30, twice, Rational::ONE));
+    let counts = must_fail("the same frames passed at 1x", is(run.counts, &(30, 0)));
+    assert_eq!(counts, (0, 30));
+    common::join(run.player);
+}
+
+/// Slow motion (M5.7): at ½ and ¼ each frame holds for four and eight
+/// presents of a 60 Hz display, and nothing is skipped or dropped.
+#[test]
+fn slow_motion_holds_each_frame_and_passes_none_over() {
+    let wall = present_interval();
+    for (den, hold) in [(2, 4), (4, 8)] {
+        let r = rate(1, den);
+        let run = at_rate(r, 30, 48, wall);
+        assert_eq!(run.shown, due_at(30, 48, wall, r), "1/{den}");
+        let mut runs: Vec<(i64, usize)> = Vec::new();
+        for &k in &run.shown[1..] {
+            match runs.last_mut() {
+                Some((j, n)) if *j == k => *n += 1,
+                _ => runs.push((k, 1)),
+            }
+        }
+        // Each frame whole between the first and the last.
+        assert!(
+            runs[1..runs.len() - 1].iter().all(|&(_, n)| n == hold),
+            "1/{den}: {runs:?}"
+        );
+        assert_eq!(run.counts, (0, 0), "1/{den}");
+        common::join(run.player);
+    }
+}
+
+/// Reverse (M5.7): at −1 and −4 each present shows the frame due at the
+/// clock's time going back, frame by frame across keyframes (one every
+/// eight frames), the workers decoding each stretch before the frames
+/// held; the frames −4 passes over are the rate's, skipped. Backwards
+/// past the start, it stops on the first frame.
+#[test]
+fn reverse_shows_the_frames_before_in_order_across_keyframes_and_stops_at_the_start() {
+    let wall = present_interval();
+    for (r, per, from) in [(-1, 0, 100), (-4, 2, 200)] {
+        let run = at_rate(rate(r, 1), from, 80, wall);
+        let want = due_at(from, 80, wall, rate(r, 1));
+        assert_eq!(run.shown, want, "{r}x");
+        assert!(run.shown.windows(2).all(|w| w[1] <= w[0]), "{r}x");
+        // Across five keyframes at -1, twenty at -4, short of the start.
+        let end = from + 40 * r;
+        assert_eq!(run.shown.last(), Some(&end), "{r}x: {:?}", run.shown);
+        assert!(end > 0);
+        let skipped = if per == 0 { 0 } else { 80 * (per - 1) };
+        assert_eq!(run.counts, (skipped, 0), "{r}x");
+        assert_eq!(player_decode_dropped(&run.player), 0, "{r}x");
+        assert!(!snapshot(&run.player).behind, "{r}x");
+        common::join(run.player);
+    }
+    // From frame 20 at -8: 16, 12, 8, 4, 0, then past the start.
+    let run = at_rate(rate(-8, 1), 20, 6, wall);
+    assert_eq!(run.shown, [20, 16, 12, 8, 4, 0, 0]);
+    let s = snapshot(&run.player);
+    assert!(!s.playing && !s.want_play, "{s:?}");
+    assert_eq!(s.clock, Time::ZERO);
+    assert!(
+        run.player
+            .events()
+            .iter()
+            .any(|e| matches!(e, PlayerEvent::Ended))
+    );
+    common::join(run.player);
+}
+
+fn player_decode_dropped(player: &Player) -> u64 {
+    player.perf().count(Counter::DecodeDropped)
+}
+
+/// A decoder that can't keep up backwards (M5.7): the clock runs on, the
+/// worker decodes the stretch holding the clock's time instead of the one
+/// before what it holds, the frames between count as decode-dropped, and
+/// the snapshot says the frame on screen is behind while it is. A step
+/// forward at 1 again goes on from the frame at the playhead.
+#[test]
+fn reverse_plays_at_what_the_decoder_reaches_and_says_when_it_falls_short() {
+    let backend = SyntheticBackend::new(SyntheticClip {
+        frames: 600,
+        keyint: 60,
+        frame_cost: Duration::from_millis(3),
+        ..SyntheticClip::default()
+    });
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let player = opened(backend, clock.clone(), config(64));
+    player.seek(at(500), SeekMode::Exact);
+    show(&player, 500);
+    assert!(player.set_rate(rate(-8, 1)));
+    player.play();
+    // The clock leaps back 210 frames: the frame on screen is behind it.
+    clock.set(at(290), Instant::now());
+    let behind = until(WAIT, || {
+        let _ = player.present(Instant::now());
+        snapshot(&player).behind.then_some(())
+    });
+    assert!(behind.is_some(), "never behind");
+    // The frame on screen may lie after the clock until then.
+    let up = until(WAIT, || {
+        let p = player.present(Instant::now())?;
+        (pts(&p) == [290]).then_some(())
+    });
+    assert!(up.is_some(), "frame 290 never came up");
+    assert!(!snapshot(&player).behind);
+    let dropped = player_decode_dropped(&player);
+    let held: Vec<i64> = player.cache().held().iter().map(|(_, f)| f.pts).collect();
+    // The stretch holding 290 is decoded from its keyframe, 240; nothing
+    // between it and what was held from 500 back was made, and those
+    // frames count as dropped.
+    assert!(held.contains(&240) && held.contains(&289), "{held:?}");
+    assert!(dropped >= 200, "{dropped}");
+    assert!(
+        !held.iter().any(|&k| (292..440).contains(&k)),
+        "frames passed over were made: {held:?}"
+    );
+    // Forward again, paused: a step goes on from the frame shown.
+    player.pause();
+    assert!(player.set_rate(Rational::ONE));
+    player.step(1);
+    show(&player, 291);
+    common::join(player);
+}

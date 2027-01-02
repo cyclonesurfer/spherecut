@@ -40,6 +40,19 @@
 //! once the playhead passes it (a seek, or playing), or nearer frames
 //! fill the window ahead of it.
 //!
+//! **Backwards** (M5.7, [`FrameCache::set_reverse`]): playing backwards,
+//! ahead is before. The current frame is the one holding the playhead,
+//! or while that one is not held the earliest after it (after a leap
+//! back, frames left far before the playhead are not where the window
+//! runs from). The window is the frames before the current one,
+//! nearest first, as far as `ahead` before the playhead and half the
+//! budget; the frames after the current one are the history, and go first,
+//! the latest first, then the frame farthest before the window. A worker
+//! decodes a stretch before the frames held forward from its keyframe,
+//! so it offers the farthest frame first: nothing nearer is held yet,
+//! and it goes in, as the nearest frame of a window always does, and
+//! never waits ([`FrameCache::back_reach`] says when the window is full).
+//!
 //! **Pins.** Each stream may pin one frame ([`FrameCache::pin`]): the
 //! one a request landed on, which the presenter waits for until every
 //! stream's is on screen. A pinned frame is never evicted and goes in past the
@@ -193,6 +206,8 @@ struct State {
     /// The newest request each stream has landed or failed.
     landed: BTreeMap<usize, u64>,
     resyncs: u64,
+    /// Playing backwards: ahead is before (see the module docs).
+    reverse: bool,
 }
 
 /// A locked pair's group (M3 plan section 9): its members' rules run
@@ -303,34 +318,83 @@ impl State {
     }
 
     /// The time of stream `s`'s current frame: the latest at or before
-    /// its head.
+    /// its head. Playing backwards, that frame only while the head falls
+    /// within it (or it has no duration to say otherwise), else the
+    /// earliest after the head: after a leap back, frames left far
+    /// before the head are not where the window runs from.
     fn current(&self, s: usize) -> Option<Time> {
+        let head = self.head(s);
+        let before = self
+            .frames
+            .range((Bound::Included((s, EARLIEST)), Bound::Included((s, head))))
+            .next_back();
+        if !self.reverse {
+            return before.map(|(&(_, t), _)| t);
+        }
+        if let Some((&(_, t), e)) = before {
+            let end = e.frame.duration.and_then(|d| t.checked_add(d).ok());
+            if end.is_none_or(|end| end > head) {
+                return Some(t);
+            }
+        }
         self.frames
-            .range((
-                Bound::Included((s, EARLIEST)),
-                Bound::Included((s, self.head(s))),
-            ))
-            .next_back()
+            .range((Bound::Excluded((s, head)), Bound::Included((s, LATEST))))
+            .next()
             .map(|(&(_, t), _)| t)
     }
 
-    /// Frames of stream `s` after its head, nearest first.
+    /// Frames of stream `s` ahead of its head, nearest first: after it,
+    /// or playing backwards, before its current frame.
     fn ahead_of(&self, s: usize) -> impl Iterator<Item = (Time, &Entry)> {
-        self.frames
-            .range((
+        let forward = (!self.reverse).then(|| {
+            self.frames.range((
                 Bound::Excluded((s, self.head(s))),
                 Bound::Included((s, LATEST)),
             ))
+        });
+        let back = self.reverse.then(|| {
+            let current = self.current(s).unwrap_or(EARLIEST);
+            self.frames
+                .range((
+                    Bound::Included((s, EARLIEST)),
+                    Bound::Excluded((s, current)),
+                ))
+                .rev()
+        });
+        forward
+            .into_iter()
+            .flatten()
+            .chain(back.into_iter().flatten())
             .map(|(&(_, t), e)| (t, e))
+    }
+
+    /// Whether a frame of stream `s` at `t` is ahead of its head: after
+    /// it, or playing backwards, before its current frame.
+    fn is_ahead(&self, s: usize, t: Time) -> bool {
+        if self.reverse {
+            self.current(s).is_some_and(|c| t < c)
+        } else {
+            t > self.head(s)
+        }
+    }
+
+    /// Whether `t` lies past `limit`, in the direction of play.
+    fn past(&self, t: Time, limit: Time) -> bool {
+        if self.reverse { t < limit } else { t > limit }
     }
 
     fn pinned(&self, s: usize, t: Time) -> bool {
         self.pins.get(&s) == Some(&t)
     }
 
-    /// How far stream `s`'s window may reach.
+    /// How far stream `s`'s window may reach: `ahead` past its head, or
+    /// playing backwards before it.
     fn limit(&self, s: usize) -> Time {
-        self.head(s).checked_add(self.ahead).unwrap_or(LATEST)
+        if self.reverse {
+            self.head(s).checked_sub(self.ahead).unwrap_or(EARLIEST)
+        } else {
+            self.head(s).checked_add(self.ahead).unwrap_or(LATEST)
+        }
     }
 
     /// The largest time at or before `at` at which each of `members`
@@ -524,7 +588,9 @@ impl State {
         for (t, e) in self.ahead_of(s) {
             bytes = bytes.saturating_add(e.bytes);
             surfaces += usize::from(e.surface);
-            if end.is_some() && (t > limit || bytes > cap || surfaces > self.window_surfaces()) {
+            if end.is_some()
+                && (self.past(t, limit) || bytes > cap || surfaces > self.window_surfaces())
+            {
                 break;
             }
             end = Some(t);
@@ -539,7 +605,7 @@ impl State {
         let mut nearer = 0usize;
         let mut surfaces = usize::from(surface);
         for (u, e) in self.ahead_of(s) {
-            if u >= t {
+            if u == t || self.past(u, t) {
                 break;
             }
             before = before.saturating_add(e.bytes);
@@ -547,7 +613,7 @@ impl State {
             surfaces += usize::from(e.surface);
         }
         nearer == 0
-            || (t <= self.limit(s)
+            || (!self.past(t, self.limit(s))
                 && before.saturating_add(bytes) <= self.cap()
                 && surfaces <= self.window_surfaces())
     }
@@ -583,6 +649,9 @@ impl State {
                 .filter(|(_, e)| take(e))
                 .map(|(&(_, t), _)| t)
         };
+        if self.reverse {
+            return self.victim_back(streams, take);
+        }
         let behind = streams
             .iter()
             .filter_map(|&s| {
@@ -607,6 +676,46 @@ impl State {
                 Some((t, s))
             })
             .max()
+            .map(|(t, s)| (s, t))
+    }
+
+    /// [`victim_among`](Self::victim_among) playing backwards: the latest
+    /// frame after the current one of any stream (all of a stream's, when
+    /// none is at or before its head), else the earliest before a window.
+    fn victim_back(
+        &self,
+        streams: &[usize],
+        take: impl Fn(&Entry) -> bool,
+    ) -> Option<(usize, Time)> {
+        let times = |s: usize| {
+            self.stream(s)
+                .filter(|(_, e)| take(e))
+                .map(|(&(_, t), _)| t)
+        };
+        let behind = streams
+            .iter()
+            .filter_map(|&s| {
+                let current = self.current(s);
+                let t = times(s)
+                    .rev()
+                    .take_while(|&t| current.is_none_or(|c| t > c))
+                    .find(|&t| !self.pinned(s, t))?;
+                Some((t, s))
+            })
+            .max();
+        if let Some((t, s)) = behind {
+            return Some((s, t));
+        }
+        streams
+            .iter()
+            .filter_map(|&s| {
+                let end = self.window_end(s)?;
+                let t = times(s)
+                    .take_while(|&t| t < end)
+                    .find(|&t| !self.pinned(s, t))?;
+                Some((t, s))
+            })
+            .min()
             .map(|(t, s)| (s, t))
     }
 
@@ -661,7 +770,8 @@ impl State {
         let place = (frame.run, frame.seq);
         self.frame_bytes.insert(s, bytes);
         let held = self.frames.contains_key(&(s, t));
-        if !held && t > self.head(s) && !self.pinned(s, t) && !self.admits(s, t, bytes, surface) {
+        if !held && self.is_ahead(s, t) && !self.pinned(s, t) && !self.admits(s, t, bytes, surface)
+        {
             return None;
         }
         // A link to another time is a decoder that numbered its runs
@@ -816,6 +926,7 @@ impl FrameCache {
                 waiting: BTreeMap::new(),
                 landed: BTreeMap::new(),
                 resyncs: 0,
+                reverse: false,
             }),
             changed: Condvar::new(),
         }
@@ -1162,6 +1273,81 @@ impl FrameCache {
         self.changed(g, |s| s.ahead = ahead);
     }
 
+    /// Play backwards, or forward again with false: ahead is before the
+    /// playhead while it is on (see the module docs). Evicts by the new
+    /// direction's rules, and wakes a worker waiting for room.
+    #[track_caller]
+    pub fn set_reverse(&self, reverse: bool) {
+        let g = self.lock();
+        self.changed(g, |s| {
+            s.reverse = reverse;
+            s.shrink();
+        });
+    }
+
+    /// [`set_reverse`](Self::set_reverse) if the lock is free; false when
+    /// it isn't and nothing changed, to try again next frame. Never waits:
+    /// for the UI thread.
+    pub fn try_set_reverse(&self, reverse: bool) -> bool {
+        match self.try_lock() {
+            Some(g) => {
+                self.changed(g, |s| {
+                    if s.reverse != reverse {
+                        s.reverse = reverse;
+                        s.shrink();
+                    }
+                });
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether the cache plays backwards ([`set_reverse`](Self::set_reverse)).
+    #[track_caller]
+    pub fn reverse(&self) -> bool {
+        self.lock().reverse
+    }
+
+    /// Stream `stream`'s current frame: the latest at or before the
+    /// playhead, or playing backwards the one holding it, else the
+    /// earliest after it (the one the clock comes back to next).
+    #[track_caller]
+    pub fn current_frame(&self, stream: usize) -> Option<Arc<VideoFrame>> {
+        let g = self.lock();
+        let t = g.current(stream)?;
+        g.get(stream, t)
+    }
+
+    /// How far back from stream `stream`'s current frame the frames held
+    /// reach, by their run links, playing backwards: the earliest frame
+    /// reached, and whether the window is full, the frames reached going
+    /// back as far as `ahead` before the playhead or holding the bytes a
+    /// window may. A worker decodes before the earliest while it isn't.
+    /// `None` when the stream has no current frame.
+    #[track_caller]
+    pub fn back_reach(&self, stream: usize) -> Option<(Arc<VideoFrame>, bool)> {
+        let g = self.lock();
+        let head = g.head(stream);
+        let limit = head.checked_sub(g.ahead).unwrap_or(EARLIEST);
+        let cap = g.cap();
+        let current = g.current(stream)?;
+        let mut at = g.get(stream, current)?;
+        let mut bytes = 0u64;
+        loop {
+            if at.time <= limit || bytes > cap {
+                return Some((at, true));
+            }
+            match g.linked(stream, at.time, -1) {
+                Some(p) => {
+                    bytes = bytes.saturating_add(p.bytes() as u64);
+                    at = p;
+                }
+                None => return Some((at, false)),
+            }
+        }
+    }
+
     /// Drop every frame and link: a new file.
     #[track_caller]
     pub fn clear(&self) {
@@ -1267,6 +1453,25 @@ impl FrameCache {
         let linked = g
             .linked(stream, time, 1)
             .is_some_and(|n| n.time == e.frame.time);
+        Some((e.frame.clone(), linked))
+    }
+
+    /// The last frame of `stream` before `time` held, linked or not, and
+    /// whether the frame at `time` is linked back to it, which says that
+    /// none lies between: [`following`](Self::following) backwards.
+    #[track_caller]
+    pub fn preceding(&self, stream: usize, time: Time) -> Option<(Arc<VideoFrame>, bool)> {
+        let g = self.lock();
+        let (_, e) = g
+            .frames
+            .range((
+                Bound::Included((stream, EARLIEST)),
+                Bound::Excluded((stream, time)),
+            ))
+            .next_back()?;
+        let linked = g
+            .linked(stream, time, -1)
+            .is_some_and(|p| p.time == e.frame.time);
         Some((e.frame.clone(), linked))
     }
 

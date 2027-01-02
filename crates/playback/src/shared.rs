@@ -433,6 +433,9 @@ pub(crate) struct Shared {
     /// playback is wanted: the upload thread's guide to what to upload.
     pub(crate) target: AtomicU64,
     pub(crate) playing: AtomicBool,
+    /// Playing backwards (M5.7): the decode workers decode the frames
+    /// before the playhead and the upload thread uploads them.
+    pub(crate) reverse: AtomicBool,
     pub(crate) shutdown: AtomicBool,
     /// Held by an open worker while it clears the cache and starts the
     /// decode workers, so that two opens never interleave.

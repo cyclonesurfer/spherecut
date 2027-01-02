@@ -43,6 +43,14 @@
 //! pausing there, keeps the rest of the sequence watchable with a file
 //! missing.
 //!
+//! **Rates** (M5.7, D124): [`set_rate`](SequencePlayer::set_rate) plays
+//! fast, slowly and backwards, as a file's player does: the sequence's
+//! clock takes the rate, each player follows it, and the sound is muted
+//! at every rate but 1. Backwards, the player that waits does so at the
+//! last frame of the run before, and the playhead crosses each cut back
+//! into it as it crosses forward into the next; playback stops at the
+//! sequence's first frame.
+//!
 //! **Not yet:** a play span or a loop over part of the sequence; the
 //! window (M5.5) keeps its loop for a project of one clip.
 //!
@@ -61,6 +69,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use spherecut_audio::{Output, OutputStats};
+use spherecut_core::clock::is_rate;
 use spherecut_core::project::plan::{PlanError, SequencePlan, Shot, heard};
 use spherecut_core::project::{ClipId, MediaId, Sequence};
 use spherecut_core::{Clock, Rational, Time, may_block};
@@ -192,6 +201,11 @@ pub struct SequenceSnapshot {
     pub audio: Option<OutputStats>,
     /// Whether both players' snapshots were read now.
     pub fresh: bool,
+    /// The rate it plays at ([`SequencePlayer::set_rate`]).
+    pub rate: Rational,
+    /// Playing backwards, the active player's frame on screen is more
+    /// than a frame after the clock's time ([`PlayerSnapshot::behind`]).
+    pub behind: bool,
 }
 
 /// The run whose frames a side shows, as it was when they landed: its
@@ -210,7 +224,7 @@ struct Side {
     /// The media whose file it has open.
     media: Option<MediaId>,
     /// The run it shows, as the active side, or waits at the first frame
-    /// of: never a run it has left.
+    /// of (playing backwards, the last): never a run it has left.
     run: Option<usize>,
     /// The frames it shows: its run's, once its seek to it has landed.
     shown: Option<ShownRun>,
@@ -268,6 +282,8 @@ struct SeqUi {
     events: Vec<SequenceEvent>,
     /// The sound's output, once `audio-mix` has opened it.
     output: Option<Arc<Output>>,
+    /// The rate it plays at.
+    rate: Rational,
 }
 
 impl SeqUi {
@@ -284,6 +300,26 @@ impl SeqUi {
     fn from(&self, r: usize) -> Option<Time> {
         let first = self.runs.get(r)?.first;
         self.plan.as_ref()?.sequence_time(first).ok()
+    }
+
+    /// Run `r`'s last frame's time.
+    fn last_of(&self, r: usize) -> Option<Time> {
+        let end = self.runs.get(r)?.end;
+        self.plan.as_ref()?.sequence_time(end.checked_sub(1)?).ok()
+    }
+
+    /// Where a player waits for run `r`, and the playhead crosses into
+    /// it: its first frame, or playing backwards its last.
+    fn entry(&self, r: usize) -> Option<Time> {
+        if self.backwards() {
+            self.last_of(r)
+        } else {
+            self.from(r)
+        }
+    }
+
+    fn backwards(&self) -> bool {
+        !self.rate.is_positive()
     }
 
     /// The run of the sequence's frame at `t`.
@@ -420,6 +456,7 @@ impl SequencePlayer {
                 prepare_at_the_cut: false,
                 events: Vec::new(),
                 output: None,
+                rate: Rational::ONE,
             }),
         })
     }
@@ -612,6 +649,55 @@ impl SequencePlayer {
         }
         ui.offline.clear();
         ui.mix = None;
+        self.rate_with(ui, Rational::ONE, now);
+    }
+
+    /// Play at `rate` from now on: one of
+    /// [`RATES`](spherecut_core::clock::RATES), negative backwards (see
+    /// the module docs), playing or paused as before. False, changing
+    /// nothing, for a rate not listed. Seeks and steps keep it; a
+    /// [`close_at`](Self::close_at) sets it back to 1. Never waits.
+    pub fn set_rate_at(&self, rate: Rational, now: Instant) -> bool {
+        let Ok(mut ui) = self.ui.try_borrow_mut() else {
+            return false;
+        };
+        is_rate(rate) && self.rate_with(&mut ui, rate, now)
+    }
+
+    pub fn set_rate(&self, rate: Rational) -> bool {
+        self.set_rate_at(rate, Instant::now())
+    }
+
+    /// The rate it plays at: 1 while the state is in use. Never waits.
+    pub fn rate(&self) -> Rational {
+        self.ui.try_borrow().map_or(Rational::ONE, |ui| ui.rate)
+    }
+
+    fn rate_with(&self, ui: &mut SeqUi, rate: Rational, now: Instant) -> bool {
+        if ui.rate == rate {
+            return true;
+        }
+        if !self.master.set_rate(rate, now) {
+            return false;
+        }
+        let turned = ui.rate.is_positive() != rate.is_positive();
+        ui.rate = rate;
+        ui.ahead = None;
+        if !rate.is_positive() {
+            ui.at_end = false;
+        }
+        for p in &self.players {
+            p.follow_rate(rate);
+        }
+        // The other player waits for the run the new direction reaches.
+        if turned {
+            for (i, side) in ui.sides.iter_mut().enumerate() {
+                if ui.active != Some(i) {
+                    side.run = None;
+                }
+            }
+        }
+        true
     }
 
     /// `t` held to the plan's frames: its start to its last frame's time.
@@ -776,12 +862,12 @@ impl SequencePlayer {
     }
 
     /// The playhead moved, playing, into run `run`: the side waiting at
-    /// its first frame takes the sequence's clock, at once if it has
-    /// landed, else holding the clock at the run's first frame until it
-    /// does; with none, the run is seeked to. A gap or an offline clip
-    /// plays on the sequence's own clock.
+    /// its first frame (playing backwards, its last) takes the sequence's
+    /// clock, at once if it has landed, else holding the clock there
+    /// until it does; with none, the run is seeked to. A gap or an
+    /// offline clip plays on the sequence's own clock.
     fn cross(&self, ui: &mut SeqUi, run: usize, now: Instant) {
-        let Some(from) = ui.from(run) else {
+        let Some(from) = ui.entry(run) else {
             return;
         };
         let offset = match ui.shot(run) {
@@ -812,15 +898,20 @@ impl SequencePlayer {
     }
 
     /// The first run after the one under the playhead that shows a clip
-    /// whose file can open.
+    /// whose file can open; playing backwards, the first before it.
     fn next_clip_run(ui: &SeqUi) -> Option<usize> {
-        (ui.cur + 1..ui.runs.len()).find(|&r| ui.playable(r))
+        if ui.backwards() {
+            (0..ui.cur).rev().find(|&r| ui.playable(r))
+        } else {
+            (ui.cur + 1..ui.runs.len()).find(|&r| ui.playable(r))
+        }
     }
 
     /// Seek a side that is not active to the first frame of the next run
-    /// that shows a clip, opening its file if the side hasn't it open,
-    /// once the active side has landed: the player that finished goes on
-    /// to the run after the next.
+    /// that shows a clip (playing backwards, the last frame of the run
+    /// before), opening its file if the side hasn't it open, once the
+    /// active side has landed: the player that finished goes on to the
+    /// run after the next.
     fn prepare(&self, ui: &mut SeqUi, now: Instant) {
         if ui.prepare_at_the_cut {
             return;
@@ -834,7 +925,7 @@ impl SequencePlayer {
         if ui.active.is_some_and(|a| !self.players[a].landed()) {
             return;
         }
-        let (Some(RunShot::Clip { media, offset }), Some(from)) = (ui.shot(next), ui.from(next))
+        let (Some(RunShot::Clip { media, offset }), Some(from)) = (ui.shot(next), ui.entry(next))
         else {
             return;
         };
@@ -909,6 +1000,24 @@ impl SequencePlayer {
         {
             ui.aim = ui.plan.as_ref().map(|p| p.frame_at(last));
             self.go_to(ui, run, last, SeekMode::Exact, now);
+        }
+    }
+
+    /// Playing backwards reached the start: paused on the first frame.
+    fn stop_at_start(&self, ui: &mut SeqUi, start: Time, now: Instant) {
+        if let Some(a) = ui.active {
+            self.players[a].pause_at(now);
+        }
+        self.master.pause(now);
+        self.master.set(start, now);
+        ui.want_play = false;
+        ui.ahead = None;
+        ui.events.push(SequenceEvent::Ended);
+        if let Some(run) = ui.run_at(start)
+            && run != ui.cur
+        {
+            ui.aim = Some(0);
+            self.go_to(ui, run, start, SeekMode::Exact, now);
         }
     }
 
@@ -1026,16 +1135,23 @@ impl SequencePlayer {
             )
         };
         let mut t = self.present_time(ui, now);
-        if self.master.is_running() && t >= end {
+        let back = ui.backwards();
+        if self.master.is_running() && !back && t >= end {
             self.end(ui, last, now);
             t = last;
+        }
+        if self.master.is_running() && back && t < start {
+            self.stop_at_start(ui, start, now);
+            t = start;
         }
         let t = t.max(start);
         let n = ui.plan.as_ref()?.frame_at(t);
         let run = run_of(&ui.runs, n);
-        // Playing on into a later run is a cut. A frame outside the run
-        // otherwise (a keyframe seek's landing) is put right below.
-        let (t, n) = if run > ui.cur && self.master.is_running() {
+        // Playing on into a later run is a cut, and playing backwards into
+        // an earlier one. A frame outside the run otherwise (a keyframe
+        // seek's landing) is put right below.
+        let onto = if back { run < ui.cur } else { run > ui.cur };
+        let (t, n) = if onto && self.master.is_running() {
             self.cross(ui, run, now);
             if self.master.is_running() {
                 (t, n)
@@ -1172,14 +1288,16 @@ impl SequencePlayer {
             return;
         };
         ui.want_play = true;
-        if ui.at_end {
+        let back = ui.backwards();
+        if ui.at_end && !back {
             ui.at_end = false;
             ui.aim = Some(0);
             self.go_to(ui, 0, start, SeekMode::Exact, now);
             return;
         }
+        ui.at_end = false;
         match ui.active {
-            Some(a) if self.players[a].at_end() => {
+            Some(a) if !back && self.players[a].at_end() => {
                 let t = self.master.time_at(now);
                 self.go_to(ui, ui.cur, t, SeekMode::Exact, now);
             }
@@ -1310,12 +1428,17 @@ impl SequencePlayer {
             frame: ui.as_ref().and_then(|u| u.shown_frame),
             clip: ui.as_ref().and_then(|u| u.shown_clip),
             active: ui.as_ref().and_then(|u| u.active),
-            players,
             audio: ui
                 .as_ref()
                 .and_then(|u| u.output.as_ref())
                 .map(|o| o.stats()),
             fresh: fresh && ui.is_some(),
+            rate: ui.as_ref().map_or(Rational::ONE, |u| u.rate),
+            behind: ui
+                .as_ref()
+                .and_then(|u| u.active)
+                .is_some_and(|a| players[a].behind),
+            players,
         }
     }
 

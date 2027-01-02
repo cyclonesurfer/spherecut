@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use spherecut_audio::{AudioClock, FakeAudioDevice, FakeConfig, OutputKind, OutputStats, Played};
-use spherecut_core::{Clock, FrameRate, Rounding, SystemClock, Time};
+use spherecut_core::{Clock, FrameRate, Rational, Rounding, SystemClock, Time};
 use spherecut_media::backend::SeekMode;
 use spherecut_playback::{
     AudioDevice, CacheBudget, DecoderPreference, DeviceAudio, PREROLL_AUDIO, PREROLL_LIMIT,
@@ -401,6 +401,82 @@ fn a_seek_restarts_the_audio_at_its_sample_and_the_video_at_its_frame() {
         assert_eq!(rig.output_stats().fallbacks, 0);
         rig.finish();
     }
+}
+
+/// Off 1 (M5.7) the sound is muted, its clock paused, and the video runs
+/// at the rate on the player's own clock, the frame due at each present
+/// (2, then ½); back at 1 the sound starts at the sample of the time
+/// reached, the clock shows that time as it is heard, and the video
+/// follows the sound again, every callback in sync.
+#[test]
+fn off_1_the_sound_is_muted_and_back_at_1_it_plays_in_sync_from_the_time_reached() {
+    let rate = 48_000;
+    let mut rig = Rig::new(FrameRate::FPS_29_97, rate, 20);
+    rig.player.play_at(rig.t);
+    // The clock's time at the rig's instant: the last present was for a
+    // refresh on (the presenter's latency).
+    let refresh = REFRESH.as_secs_f64();
+    let mut last = rig
+        .run_for(Duration::from_secs(1))
+        .last()
+        .unwrap()
+        .time
+        .to_secs_f64();
+    let mut at = last - refresh;
+    let heard = |rig: &Rig, from: usize| {
+        rig.dev.played()[from..]
+            .iter()
+            .filter(|p| p.rendered.from.is_some())
+            .count()
+    };
+    assert!(heard(&rig, 0) > 0, "nothing was heard at 1");
+    let off = rig.dev.played().len();
+    for r in [Rational::from_integer(2), Rational::new(1, 2).unwrap()] {
+        assert!(rig.player.set_rate_at(r, rig.t));
+        let seen = rig.run_for(Duration::from_millis(500));
+        assert!(!rig.clock.is_running(), "the sound's clock runs at {r:?}");
+        // The time presented for moves on at the rate, from where the
+        // change was made, a refresh ahead; slower, it holds at the last
+        // until the clock catches up.
+        for (n, s) in seen.iter().enumerate() {
+            let want = (at + refresh * (n + 2) as f64 * r.to_f64()).max(last);
+            assert!(
+                (s.time.to_secs_f64() - want).abs() < 1e-6,
+                "{r:?}: {:?} presented, {want} due",
+                s.time
+            );
+            last = s.time.to_secs_f64();
+        }
+        at += refresh * seen.len() as f64 * r.to_f64();
+    }
+    assert_eq!(heard(&rig, off), 0, "sound was heard off 1");
+    assert!(rig.dev.played().len() > off + 40, "the device stopped");
+    let back = rig.dev.played().len();
+    assert!(rig.player.set_rate_at(Rational::ONE, rig.t));
+    let first = rig.until_heard(back);
+    let sample = (at * f64::from(rate)).round() as i64;
+    let from = first.rendered.from.unwrap();
+    assert!(
+        (from - sample).abs() <= 1,
+        "sample {from} first, {sample} due"
+    );
+    let shown = rig.clock.time_at(first.heard).to_secs_f64();
+    assert!(
+        (shown - at).abs() <= 0.5 / f64::from(rate) + 1e-6,
+        "{shown} shown as the first sample is heard, {at} reached"
+    );
+    let checked = rig.checked;
+    let before = rig.shown;
+    rig.run_for(Duration::from_secs(1));
+    assert!(
+        rig.checked > checked + 40,
+        "{} callbacks checked",
+        rig.checked - checked
+    );
+    assert!(rig.shown >= before + 28, "{} to {}", before, rig.shown);
+    let stats = rig.output_stats();
+    assert_eq!(stats.fallbacks, 0);
+    rig.finish();
 }
 
 #[test]

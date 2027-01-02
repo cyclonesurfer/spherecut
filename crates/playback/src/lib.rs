@@ -29,6 +29,7 @@ pub mod decoder;
 pub mod lock;
 pub mod perf;
 pub mod player;
+mod rate;
 pub mod sequence;
 mod shared;
 pub mod slots;

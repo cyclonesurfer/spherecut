@@ -30,7 +30,9 @@ use spherecut_media::backend::{
 };
 use spherecut_media::mp4::TrackTiming;
 use spherecut_media::probe::{ProbeError, ProbeReport};
-use spherecut_playback::lock::{pairs_ahead, pick_pair, show_pair, show_pair_over};
+use spherecut_playback::lock::{
+    ends_after, pairs_ahead, pick_pair, pick_pair_back, show_pair, show_pair_over,
+};
 use spherecut_playback::{
     CacheBudget, Counter, DecoderPreference, LockSpec, LockStatus, LockTest, PREROLL_FRAMES,
     PerfStats, Player, PlayerConfig, Presented, SlotFrame, SlotState, SlotView, Stage,
@@ -344,6 +346,56 @@ fn pick_pair_takes_the_largest_common_time() {
         run(256, true, pick_pair, GiveBack::Always),
     );
     assert!(down.to_string().contains("gave back"), "{down}");
+}
+
+/// Backwards (M5.7), `pick_pair_back` takes the smallest time both
+/// members hold whose frame ends after the clock: the pair holding it,
+/// else the nearest after it, never one before it. The forward pick
+/// between two pairs takes the earlier, which the clock going back has
+/// not reached: the contrast. A frame of no duration lasts as long as the
+/// fallback `ends_after` is given.
+#[test]
+fn pick_pair_back_takes_the_smallest_common_time_ending_after_the_clock() {
+    let view = |index: usize, stream: usize, k: i64| SlotView {
+        index,
+        state: SlotState::Ready,
+        word: index as u64,
+        frame: SlotFrame {
+            stream,
+            epoch: 1,
+            time: at(k),
+            pts: k,
+            run: 0,
+            seq: 0,
+            duration: Some(RATE.frame_duration()),
+        },
+    };
+    // Both hold 2, 5 and 7; stream 0 holds 4 alone and stream 1 holds 6.
+    let views = [
+        view(0, 0, 2),
+        view(1, 1, 2),
+        view(2, 0, 5),
+        view(3, 1, 5),
+        view(4, 0, 7),
+        view(5, 1, 7),
+        view(6, 0, 4),
+        view(7, 1, 6),
+    ];
+    let pair = |p: Option<[SlotView; 2]>| p.map(|p| [p[0].frame.pts, p[1].frame.pts]);
+    let back = |t: Time| pair(pick_pair_back(&views, [0, 1], 1, t));
+    // Half way through frame k.
+    let half = |k: i64| Time(Rational::new(2 * k + 1, 60).unwrap());
+    assert_eq!(back(half(5)), Some([5, 5]));
+    assert_eq!(back(half(3)), Some([5, 5]));
+    assert_eq!(back(at(7)), Some([7, 7]));
+    assert_eq!(back(half(1)), Some([2, 2]));
+    assert_eq!(back(at(8)), None);
+    assert_eq!(pair(pick_pair(&views, [0, 1], 1, half(3))), Some([2, 2]));
+    let mut none = view(8, 0, 3);
+    none.frame.duration = None;
+    assert!(ends_after(&none, half(3), Some(RATE.frame_duration())));
+    assert!(!ends_after(&none, half(3), None));
+    assert!(!ends_after(&none, at(4), Some(RATE.frame_duration())));
 }
 
 /// A player of `backend` on a paused `ManualClock`, decoding in software

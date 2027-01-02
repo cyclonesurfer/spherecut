@@ -40,6 +40,22 @@
 //! locked or not), and how far the running clock is past the end of a
 //! locked pair on screen (`pair_wait`).
 //!
+//! **Rates** (M5.7, D124): [`Player::set_rate`] plays fast (2, 4 and 8),
+//! slowly (½ and ¼) and backwards at each, as the clock does
+//! ([`spherecut_core::clock::RATES`]). Fast, the decoder catches up as
+//! it does at 1 when it falls behind, and the frames a present passes
+//! over for the rate alone count as skipped, not dropped. Backwards, the
+//! workers decode the stretches before the playhead and the upload
+//! thread uploads the frames before the one shown; the presenter shows
+//! the frame holding the clock's time, or while that one is not made
+//! yet the nearest after it (never one before it, which the clock has
+//! not come back to), and says when the frame on screen is more than a
+//! frame after the clock ([`PlayerSnapshot::behind`]): reverse plays at
+//! what the decoder reaches. It stops at the start, or a looping span
+//! goes on from its last frame. A file with sound is muted at every
+//! rate but 1 (its clock paused, the video on the player's own clock at
+//! the rate), and at 1 again its sound starts from the time reached.
+//!
 //! **Steps** of one frame either way are instant when the slots hold the
 //! frame next to the one shown in its run (which the upload thread sees
 //! to while paused): it is shown at once, so a second step before the
@@ -57,6 +73,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use spherecut_core::clock::is_rate;
 use spherecut_core::{Clock, Rational, StopSource, StopToken, Time, may_block};
 use spherecut_media::MediaError;
 use spherecut_media::backend::{
@@ -71,7 +88,10 @@ use crate::audio::{AudioOutput, AudioOutputFactory, PREROLL_AUDIO, PREROLL_LIMIT
 use crate::budget::{AUTO_MIN, AutoBudget, CacheBudget, read_auto_budget};
 use crate::cache::{CacheStats, FrameCache};
 use crate::decoder::{DecoderPreference, HwPromise, HwSupport};
-use crate::lock::{LockSnapshot, LockSpec, LockStatus, LockTest, pick_pair, show_pair_over};
+use crate::lock::{
+    LockSnapshot, LockSpec, LockStatus, LockTest, ends_after, pick_pair, pick_pair_back,
+    shortest_duration, show_pair_over,
+};
 use crate::perf::{Counter, MemoryStats, PerfSnapshot, PerfStats, Stage};
 use crate::shared::{
     BudgetStatus, Command, Place, Repaint, Request, Shared, Status, StreamStatus, Want, av_offset,
@@ -408,6 +428,11 @@ pub struct PlayerSnapshot {
     /// Whether what the threads report was read now; false when its lock
     /// was taken, and it is the copy from before.
     pub fresh: bool,
+    /// The rate it plays at ([`Player::set_rate`]).
+    pub rate: Rational,
+    /// Playing backwards, the frame on screen is more than a frame after
+    /// the clock's time: the decoder hasn't reached back to it.
+    pub behind: bool,
 }
 
 impl Default for PlayerSnapshot {
@@ -432,6 +457,8 @@ impl Default for PlayerSnapshot {
             memory: None,
             lock: None,
             fresh: false,
+            rate: Rational::ONE,
+            behind: false,
         }
     }
 }
@@ -605,6 +632,13 @@ struct Ui {
     /// sequence's player ([`Player::present_for`]), in place of the
     /// clock's time plus the latency and the A/V offset.
     pick: Option<Time>,
+    /// The rate it plays at, and the direction the cache was last given
+    /// (true backwards), `None` while its lock was busy.
+    rate: Rational,
+    reverse_given: Option<bool>,
+    /// Playing backwards, the frame on screen is more than a frame after
+    /// the clock's time.
+    behind: bool,
 }
 
 impl Ui {
@@ -635,7 +669,9 @@ impl Ui {
         let (Some(interval), Some(d)) = (self.median_interval(), duration) else {
             return 0;
         };
-        let frame = f64::from(ms(d));
+        // At another rate a frame lasts its duration over the rate's size
+        // on screen: at 4x, a 30 fps clip shows 120 frames a second.
+        let frame = f64::from(ms(d)) / self.rate.to_f64().abs().max(f64::MIN_POSITIVE);
         if frame <= 0.0 {
             return 0;
         }
@@ -759,6 +795,7 @@ impl Player {
             old_preroll: AtomicBool::new(false),
             target: AtomicU64::new(0),
             playing: AtomicBool::new(false),
+            reverse: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
             open_lock: Mutex::new(()),
             hw: Mutex::new(parts.hw),
@@ -847,18 +884,23 @@ impl Player {
                 snapshot: PlayerSnapshot::default(),
                 snapshot_epoch: 0,
                 pick: None,
+                rate: Rational::ONE,
+                reverse_given: None,
+                behind: false,
             }),
         })
     }
 
-    /// Open `path`'s best video stream, paused at its first frame.
+    /// Open `path`'s best video stream, paused at its first frame, at
+    /// rate 1.
     pub fn open(&self, path: PathBuf) {
         self.open_streams(path, vec![None]);
     }
 
     /// Open these video streams of `path`, by their indices in the file
-    /// (`None` for the best), paused at their first frames.
+    /// (`None` for the best), paused at their first frames, at rate 1.
     pub fn open_streams(&self, path: PathBuf, streams: Vec<Option<usize>>) {
+        self.reset_rate();
         self.open_with(path, streams, None, Time::ZERO);
     }
 
@@ -881,13 +923,14 @@ impl Player {
     /// a lens, the pair unlocks (`LockRefused` with `"slots"`) and shows
     /// as unlocked streams do, each lens's frame as it comes.
     pub fn open_locked(&self, path: PathBuf, streams: [usize; 2], lock: LockSpec) {
+        self.reset_rate();
         self.open_with(path, streams.map(Some).to_vec(), Some(lock), Time::ZERO);
     }
 
     /// Open `streams` of `path`, locked as a pair by `lock` if given,
     /// paused at the frame shown at `at` instead of the first: for a
     /// sequence's player, which opens a file at a cut's frame, with no
-    /// seek to the first frame on the way.
+    /// seek to the first frame on the way, and keeps the sequence's rate.
     pub(crate) fn open_at(
         &self,
         path: PathBuf,
@@ -976,8 +1019,9 @@ impl Player {
 
     /// Close the open file: its threads stopped, its audio's among them,
     /// nothing shown, and the player [`PlayState::Empty`] until the next
-    /// open. Never waits.
+    /// open, at rate 1. Never waits.
     pub fn close(&self) {
+        self.reset_rate();
         let now = Instant::now();
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
             return;
@@ -1086,7 +1130,10 @@ impl Player {
         let past = ui
             .span
             .filter(|s| ui.target.is_none() && ui.clock.time_at(now) >= s.end);
-        if ui.at_end || past.is_some() {
+        if !ui.rate.is_positive() {
+            // Backwards from the end is where reverse starts.
+            ui.at_end = false;
+        } else if ui.at_end || past.is_some() {
             let start = ui.span.map_or(Time::ZERO, |s| s.start);
             self.seek_with(&mut ui, start, SeekMode::Exact, now);
         }
@@ -1126,8 +1173,101 @@ impl Player {
     fn pause_ui(shared: &Shared, ui: &mut Ui, now: Instant) {
         ui.want_play = false;
         ui.preroll = false;
+        ui.behind = false;
         shared.playing.store(false, Ordering::Release);
         ui.clock.pause(now);
+    }
+
+    /// Play at `rate` from now on: one of
+    /// [`RATES`](spherecut_core::clock::RATES), negative backwards (see
+    /// the module docs), playing or paused as before. False, changing
+    /// nothing, for a rate not listed or one the clock refuses (a
+    /// player built on an audio clock of its own). Seeks and steps keep
+    /// the rate; an open and a close set it back to 1. Never waits.
+    pub fn set_rate(&self, rate: Rational) -> bool {
+        self.set_rate_at(rate, Instant::now())
+    }
+
+    /// [`set_rate`](Self::set_rate) at the instant `now`.
+    pub fn set_rate_at(&self, rate: Rational, now: Instant) -> bool {
+        let Ok(mut ui) = self.ui.try_borrow_mut() else {
+            return false;
+        };
+        if !is_rate(rate) {
+            return false;
+        }
+        if ui.rate != rate && !ui.clock.set_rate(rate, now) {
+            return false;
+        }
+        self.follow(&mut ui, rate);
+        true
+    }
+
+    /// The rate it plays at ([`set_rate`](Self::set_rate)): 1 while the
+    /// state is in use. Never waits.
+    pub fn rate(&self) -> Rational {
+        self.ui.try_borrow().map_or(Rational::ONE, |ui| ui.rate)
+    }
+
+    /// Play at `rate` as its clock does already: for a sequence's
+    /// players, whose clocks are views of the sequence's, which the
+    /// sequence sets. Never waits.
+    pub(crate) fn follow_rate(&self, rate: Rational) {
+        if let Ok(mut ui) = self.ui.try_borrow_mut() {
+            self.follow(&mut ui, rate);
+        }
+    }
+
+    /// Rate 1 again, on the player's own clock: at an open or a close.
+    fn reset_rate(&self) {
+        let Ok(mut ui) = self.ui.try_borrow_mut() else {
+            return;
+        };
+        if ui.rate != Rational::ONE {
+            let now = Instant::now();
+            ui.clock.set_rate(Rational::ONE, now);
+            self.base_clock.set_rate(Rational::ONE, now);
+            self.follow(&mut ui, Rational::ONE);
+        }
+    }
+
+    /// The presenter, the workers, the upload thread and the cache go by
+    /// `rate` from now on.
+    fn follow(&self, ui: &mut Ui, rate: Rational) {
+        // The time read a latency ahead moves at the rate: slowing down
+        // it would fall back, which the last read holds off (a frame on
+        // screen never goes back for a change of speed), unless the
+        // direction turns.
+        if ui.rate.is_positive() != rate.is_positive() {
+            ui.ahead = None;
+        }
+        ui.rate = rate;
+        ui.span_prev = None;
+        ui.behind = false;
+        let reverse = !rate.is_positive();
+        if reverse {
+            ui.at_end = false;
+        }
+        self.shared.reverse.store(reverse, Ordering::Release);
+        self.give_direction(ui);
+        self.shared.cache.notify();
+        self.shared.repaint();
+    }
+
+    /// Give the cache the direction of play, if its lock is free; busy,
+    /// the next present tries again.
+    fn give_direction(&self, ui: &mut Ui) {
+        let reverse = !ui.rate.is_positive();
+        if ui.reverse_given != Some(reverse) {
+            ui.reverse_given = self
+                .shared
+                .cache
+                .try_set_reverse(reverse)
+                .then_some(reverse);
+            if ui.reverse_given.is_none() {
+                self.shared.repaint();
+            }
+        }
     }
 
     /// Show the frame at `at`: [`SeekMode::Exact`], or the keyframe a seek
@@ -1324,6 +1464,7 @@ impl Player {
             ui.intervals.push_back(interval);
         }
         self.unpair(ui);
+        self.give_direction(ui);
         self.read_status(ui);
         if ui.view_epoch != ui.epoch || ui.path.is_none() {
             return None;
@@ -1429,7 +1570,18 @@ impl Player {
             }
             let t = at(ui);
             changed |= self.pick(ui, t, now);
-            self.check_end(ui, t, now);
+            if ui.rate.is_positive() {
+                self.check_end(ui, t, now);
+            } else {
+                ui.behind = ui.clock.is_running()
+                    && ui.shown.first().and_then(|s| s.as_ref()).is_some_and(|s| {
+                        let f = s.view.frame;
+                        f.duration
+                            .and_then(|d| t.checked_add(d).ok())
+                            .is_some_and(|late| f.time > late)
+                    });
+                self.check_start(ui, t, now);
+            }
         }
         let t = at(ui);
         let running = ui.clock.is_running();
@@ -1611,6 +1763,10 @@ impl Player {
             }
             ui.clock = clock;
             ui.audio = Some(audio.clone());
+            // At another rate, video goes on at it, the sound muted.
+            if ui.rate != Rational::ONE {
+                ui.clock.set_rate(ui.rate, now);
+            }
         }
     }
 
@@ -1691,6 +1847,9 @@ impl Player {
             preroll_need(active, n)
         };
         let views = self.shared.slots.views();
+        if !ui.rate.is_positive() {
+            return self.video_ready_back(ui, &views, need);
+        }
         ui.shown.iter().enumerate().all(|(i, shown)| {
             let Some(shown) = shown else {
                 return true;
@@ -1728,24 +1887,81 @@ impl Player {
         })
     }
 
+    /// [`video_ready`](Self::video_ready) playing backwards: `need` frames
+    /// before the one on screen, following on back from it, or as many as
+    /// reach the stream's first frame.
+    fn video_ready_back(&self, ui: &Ui, views: &[SlotView], need: usize) -> bool {
+        ui.shown.iter().enumerate().all(|(i, shown)| {
+            let Some(shown) = shown else {
+                return true;
+            };
+            if ui.view.get(i).is_some_and(|v| v.error) {
+                return true;
+            }
+            let mut back: Vec<SlotFrame> = views
+                .iter()
+                .filter(|v| {
+                    v.state == SlotState::Ready
+                        && v.frame.epoch == ui.epoch
+                        && v.frame.stream == i
+                        && v.frame.time < shown.view.frame.time
+                })
+                .map(|v| v.frame)
+                .collect();
+            back.sort_by_key(|f| std::cmp::Reverse(f.time));
+            let mut first = shown.view.frame;
+            let mut have = 0;
+            for f in back {
+                if have == need || frames_between(&Place::of_slot(&f), &Place::of_slot(&first)) > 0
+                {
+                    break;
+                }
+                first = f;
+                have += 1;
+            }
+            have == need || first.time <= Time::ZERO
+        })
+    }
+
     /// Show each stream's latest Ready frame at or before `t`, or a
     /// locked group's pair at the largest time at or before it that both
     /// members hold ([`pick_pair`]), both frames or neither: a pair that
     /// can't show leaves the one on screen up. Whether a frame changed.
+    /// Backwards it is the earliest frame that ends after `t`
+    /// ([`ends_after`], [`pick_pair_back`]): the frame holding `t`, or the
+    /// nearest after it while that one is not made yet, never one the
+    /// clock has not come back to.
     fn pick(&self, ui: &mut Ui, t: Time, now: Instant) -> bool {
         let views = self.shared.slots.views();
         let count = ui.painted;
+        let back = !ui.rate.is_positive();
         if let Some(members) = ui.locked() {
-            return pick_pair(&views, members, ui.epoch, t)
+            let pair = if back {
+                pick_pair_back(&views, members, ui.epoch, t)
+            } else {
+                pick_pair(&views, members, ui.epoch, t)
+            };
+            return pair
                 .and_then(|pair| self.show_locked(ui, members, &pair, now, count))
                 .unwrap_or(false);
         }
         let mut changed = false;
         for i in 0..ui.shown.len() {
-            let best = views
-                .iter()
-                .filter(|v| v.frame.epoch == ui.epoch && v.frame.stream == i && v.frame.time <= t)
-                .max_by_key(|v| v.frame.time);
+            let ours = |v: &&SlotView| v.frame.epoch == ui.epoch && v.frame.stream == i;
+            let best = if back {
+                let fallback = shortest_duration(&views, i, ui.epoch);
+                views
+                    .iter()
+                    .filter(ours)
+                    .filter(|v| ends_after(v, t, fallback))
+                    .min_by_key(|v| v.frame.time)
+            } else {
+                views
+                    .iter()
+                    .filter(ours)
+                    .filter(|v| v.frame.time <= t)
+                    .max_by_key(|v| v.frame.time)
+            };
             if let Some(v) = best {
                 changed |= self.show(ui, i, v, now, count);
             }
@@ -1788,12 +2004,17 @@ impl Player {
             slots.unshow(b.index, b.word);
         }
         let running = ui.clock.is_running();
-        if count
-            && running
-            && let Some(b) = before
-            && view.frame.time > b.frame.time
-        {
-            let passed = frames_between(&Place::of_slot(&b.frame), &Place::of_slot(&view.frame));
+        // Frames passed over in the direction of play.
+        let passed = before.filter(|_| count && running).and_then(|b| {
+            let (from, to) = if ui.rate.is_positive() {
+                (b.frame, view.frame)
+            } else {
+                (view.frame, b.frame)
+            };
+            (to.time > from.time)
+                .then(|| frames_between(&Place::of_slot(&from), &Place::of_slot(&to)))
+        });
+        if let (Some(passed), Some(b)) = (passed, before) {
             let skipped = passed.min(ui.cadence(b.frame.duration.or(view.frame.duration)));
             perf.add(Counter::Skipped, skipped);
             perf.add(Counter::Dropped, passed - skipped);
@@ -1949,6 +2170,34 @@ impl Player {
         ui.clock.set(before, now);
         ui.span_prev = None;
         ui.at_end = true;
+        self.shared.event(PlayerEvent::Ended);
+    }
+
+    /// Playing backwards, stop at the start, the span's or the source's,
+    /// once the clock passes it, on the first frame; or with a looping
+    /// span, go on from its last frame.
+    fn check_start(&self, ui: &mut Ui, t: Time, now: Instant) {
+        if !ui.clock.is_running() {
+            return;
+        }
+        let start = ui.span.map_or(Time::ZERO, |s| s.start);
+        if t >= start {
+            return;
+        }
+        if let Some(span) = ui.span.filter(|s| s.looping && s.end > s.start) {
+            let last = span
+                .end
+                .checked_sub(Time::seconds(
+                    Rational::new(1, 1_000_000_000).unwrap_or(Rational::ZERO),
+                ))
+                .unwrap_or(span.start)
+                .max(span.start);
+            self.seek_with(ui, last, SeekMode::Exact, now);
+            return;
+        }
+        Self::pause_ui(&self.shared, ui, now);
+        ui.clock.set(start, now);
+        ui.span_prev = None;
         self.shared.event(PlayerEvent::Ended);
     }
 
@@ -2167,6 +2416,8 @@ impl Player {
         s.playing = ui.clock.is_running();
         s.want_play = ui.want_play;
         s.at_end = ui.at_end;
+        s.rate = ui.rate;
+        s.behind = ui.behind;
         s.clock = ui.clock.time_at(now);
         s.shown = ui
             .shown

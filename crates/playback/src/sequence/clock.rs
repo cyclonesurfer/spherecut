@@ -7,7 +7,8 @@
 //! has an output, and that output's audio clock from then on, so that
 //! the DAC is the master across cuts as it is within one file. The switch
 //! is set once and read with an atomic load: every method returns at
-//! once, from any thread.
+//! once, from any thread. At a rate other than 1 (M5.7) it runs on the
+//! silent file's clock again, the sound paused ([`RatedClock`]).
 //!
 //! A [`ClipClock`] is the clock one of the two players is built on. While
 //! its player shows the clip under the playhead it is *attached*: it
@@ -28,6 +29,8 @@ use spherecut_audio::AudioClock;
 use spherecut_core::clock::SeqLock;
 use spherecut_core::{Clock, Rational, Time};
 
+use crate::rate::RatedClock;
+
 fn time_of(num: i64, den: i64) -> Time {
     Time(Rational::new(num, den).unwrap_or(Rational::ZERO))
 }
@@ -36,8 +39,9 @@ fn time_of(num: i64, den: i64) -> Time {
 pub(crate) struct Master {
     /// The clock a silent file plays on.
     base: Arc<dyn Clock>,
-    /// The sequence's sound's output's clock, once it has one.
-    audio: OnceLock<Arc<AudioClock>>,
+    /// The sequence's sound's output's clock, once it has one, with the
+    /// base for the rates other than 1.
+    audio: OnceLock<(Arc<AudioClock>, RatedClock)>,
 }
 
 impl Master {
@@ -50,7 +54,7 @@ impl Master {
 
     fn now(&self) -> &dyn Clock {
         match self.audio.get() {
-            Some(a) => a.as_ref(),
+            Some((_, rated)) => rated,
             None => self.base.as_ref(),
         }
     }
@@ -58,18 +62,29 @@ impl Master {
     /// Start the sound again from the time shown at `at`: a new epoch of
     /// the output's clock even when it is paused there already, so that
     /// the sound queued for a sequence that has since changed is dropped
-    /// ([`AudioClock::restart`]). Nothing with no output.
+    /// ([`AudioClock::restart`]). Nothing with no output. At a rate other
+    /// than 1 the output's clock is paused, and a new epoch there drops
+    /// the sound queued before the rate changed as well.
     pub fn restart(&self, at: Instant) {
-        if let Some(a) = self.audio.get() {
+        if let Some((a, _)) = self.audio.get() {
             a.restart(at);
         }
     }
 
     /// Follow `audio` from now on, from the time shown at `at`, playing
     /// if the clock played: the time moves over, as a file's player moves
-    /// it to its audio's clock. Only the first call counts.
+    /// it to its audio's clock; at a rate other than 1, the base runs on
+    /// and the sound waits, paused, for the rate to be 1. Only the first
+    /// call counts.
     pub fn adopt(&self, audio: Arc<AudioClock>, at: Instant) {
         if self.audio.get().is_some() {
+            return;
+        }
+        let shared: Arc<dyn Clock> = audio.clone();
+        let rate = self.base.rate();
+        if rate != Rational::ONE {
+            let rated = RatedClock::off_audio(shared, self.base.clone(), rate, at);
+            let _ = self.audio.set((audio, rated));
             return;
         }
         let running = self.base.is_running();
@@ -77,7 +92,8 @@ impl Master {
         if running {
             audio.play(at);
         }
-        if self.audio.set(audio).is_ok() {
+        let rated = RatedClock::new(shared, self.base.clone());
+        if self.audio.set((audio, rated)).is_ok() {
             self.base.pause(at);
         }
     }
@@ -111,6 +127,14 @@ impl Clock for Master {
 
     fn set(&self, time: Time, at: Instant) {
         self.now().set(time, at);
+    }
+
+    fn rate(&self) -> Rational {
+        self.now().rate()
+    }
+
+    fn set_rate(&self, rate: Rational, at: Instant) -> bool {
+        self.now().set_rate(rate, at)
     }
 }
 
@@ -204,6 +228,17 @@ impl Clock for ClipClock {
                 .set(time.checked_sub(offset).unwrap_or(time), at),
             None => self.detach(time),
         }
+    }
+
+    /// The sequence's: a clip's media moves as the sequence does.
+    fn rate(&self) -> Rational {
+        self.master.rate()
+    }
+
+    /// The sequence's, while attached; a detached clock never runs, and
+    /// takes no rate.
+    fn set_rate(&self, rate: Rational, at: Instant) -> bool {
+        self.offset().is_some() && self.master.set_rate(rate, at)
     }
 }
 
