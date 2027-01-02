@@ -1,0 +1,611 @@
+//! The timeline's thumbnails and waveforms (m5-plan 6.1, M5.5, D125).
+//!
+//! For each media file a clip of the sequence uses, a job of its own
+//! ([`crate::jobs`]) makes a [`Peek`]: a small picture at each of up to
+//! [`THUMBS`] times spread over the file, and the peaks of its first
+//! audio stream, [`WAVE_RATE`] a second. The job first looks in the
+//! config folder's cache ([`root_for`]), keyed by the file's path, its
+//! fingerprint and its video stream, and writes what it made there. The
+//! pane draws a clip's pictures at its two ends from the nearest times,
+//! and an audio clip's peaks under it; until its job is done a clip is
+//! drawn without them. The UI thread only polls, and at most [`RUNNING`]
+//! jobs run at once.
+//!
+//! A picture is the frame scaled down by nearest samples and turned to
+//! RGB by the stream's matrix and range, without its transfer: enough to
+//! tell shots apart. A pair of lenses shows as it is stored, side by side.
+
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::hash::{Hash, Hasher};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use spherecut_core::StopToken;
+use spherecut_core::project::{Media, Project};
+use spherecut_core::video::{ColorFamily, Range, VideoPlanes};
+use spherecut_media::backend::{
+    AudioOutFormat, AudioRequest, MediaBackend, NextAudio, SeekMode, SeekOutcome, VideoRequest,
+};
+
+use crate::jobs::{Job, Poll, Threads};
+
+/// A picture's size, in pixels: 2 : 1, as an equirect frame is.
+pub const THUMB_W: u32 = 64;
+pub const THUMB_H: u32 = 32;
+/// The most pictures a file gets, spread over it.
+pub const THUMBS: usize = 32;
+/// Peaks a second of audio.
+pub const WAVE_RATE: u32 = 50;
+/// The rate the audio is decoded at for its peaks.
+const AUDIO_RATE: u32 = 8000;
+/// Jobs that may run at once.
+pub const RUNNING: usize = 2;
+/// The cache file's first bytes, with its version.
+const MAGIC: &[u8; 8] = b"SCPEEK1\n";
+
+/// A file's pictures and peaks.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Peek {
+    /// Each picture's time in the file, in seconds, and its RGBA pixels,
+    /// [`THUMB_W`] × [`THUMB_H`], in time order.
+    pub thumbs: Vec<(f64, Vec<u8>)>,
+    /// The audio's largest absolute sample in each 1 / [`WAVE_RATE`] s
+    /// from clip time 0, 0 to 255; empty for a file without audio.
+    pub wave: Vec<u8>,
+}
+
+impl Peek {
+    /// The picture nearest `secs`, as its index.
+    pub fn nearest(&self, secs: f64) -> Option<usize> {
+        let k = self.thumbs.partition_point(|(t, _)| *t < secs);
+        let before = k.checked_sub(1);
+        match (before, self.thumbs.get(k)) {
+            (Some(b), Some((t, _))) if secs - self.thumbs[b].0 <= t - secs => Some(b),
+            (_, Some(_)) => Some(k),
+            (b, None) => b,
+        }
+    }
+
+    /// The pictures one above the other, for one texture.
+    pub fn sheet(&self) -> egui::ColorImage {
+        let rows = self.thumbs.len().max(1);
+        let mut pixels = Vec::with_capacity(rows * (THUMB_W * THUMB_H * 4) as usize);
+        for (_, rgba) in &self.thumbs {
+            pixels.extend_from_slice(rgba);
+        }
+        pixels.resize(rows * (THUMB_W * THUMB_H * 4) as usize, 0);
+        egui::ColorImage::from_rgba_unmultiplied(
+            [THUMB_W as usize, THUMB_H as usize * rows],
+            &pixels,
+        )
+    }
+}
+
+/// Where the cache is: `timeline` in spherecut's folder of the config
+/// home `var` gives, as [`crate::profile::root_for`] finds the stitch
+/// profiles' folder; none under `--smoke`.
+pub fn root_for(var: impl Fn(&str) -> Option<OsString>, smoke: bool) -> Option<PathBuf> {
+    if smoke {
+        return None;
+    }
+    Some(
+        spherecut_core::dirs::config_home_from(var)?
+            .join("spherecut")
+            .join("timeline"),
+    )
+}
+
+/// What the cache knows a file by.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Key {
+    path: PathBuf,
+    bytes: u64,
+    head: String,
+    stream: u32,
+}
+
+impl Key {
+    fn of(media: &Media) -> Key {
+        Key {
+            path: media.path.clone(),
+            bytes: media.fingerprint.bytes,
+            head: media.fingerprint.head.clone(),
+            stream: media.video.stream,
+        }
+    }
+
+    /// The cache file's name.
+    fn file_name(&self) -> String {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut h);
+        format!("{:016x}.peek", h.finish())
+    }
+}
+
+enum Entry {
+    /// Waiting for a free job.
+    Queued(Media),
+    Loading(Job<Result<Peek, String>>),
+    Ready {
+        peek: Arc<Peek>,
+        /// The sheet, once drawn.
+        texture: Option<egui::TextureHandle>,
+    },
+    /// The job failed; the clip is drawn without.
+    Failed(String),
+}
+
+impl std::fmt::Debug for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Entry::Queued(m) => write!(f, "Queued({})", m.path.display()),
+            Entry::Loading(_) => f.write_str("Loading"),
+            Entry::Ready { peek, texture } => write!(
+                f,
+                "Ready({} pictures, {} peaks, texture {})",
+                peek.thumbs.len(),
+                peek.wave.len(),
+                texture.is_some()
+            ),
+            Entry::Failed(why) => write!(f, "Failed({why})"),
+        }
+    }
+}
+
+/// The window's pictures and peaks, by file.
+#[derive(Debug)]
+pub struct Peeks {
+    backend: Arc<dyn MediaBackend>,
+    /// The cache's folder; none keeps nothing.
+    pub root: Option<PathBuf>,
+    entries: HashMap<Key, Entry>,
+    /// Set at shutdown: the jobs stop between frames.
+    stop: Arc<AtomicBool>,
+    threads: Threads,
+}
+
+impl Peeks {
+    pub fn new(backend: Arc<dyn MediaBackend>) -> Peeks {
+        Peeks {
+            backend,
+            root: None,
+            entries: HashMap::new(),
+            stop: Arc::new(AtomicBool::new(false)),
+            threads: Threads::default(),
+        }
+    }
+
+    /// Queue a job for each file of `project`'s sequence not yet asked
+    /// for, start queued jobs while fewer than [`RUNNING`] run, and take
+    /// in those done. Never waits.
+    pub fn poll(&mut self, project: &Project) {
+        let sequence = project.the_sequence();
+        for clip in sequence.tracks.iter().flat_map(|t| &t.clips) {
+            if let Some(m) = project.media_by_id(clip.media) {
+                self.entries
+                    .entry(Key::of(m))
+                    .or_insert_with(|| Entry::Queued(m.clone()));
+            }
+        }
+        let mut running = 0;
+        for entry in self.entries.values_mut() {
+            if let Entry::Loading(job) = entry {
+                match job.poll() {
+                    Poll::Pending => running += 1,
+                    Poll::Done(Ok(peek)) => {
+                        *entry = Entry::Ready {
+                            peek: Arc::new(peek),
+                            texture: None,
+                        };
+                    }
+                    Poll::Done(Err(why)) => *entry = Entry::Failed(why),
+                    Poll::Lost => *entry = Entry::Failed("its job ended without an answer".into()),
+                }
+            }
+        }
+        for (key, entry) in &mut self.entries {
+            if running >= RUNNING {
+                break;
+            }
+            if let Entry::Queued(media) = entry {
+                let (backend, root, stop) =
+                    (self.backend.clone(), self.root.clone(), self.stop.clone());
+                let (media, key) = (media.clone(), key.clone());
+                *entry = Entry::Loading(Job::spawn("timeline peek", move || {
+                    load_or_make(&*backend, root.as_deref(), &key, &media, &stop)
+                }));
+                running += 1;
+            }
+        }
+    }
+
+    /// `media`'s pictures and peaks, with the sheet's texture (made now
+    /// if need be), when its job is done.
+    pub fn get(
+        &mut self,
+        ctx: &egui::Context,
+        media: &Media,
+    ) -> Option<(Arc<Peek>, egui::TextureHandle)> {
+        let Some(Entry::Ready { peek, texture }) = self.entries.get_mut(&Key::of(media)) else {
+            return None;
+        };
+        let texture = texture.get_or_insert_with(|| {
+            ctx.load_texture(
+                format!("timeline peek {}", media.path.display()),
+                peek.sheet(),
+                egui::TextureOptions::LINEAR,
+            )
+        });
+        Some((peek.clone(), texture.clone()))
+    }
+
+    /// Whether every file asked for has its answer, or failed.
+    pub fn settled(&self) -> bool {
+        self.entries
+            .values()
+            .all(|e| matches!(e, Entry::Ready { .. } | Entry::Failed(_)))
+    }
+
+    /// Why `media`'s job failed, if it did.
+    pub fn failed(&self, media: &Media) -> Option<&str> {
+        match self.entries.get(&Key::of(media)) {
+            Some(Entry::Failed(why)) => Some(why),
+            _ => None,
+        }
+    }
+
+    /// Stop the jobs, for the window's close.
+    pub fn begin_shutdown(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+
+    /// The jobs' threads, to join once the window has gone.
+    pub fn take_threads(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        for (_, entry) in self.entries.drain() {
+            if let Entry::Loading(job) = entry {
+                self.threads.keep(job);
+            }
+        }
+        self.threads.take()
+    }
+}
+
+/// The cached peek of `key`, else one made and cached.
+fn load_or_make(
+    backend: &dyn MediaBackend,
+    root: Option<&Path>,
+    key: &Key,
+    media: &Media,
+    stop: &AtomicBool,
+) -> Result<Peek, String> {
+    let file = root.map(|r| r.join(key.file_name()));
+    if let Some(peek) = file.as_deref().and_then(|f| read(f).ok()) {
+        return Ok(peek);
+    }
+    let peek = make(backend, media, stop)?;
+    if let (Some(root), Some(file)) = (root, &file) {
+        // A cache that can't be written costs only the next open's time.
+        if let Err(e) = std::fs::create_dir_all(root).and_then(|()| write(file, &peek)) {
+            tracing::warn!(error = %e, file = %file.display(), "a timeline peek wasn't cached");
+        }
+    }
+    Ok(peek)
+}
+
+/// `media`'s pictures and peaks, decoded.
+pub fn make(backend: &dyn MediaBackend, media: &Media, stop: &AtomicBool) -> Result<Peek, String> {
+    let thumbs = thumbs(backend, media, stop)?;
+    // A file without audio, or whose audio can't be read, has no peaks.
+    let wave = wave(backend, media, stop).unwrap_or_default();
+    Ok(Peek { thumbs, wave })
+}
+
+/// The pictures: at [`THUMBS`] times spread over the file, or one a
+/// frame for a shorter one.
+fn thumbs(
+    backend: &dyn MediaBackend,
+    media: &Media,
+    stop: &AtomicBool,
+) -> Result<Vec<(f64, Vec<u8>)>, String> {
+    let request = VideoRequest {
+        stream: Some(media.video.stream as usize),
+        interrupt: Arc::new(AtomicBool::new(false)),
+        ..VideoRequest::default()
+    };
+    let mut decoder = backend
+        .open_video(&media.path, &request)
+        .map_err(|e| e.to_string())?;
+    let rate = media.video.rate;
+    let frames = rate
+        .time_to_frame(media.video.duration, spherecut_core::Rounding::Floor)
+        .unwrap_or(1)
+        .max(1);
+    let count = usize::try_from(frames).unwrap_or(THUMBS).clamp(1, THUMBS);
+    // Keyframes are near enough between pictures two seconds or more
+    // apart; closer ones, in a short file, are decoded exactly, else
+    // they would all be its first keyframe's.
+    let apart = media.video.duration.to_secs_f64() / count as f64;
+    let mode = if apart >= 2.0 {
+        SeekMode::Keyframe
+    } else {
+        SeekMode::Exact
+    };
+    let mut out: Vec<(f64, Vec<u8>)> = Vec::with_capacity(count);
+    for k in 0..count {
+        if stop.load(Ordering::SeqCst) {
+            return Err("the window closed".into());
+        }
+        // Frame k × (frames - 1) / (count - 1), the last a whole frame in.
+        let n = if count == 1 {
+            0
+        } else {
+            (k as i64 * (frames - 1)) / (count as i64 - 1)
+        };
+        let Ok(at) = rate.frame_to_time(n) else {
+            continue;
+        };
+        let frame = match decoder.seek(at, mode, &StopToken::never()) {
+            Ok(SeekOutcome::Frame { frame, .. }) => frame,
+            Ok(SeekOutcome::Stopped) => return Err("the seek stopped".into()),
+            Err(e) => return Err(e.to_string()),
+        };
+        if let Some(rgba) = picture(&*frame, THUMB_W, THUMB_H) {
+            let secs = frame.time.to_secs_f64();
+            // A keyframe seek can land on the same frame twice.
+            if out.last().is_none_or(|(t, _)| *t < secs) {
+                out.push((secs, rgba));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The peaks of the file's first audio stream, mixed to one channel.
+fn wave(backend: &dyn MediaBackend, media: &Media, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+    let request = AudioRequest {
+        stream: None,
+        out: AudioOutFormat {
+            rate: AUDIO_RATE,
+            channels: 1,
+        },
+        origin: None,
+        interrupt: Arc::new(AtomicBool::new(false)),
+    };
+    let mut decoder = backend
+        .open_audio(&media.path, &request)
+        .map_err(|e| e.to_string())?;
+    let per = (AUDIO_RATE / WAVE_RATE) as usize;
+    // Silence before the audio's first sample, to the nearest peak.
+    let skip = (decoder.info().start.to_secs_f64().max(0.0) * f64::from(WAVE_RATE)).round();
+    let mut peaks: Vec<u8> = vec![0; skip as usize];
+    let mut at = 0usize;
+    let mut peak = 0.0f32;
+    loop {
+        if stop.load(Ordering::SeqCst) {
+            return Err("the window closed".into());
+        }
+        match decoder
+            .next_chunk(&StopToken::never())
+            .map_err(|e| e.to_string())?
+        {
+            NextAudio::Chunk(chunk) => {
+                for s in chunk.data {
+                    peak = peak.max(s.abs());
+                    at += 1;
+                    if at % per == 0 {
+                        peaks.push((peak.min(1.0) * 255.0).round() as u8);
+                        peak = 0.0;
+                    }
+                }
+            }
+            NextAudio::End | NextAudio::Stopped => break,
+        }
+    }
+    if at % per != 0 {
+        peaks.push((peak.min(1.0) * 255.0).round() as u8);
+    }
+    Ok(peaks)
+}
+
+/// `frame` scaled to `w` × `h` by nearest samples, as RGBA, or `None`
+/// for a picture still on its device or a plane that can't be read.
+pub fn picture(frame: &dyn VideoPlanes, w: u32, h: u32) -> Option<Vec<u8>> {
+    let layout = frame.layout();
+    let (fw, fh) = frame.size();
+    if fw == 0 || fh == 0 {
+        return None;
+    }
+    let planes: Vec<_> = (0..layout.planes.len())
+        .map(|i| frame.plane(i))
+        .collect::<Option<_>>()?;
+    let max = f32::from(u16::MAX >> (16 - layout.bit_depth.clamp(8, 16)));
+    // Sample `c` (component) of plane `p` at picture pixel (x, y), 0..1.
+    let sample = |p: usize, c: usize, x: u32, y: u32| -> Option<f32> {
+        let desc = layout.planes.get(p)?;
+        let data = planes.get(p)?;
+        let (sx, sy) = (u32::from(desc.log2_sub.0), u32::from(desc.log2_sub.1));
+        let (px, py) = (
+            (x >> sx).min(data.width - 1),
+            (y >> sy).min(data.height - 1),
+        );
+        let bytes = desc.bytes.get();
+        let comps = usize::from(desc.components);
+        let row = data.row(py, desc.row_bytes(data.width))?;
+        let at = (px as usize * comps + c) * bytes;
+        let v = match bytes {
+            1 => f32::from(*row.get(at)?),
+            _ => {
+                let raw = u16::from_le_bytes([*row.get(at)?, *row.get(at + 1)?]);
+                let raw = if layout.msb_aligned {
+                    raw >> (16 - layout.bit_depth.clamp(8, 16))
+                } else {
+                    raw
+                };
+                f32::from(raw)
+            }
+        };
+        Some(v / max)
+    };
+    let color = frame.color();
+    let full = color.range == Range::Full;
+    let (kr, kb) = color
+        .matrix
+        .kr_kb()
+        .map_or((0.2126, 0.0722), |(r, b)| (r as f32, b as f32));
+    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    for j in 0..h {
+        let y = ((f64::from(j) + 0.5) * f64::from(fh) / f64::from(h)) as u32;
+        for i in 0..w {
+            let x = ((f64::from(i) + 0.5) * f64::from(fw) / f64::from(w)) as u32;
+            let (r, g, b) = match layout.family {
+                ColorFamily::Rgb => (
+                    sample(2, 0, x, y)?,
+                    sample(0, 0, x, y)?,
+                    sample(1, 0, x, y)?,
+                ),
+                ColorFamily::Gray => {
+                    let v = sample(0, 0, x, y)?;
+                    (v, v, v)
+                }
+                ColorFamily::Yuv => {
+                    let luma = sample(0, 0, x, y)?;
+                    let (u, v) = if layout.semi_planar() {
+                        (sample(1, 0, x, y)?, sample(1, 1, x, y)?)
+                    } else {
+                        (sample(1, 0, x, y)?, sample(2, 0, x, y)?)
+                    };
+                    let (luma, u, v) = if full {
+                        (luma, u - 0.5, v - 0.5)
+                    } else {
+                        (
+                            (luma - 16.0 / 255.0) * 255.0 / 219.0,
+                            (u - 128.0 / 255.0) * 255.0 / 224.0,
+                            (v - 128.0 / 255.0) * 255.0 / 224.0,
+                        )
+                    };
+                    let r = luma + 2.0 * (1.0 - kr) * v;
+                    let b = luma + 2.0 * (1.0 - kb) * u;
+                    let g = (luma - kr * r - kb * b) / (1.0 - kr - kb);
+                    (r, g, b)
+                }
+            };
+            for c in [r, g, b] {
+                out.push((c.clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+            out.push(255);
+        }
+    }
+    Some(out)
+}
+
+/// `peek` as the cache file holds it: [`MAGIC`], the pictures' count
+/// and size, each picture's time (f64 seconds) and pixels, the peaks'
+/// count and the peaks, all little-endian.
+fn write(file: &Path, peek: &Peek) -> std::io::Result<()> {
+    let mut bytes = Vec::new();
+    bytes.extend_from_slice(MAGIC);
+    let len = |n: usize| u32::try_from(n).unwrap_or(u32::MAX).to_le_bytes();
+    bytes.extend_from_slice(&len(peek.thumbs.len()));
+    bytes.extend_from_slice(&THUMB_W.to_le_bytes());
+    bytes.extend_from_slice(&THUMB_H.to_le_bytes());
+    for (t, rgba) in &peek.thumbs {
+        bytes.extend_from_slice(&t.to_le_bytes());
+        bytes.extend_from_slice(rgba);
+    }
+    bytes.extend_from_slice(&len(peek.wave.len()));
+    bytes.extend_from_slice(&peek.wave);
+    // Written aside and renamed, so that a reader never sees half.
+    let part = file.with_extension("part");
+    std::fs::File::create(&part)?.write_all(&bytes)?;
+    std::fs::rename(&part, file)
+}
+
+/// A cache file [`write`] wrote.
+fn read(file: &Path) -> std::io::Result<Peek> {
+    let bad = || std::io::Error::new(std::io::ErrorKind::InvalidData, "not a timeline peek");
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)?.read_to_end(&mut bytes)?;
+    let mut at = 0usize;
+    let mut take = |n: usize| -> std::io::Result<&[u8]> {
+        let s = bytes.get(at..at + n).ok_or_else(bad)?;
+        at += n;
+        Ok(s)
+    };
+    if take(MAGIC.len())? != MAGIC {
+        return Err(bad());
+    }
+    let u32_of = |s: &[u8]| -> std::io::Result<u32> {
+        Ok(u32::from_le_bytes(s.try_into().map_err(|_| bad())?))
+    };
+    let count = u32_of(take(4)?)? as usize;
+    let (w, h) = (u32_of(take(4)?)?, u32_of(take(4)?)?);
+    if (w, h) != (THUMB_W, THUMB_H) || count > THUMBS {
+        return Err(bad());
+    }
+    let mut thumbs = Vec::with_capacity(count);
+    for _ in 0..count {
+        let t = f64::from_le_bytes(take(8)?.try_into().map_err(|_| bad())?);
+        thumbs.push((t, take((w * h * 4) as usize)?.to_vec()));
+    }
+    let n = u32_of(take(4)?)? as usize;
+    let wave = take(n)?.to_vec();
+    Ok(Peek { thumbs, wave })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn peek() -> Peek {
+        Peek {
+            thumbs: (0..3)
+                .map(|k| {
+                    (
+                        f64::from(k),
+                        vec![k as u8; (THUMB_W * THUMB_H * 4) as usize],
+                    )
+                })
+                .collect(),
+            wave: vec![0, 128, 255],
+        }
+    }
+
+    #[test]
+    fn a_peek_comes_back_from_its_cache_file_as_it_went() {
+        let dir = std::env::temp_dir().join(format!("spherecut-peek-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.peek");
+        write(&file, &peek()).unwrap();
+        assert_eq!(read(&file).unwrap(), peek());
+        // A file cut short, or of another kind, is no peek.
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::write(&file, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(read(&file).is_err());
+        std::fs::write(&file, b"SCPEEK0\n").unwrap();
+        assert!(read(&file).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_nearest_picture_is_the_one_nearest_in_time() {
+        let p = peek();
+        assert_eq!(p.nearest(-1.0), Some(0));
+        assert_eq!(p.nearest(0.4), Some(0));
+        assert_eq!(p.nearest(0.6), Some(1));
+        assert_eq!(p.nearest(9.0), Some(2));
+        assert_eq!(Peek::default().nearest(1.0), None);
+    }
+
+    #[test]
+    fn the_cache_is_in_spherecut_s_config_folder_and_none_under_smoke() {
+        let var = |name: &str| (name == "XDG_CONFIG_HOME").then(|| OsString::from("/cfg"));
+        assert_eq!(
+            root_for(var, false),
+            Some(PathBuf::from("/cfg/spherecut/timeline"))
+        );
+        assert_eq!(root_for(var, true), None);
+    }
+}

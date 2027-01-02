@@ -438,6 +438,9 @@ pub struct AppState {
     pub seq: Option<crate::sequence::SeqPlay>,
     /// The timeline pane's own state (M5.5).
     pub timeline: crate::timeline_pane::TimelinePane,
+    /// The timeline's thumbnails and waveforms, by file (M5.5), whose
+    /// cache folder `run` sets through [`crate::run::configure`].
+    pub peeks: crate::peeks::Peeks,
     /// What the sequence player is made of: none once it failed to start,
     /// or with no player.
     pub(crate) seq_parts: Option<crate::sequence::SeqParts>,
@@ -746,6 +749,7 @@ impl SpherecutApp {
             proxy: None,
             seq: None,
             timeline: crate::timeline_pane::TimelinePane::default(),
+            peeks: crate::peeks::Peeks::new(seq_parts.backend.clone()),
             seq_parts: None,
             seq_map: None,
             controls: Controls::default(),
@@ -894,6 +898,7 @@ impl SpherecutApp {
         if let Some(q) = &self.state.seq {
             q.player.begin_shutdown();
         }
+        self.state.peeks.begin_shutdown();
     }
 
     /// The threads of the jobs still running (the doctor's checks, a
@@ -906,6 +911,7 @@ impl SpherecutApp {
         threads.extend(s.reframe.take_threads());
         threads.extend(s.export.take_threads());
         threads.extend(s.stab.take_threads());
+        threads.extend(s.peeks.take_threads());
         if matches!(s.doctor, DoctorState::Pending(_))
             && let DoctorState::Pending(job) = std::mem::replace(&mut s.doctor, DoctorState::Lost)
         {

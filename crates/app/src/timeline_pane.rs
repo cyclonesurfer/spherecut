@@ -446,6 +446,7 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let project = doc.project.clone();
+    s.peeks.poll(&project);
     let sequence = project.the_sequence();
     let header = Rect::from_min_max(area.min, pos2(area.left() + HEADER_PT, area.bottom()));
     let tracks = Rect::from_min_max(pos2(header.right(), area.top()), area.max);
@@ -512,6 +513,15 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
                 clip.link.is_some(),
                 track.muted,
             );
+            if let Some(media) = shown_project.media_by_id(clip.media)
+                && let Some((peek, texture)) = s.peeks.get(ui.ctx(), media)
+            {
+                let inside = p.with_clip_rect(cr.shrink(1.0).intersect(lanes));
+                match track.kind {
+                    TrackKind::Video => paint_thumbs(&inside, cr, clip, &peek, &texture),
+                    TrackKind::Audio => paint_wave(&inside, cr, clip, &peek, view),
+                }
+            }
         }
     }
     if let Some(t) = snapped {
@@ -1072,6 +1082,72 @@ fn paint_clip(
         Color32::from_gray(12)
     };
     p.rect_stroke(r, 3.0, Stroke::new(1.0, edge), egui::StrokeKind::Inside);
+}
+
+/// A video clip's pictures at its two ends, under its name: its first
+/// frame's at its left and its last's at its right, each the nearest of
+/// its file's [`crate::peeks::Peek`], where the clip is wide enough.
+fn paint_thumbs(
+    p: &egui::Painter,
+    r: Rect,
+    clip: &Clip,
+    peek: &crate::peeks::Peek,
+    texture: &egui::TextureHandle,
+) {
+    let h = (r.height() - 15.0).max(0.0);
+    let w = h * 2.0;
+    if h < 8.0 || r.width() < w + 4.0 {
+        return;
+    }
+    let rows = peek.thumbs.len().max(1) as f32;
+    let draw = |secs: f64, left: f32| {
+        let Some(k) = peek.nearest(secs) else {
+            return;
+        };
+        let uv = Rect::from_min_max(
+            pos2(0.0, k as f32 / rows),
+            pos2(1.0, (k as f32 + 1.0) / rows),
+        );
+        let at = Rect::from_min_size(pos2(left, r.bottom() - h - 2.0), vec2(w, h));
+        p.image(texture.id(), at, uv, Color32::WHITE);
+    };
+    draw(clip.source.start.to_secs_f64(), r.left() + 2.0);
+    if r.width() >= 2.0 * w + 6.0 {
+        let last = clip.source.end.to_secs_f64() - 1e-6;
+        draw(last, r.right() - w - 2.0);
+    }
+}
+
+/// An audio clip's waveform: its file's peaks over the clip's source,
+/// one line a point, about the clip's middle.
+fn paint_wave(p: &egui::Painter, r: Rect, clip: &Clip, peek: &crate::peeks::Peek, view: View) {
+    if peek.wave.is_empty() {
+        return;
+    }
+    let clip_rect = p.clip_rect();
+    let (x0, x1) = (
+        r.left().max(clip_rect.left()),
+        r.right().min(clip_rect.right()),
+    );
+    let mid = r.center().y + 4.0;
+    let reach = (r.height() / 2.0 - 7.0).max(1.0);
+    let stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(220, 255, 220, 170));
+    let start = clip.source.start.to_secs_f64();
+    let rate = f64::from(crate::peeks::WAVE_RATE);
+    let mut x = x0.floor();
+    while x < x1 {
+        let secs = start + f64::from(x - r.left()) / view.pt_per_s;
+        let k = (secs * rate).floor();
+        if k >= 0.0
+            && let Some(peak) = peek.wave.get(k as usize)
+        {
+            let d = f32::from(*peak) / 255.0 * reach;
+            if d >= 0.5 {
+                p.vline(x + 0.5, mid - d..=mid + d, stroke);
+            }
+        }
+        x += 1.0;
+    }
 }
 
 /// Each track's name and its mute and lock switches, top to bottom as

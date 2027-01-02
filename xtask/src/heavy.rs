@@ -217,6 +217,12 @@ pub(crate) const HEAVY: &[Heavy] = &[
         "a_lens_number_edits_only_its_lens_in_one_undo_step",
         "measure_seam_waits_for_the_viewer_to_pause",
     ]),
+    // M5.5's timeline tools driven through the window, 3.6 s alone: with
+    // it the timeline binary took 4.1 s and the slice's window tests 6 s,
+    // against the ~4 s its brief gives the everyday check.
+    named(Why::Cost, "spherecut-app", "timeline", &[
+        "the_pane_shows_the_tracks_and_its_tools_make_core_s_edits",
+    ]),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
     named(Why::Cost, "spherecut-cli", "frame", &[

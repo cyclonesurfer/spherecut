@@ -22,6 +22,7 @@ pub mod notices;
 pub mod overlay;
 pub mod overview;
 pub mod panes;
+pub mod peeks;
 pub mod profile;
 pub mod proto;
 pub mod proxy;
