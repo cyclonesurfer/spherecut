@@ -425,6 +425,7 @@ actions! {
     TargetTracks,
     OpenRecent,
     ForgetMissing,
+    Recover,
     Open,
     Save,
     SaveAs,
@@ -505,6 +506,8 @@ const PUT: &str = "`edit` with `insert` or `overwrite`: the `media`, the source'
     `view`";
 const TARGETS: &str = "None: an agent names the tracks in each `insert` or `overwrite`";
 const RECENT: &str = "None: they change no project; an agent names the file";
+const RECOVER: &str = "None: an agent's every `edit` and `undo` saves, so it leaves no unsaved \
+    work to recover";
 const FILES: &str = "`project` (`create` for a new one); every `edit` and `undo` saves";
 const REPLACE: &str =
     "None: an agent's new file never replaces one (`output_exists`); it gives another name";
@@ -1182,6 +1185,17 @@ impl Action {
                 "File ▸ Open Recent ▸ Forget missing files",
                 RECENT,
             ),
+            Action::Recover => info(
+                "recover",
+                S::File,
+                Window,
+                &[],
+                false,
+                Menu("File", crate::recover::RECOVER_ITEM),
+                "File ▸ Recover…: untitled projects' unsaved work a crash left, each to \
+                 recover or discard",
+                RECOVER,
+            ),
             Action::Open => info(
                 "open",
                 S::File,
@@ -1670,6 +1684,7 @@ pub const MENU_ONLY: &[Action] = &[
     Action::TargetTracks,
     Action::OpenRecent,
     Action::ForgetMissing,
+    Action::Recover,
     Action::Close,
     Action::ReplaceFile,
     Action::InfoFiles,

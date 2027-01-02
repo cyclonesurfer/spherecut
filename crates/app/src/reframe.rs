@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use spherecut_core::Time;
 use spherecut_core::project::History;
+use spherecut_core::project::autosave::{self, Found};
 use spherecut_core::project::file::{self, MediaStatus};
 use spherecut_core::project::folder::{
     By, FolderError, Holder, Identity, Kept, ProjectFolder, ProjectLock,
@@ -95,6 +96,9 @@ pub enum Pending {
     Open(PathBuf),
     Close,
     Quit,
+    /// Recover an untitled project's copy a crash left in the config
+    /// folder, by its name there (D129).
+    Recover(std::ffi::OsString),
 }
 
 /// The Save as window's folder and name.
@@ -134,14 +138,17 @@ struct Saving {
 
 /// A project file opened: the project, the history found beside it,
 /// what the file was, its lock (none in a folder the window can't write)
-/// and its media's status.
+/// and its media's status; and what the autosave beside it is (D129),
+/// with its project's media's status where it is offered.
 #[derive(Debug)]
-struct Opened {
-    project: Project,
-    history: Kept,
-    identity: Identity,
-    lock: Option<ProjectLock>,
-    status: Vec<MediaStatus>,
+pub(crate) struct Opened {
+    pub(crate) project: Project,
+    pub(crate) history: Kept,
+    pub(crate) identity: Option<Identity>,
+    pub(crate) lock: Option<ProjectLock>,
+    pub(crate) status: Vec<MediaStatus>,
+    pub(crate) autosave: Found,
+    pub(crate) autosave_status: Vec<MediaStatus>,
 }
 
 type Loaded = Result<Opened, String>;
@@ -411,12 +418,25 @@ fn open_file(path: &Path) -> Loaded {
     let loaded = folder.load(&name).map_err(|e| e.to_string())?;
     // A sequence of clips plays through the sequence player (M5.5).
     let status = file::media_status(&loaded.project);
+    // The copy a crash left beside it, judged against the file as it is
+    // now (D129), and its media's status should it be recovered.
+    let found = autosave::judge(
+        folder.read_autosave(&name),
+        &loaded.identity,
+        loaded.project.revision(),
+    );
+    let autosave_status = match &found {
+        Found::Newer(a) => file::media_status(&a.project),
+        _ => Vec::new(),
+    };
     Ok(Opened {
         project: loaded.project,
         history: loaded.history,
-        identity: loaded.identity,
+        identity: Some(loaded.identity),
         lock,
         status,
+        autosave: found,
+        autosave_status,
     })
 }
 
@@ -563,7 +583,7 @@ impl AppState {
         false
     }
 
-    fn unless_unsaved(&mut self, step: Pending) {
+    pub(crate) fn unless_unsaved(&mut self, step: Pending) {
         if self.reframe.doc.as_ref().is_some_and(Doc::dirty) {
             self.reframe.confirm = Some(step);
         } else {
@@ -590,7 +610,10 @@ impl AppState {
         }
         // The project let go of as the user chose, saved or not: the
         // window's own copy of it goes (D129).
-        if matches!(step, Pending::Open(_) | Pending::Close) {
+        if matches!(
+            step,
+            Pending::Open(_) | Pending::Close | Pending::Recover(_)
+        ) {
             crate::autosave::let_go(self);
         }
         match step {
@@ -614,12 +637,20 @@ impl AppState {
                 self.reframe.may_close = true;
                 self.reframe.quit = true;
             }
+            Pending::Recover(name) => {
+                self.drop_doc();
+                self.close_media();
+                crate::recover::recover_untitled(self, name);
+            }
         }
     }
 
     /// The project let go of, unsaved changes and all.
     fn drop_doc(&mut self) {
         self.reframe.let_go();
+        // An offer of a copy not answered goes with the file it was of,
+        // the copy left as it is.
+        self.recover.forget_offer();
         // A source shown goes with its project, the view the project had
         // not given back to the next (the M5.6 review's sixth finding).
         crate::source_view::close(self);
@@ -632,6 +663,7 @@ impl AppState {
                     | NoticeKind::MediaChanged
                     | NoticeKind::CapPatch
                     | NoticeKind::Autosave
+                    | NoticeKind::AutosaveLeft
             )
         });
     }
@@ -899,6 +931,7 @@ impl AppState {
                     self.open(master);
                 }
             }
+            NoticeAction::Recover => crate::recover::open_window(self),
         }
     }
 
@@ -1295,16 +1328,34 @@ impl AppState {
                 return;
             }
         };
+        // A copy a crash left that holds changes past the file is offered
+        // first; the project opens once it is answered (D129).
+        if let Some(opened) = crate::recover::found(self, &path, opened) {
+            self.opened(Some(path), opened, None);
+        }
+    }
+
+    /// A project opened: from its file at `path`, or a copy recovered
+    /// (an untitled project's with no path). `base`, for a copy of a
+    /// project with a file, is the revision that file holds, so that the
+    /// recovered changes count as unsaved. Its history goes with it, its
+    /// media open and its notices go up.
+    pub(crate) fn opened(&mut self, path: Option<PathBuf>, opened: Opened, base: Option<u64>) {
         let Opened {
             project,
             history,
             identity,
             lock,
             status,
+            ..
         } = opened;
-        let mut doc = Doc::new(project, Some(path));
-        doc.identity = Some(identity);
-        if lock.is_none() {
+        let titled = path.is_some();
+        let mut doc = Doc::new(project, path.clone());
+        doc.identity = identity;
+        if let (Some(path), Some(base)) = (path, base) {
+            doc.saved_to(path, base, identity, None);
+        }
+        if titled && lock.is_none() {
             self.notices.push(
                 Notice::new(
                     NoticeKind::Project,
@@ -1962,6 +2013,7 @@ impl AppState {
 
 /// The project's windows: "Save changes?", Save as, and "Replace it?".
 pub fn windows(s: &mut AppState, ctx: &egui::Context) {
+    crate::recover::windows(s, ctx);
     confirm_window(s, ctx);
     save_as_window(s, ctx);
     replace_window(s, ctx);

@@ -3,7 +3,9 @@
 //! interval and when the window loses the focus, the project file left
 //! alone, the copy removed by Save and a clean exit, an untitled
 //! project's copy in the config folder, and a write that fails said once
-//! and tried again.
+//! and tried again; a crash's copy offered back as the project opens,
+//! recovered with its undo steps or discarded, another project's or an
+//! older one not offered, and untitled projects' copies listed at start.
 //!
 //! The autosave's clock is moved by the test (`Autosaver::ahead`), never
 //! waited for.
@@ -18,10 +20,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
 use spherecut_app::SpherecutApp;
 use spherecut_app::autosave::INTERVAL;
 use spherecut_app::notices::NoticeKind;
-use spherecut_core::project::{Edit, History, INITIAL_VIEW, Project, ProjectFolder};
+use spherecut_app::recover::{DISCARD, RECOVER, RECOVER_FROM};
+use spherecut_core::project::autosave::{Base, now_ms};
+use spherecut_core::project::{
+    By, Edit, History, INITIAL_VIEW, Origin, Project, ProjectFolder, ProjectLock,
+};
 use spherecut_media::backend::FfmpegBackend;
 use spherecut_testkit::control::must_fail;
 
@@ -53,11 +60,100 @@ fn project_file(dir: &Path) -> PathBuf {
 /// A window on `open`, its harness small, as the other window tests
 /// draw theirs.
 fn window(open: &Path) -> H {
+    window_with(vec![open.to_path_buf()], None)
+}
+
+/// A window on the files in `open`, its untitled projects' copies in
+/// `root` from the first pass.
+fn window_with(open: Vec<PathBuf>, root: Option<PathBuf>) -> H {
     let gpu = common::gpu();
     let rs = common::render_state(&gpu);
     let mut parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
-    parts.open = vec![open.to_path_buf()];
-    common::harness(SpherecutApp::new(parts), &rs, [640.0, 400.0], 1.0)
+    parts.open = open;
+    let mut app = SpherecutApp::new(parts);
+    app.state.autosave.root = root;
+    common::harness(app, &rs, [640.0, 400.0], 1.0)
+}
+
+/// A copy of the project file at `path` as a window that crashed left
+/// it: renamed `name` as one step over the file as it is now (`base`
+/// true), or over no file (false), written `minutes` ago, under the
+/// project's lock, let go of after. The copy's project is given back.
+fn crash_copy(path: &Path, name: &str, base: bool, minutes: u64) -> Project {
+    let (folder, file) = ProjectFolder::of_file(path).unwrap();
+    let lock = folder.lock(&file, By::Gui, Duration::ZERO).unwrap();
+    let loaded = folder.load(&file).unwrap();
+    let mut project = loaded.project;
+    let base = base.then(|| Base::of(&loaded.identity, project.revision()));
+    let mut history = loaded.history.into_history();
+    core_rename(&mut project, &mut history, name);
+    let at = now_ms() - minutes * 60_000;
+    folder
+        .write_autosave(&file, &project, &history, base.as_ref(), at, &lock)
+        .unwrap();
+    project
+}
+
+/// `p` renamed `name` as the user's step, in `h`, as core records it.
+fn core_rename(p: &mut Project, h: &mut History, name: &str) {
+    let id = p.the_sequence().id.0;
+    h.record(
+        p,
+        "Rename",
+        Origin::User,
+        &[Edit::Rename {
+            id,
+            name: name.into(),
+        }],
+    )
+    .unwrap();
+}
+
+/// The open project's sequence's name.
+fn sequence_name(h: &H) -> String {
+    h.state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .the_sequence()
+        .name
+        .clone()
+}
+
+/// `write` given the project at `path`'s folder, its name there and the
+/// lock the window holds for it, as a copy must be written under.
+fn with_window_lock(h: &H, path: &Path, write: impl FnOnce(&ProjectFolder, &OsStr, &ProjectLock)) {
+    let lock = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .and_then(|d| d.lock.clone())
+        .expect("the window's lock");
+    let (folder, file) = ProjectFolder::of_file(path).unwrap();
+    write(&folder, &file, &lock);
+}
+
+/// The project at `path` opened again, the one open let go of.
+fn reopen(h: &mut H, path: &Path) {
+    h.state_mut().state.open(path.to_path_buf());
+    until_open_or_offered(h, path);
+}
+
+/// Step until the project at `path` is open, or its copy offered.
+fn until_open_or_offered(h: &mut H, path: &Path) {
+    common::step_until(h, WAIT, "the project or the offer", |a| {
+        a.state.recover.offered()
+            || a.state
+                .reframe
+                .doc
+                .as_ref()
+                .is_some_and(|d| d.path.as_deref() == Some(path))
+    });
 }
 
 /// The open project renamed `name`, one step.
@@ -276,4 +372,269 @@ fn an_untitled_copy_goes_to_the_config_folder_and_a_failure_is_said_once() {
             .join(format!(".{}.lock", name.to_string_lossy()))
             .exists()
     );
+}
+
+/// A crash's copy made over the file as it is now is offered as the
+/// project opens, nothing opened until it is answered; Recover opens its
+/// project and undo history, unsaved, the file untouched, and Save
+/// writes them and removes the copy. Opened again with another such
+/// copy, Discard opens the file as saved and deletes the copy. A copy
+/// made over an earlier state of the file, with no more changes than it,
+/// is not offered and nothing is said; one made over no file (an
+/// untitled project's) and one that can't be read are refused in words
+/// and left byte for byte. Control: a copy made over the file as it is
+/// now, in the same place, is offered.
+#[test]
+fn a_crashs_copy_is_offered_and_recovered_or_discarded() {
+    let dir = folder("recover-beside");
+    let path = project_file(&dir);
+    let side = dir.join(".trip.spherecut.autosave");
+    let (folder, file) = ProjectFolder::of_file(&path).unwrap();
+    let first = folder.load(&file).unwrap();
+    let before = bytes(&path);
+    let copy = crash_copy(&path, "Crashed", true, 3);
+    let mut h = window(&path);
+    until_open_or_offered(&mut h, &path);
+    assert!(h.state().state.recover.offered(), "the offer");
+    assert!(
+        h.state().state.reframe.doc.is_none(),
+        "opened before the answer"
+    );
+    h.step();
+    h.get_by_label(&format!("{RECOVER_FROM} 3 minutes ago"))
+        .click();
+    h.step();
+    let doc = h.state().state.reframe.doc.as_ref().expect("recovered");
+    assert_eq!(doc.project, copy);
+    assert!(doc.dirty(), "recovered changes count as unsaved");
+    assert_eq!(doc.undo_label().as_deref(), Some("Rename"));
+    assert!(!h.state().state.recover.offered());
+    assert_eq!(bytes(&path), before, "the project file");
+    // Its undo step works, and redo brings it back.
+    h.state_mut().state.undo();
+    assert_ne!(sequence_name(&h), "Crashed");
+    h.state_mut().state.redo();
+    assert_eq!(sequence_name(&h), "Crashed");
+    h.state_mut().state.save();
+    common::step_until(&mut h, WAIT, "the save", |a| {
+        !a.state.reframe.saving() && !a.state.reframe.doc.as_ref().unwrap().dirty()
+    });
+    settle(&mut h);
+    assert!(!side.exists(), "the copy after Save");
+    let saved = bytes(&path);
+    assert_eq!(
+        folder.load(&file).unwrap().project.the_sequence().name,
+        "Crashed"
+    );
+
+    // Another crash's copy, discarded.
+    with_window_lock(&h, &path, |folder, file, lock| {
+        let loaded = folder.load(file).unwrap();
+        let base = Base::of(&loaded.identity, loaded.project.revision());
+        let mut p = loaded.project;
+        let mut hist = History::new();
+        core_rename(&mut p, &mut hist, "Lost");
+        folder
+            .write_autosave(file, &p, &hist, Some(&base), now_ms(), lock)
+            .unwrap();
+    });
+    reopen(&mut h, &path);
+    assert!(h.state().state.recover.offered(), "the second offer");
+    h.step();
+    h.get_by_label(DISCARD).click();
+    h.step();
+    settle(&mut h);
+    let doc = h.state().state.reframe.doc.as_ref().expect("the file's");
+    assert!(!doc.dirty());
+    assert_eq!(sequence_name(&h), "Crashed");
+    assert!(!side.exists(), "the copy after Discard");
+    assert_eq!(bytes(&path), saved, "the project file");
+
+    // A copy over the file as it first was, with fewer changes than the
+    // file holds now: not offered, nothing said, left.
+    with_window_lock(&h, &path, |folder, file, lock| {
+        let mut p = first.project.clone();
+        let mut hist = History::new();
+        core_rename(&mut p, &mut hist, "Older");
+        let base = Base::of(&first.identity, first.project.revision());
+        folder
+            .write_autosave(file, &p, &hist, Some(&base), now_ms(), lock)
+            .unwrap();
+    });
+    let older = bytes(&side);
+    reopen(&mut h, &path);
+    assert!(!h.state().state.recover.offered(), "an older copy offered");
+    assert!(
+        h.state()
+            .state
+            .notices
+            .get(&NoticeKind::AutosaveLeft)
+            .is_none()
+    );
+    settle(&mut h);
+    assert_eq!(bytes(&side), older, "the older copy left as it is");
+
+    // An untitled project's copy, and one that can't be read: refused in
+    // words, left as they are.
+    for (what, words) in [
+        ("untitled", "isn't this project's"),
+        ("junk", "can't be read"),
+    ] {
+        if what == "untitled" {
+            with_window_lock(&h, &path, |folder, file, lock| {
+                let mut p = folder.load(file).unwrap().project;
+                let mut hist = History::new();
+                core_rename(&mut p, &mut hist, "Another");
+                folder
+                    .write_autosave(file, &p, &hist, None, now_ms(), lock)
+                    .unwrap();
+            });
+        } else {
+            std::fs::write(&side, b"{\"format\": \"not this\"}").unwrap();
+        }
+        let left = bytes(&side);
+        reopen(&mut h, &path);
+        assert!(!h.state().state.recover.offered(), "{what} offered");
+        let notice = h
+            .state()
+            .state
+            .notices
+            .get(&NoticeKind::AutosaveLeft)
+            .cloned()
+            .unwrap_or_else(|| panic!("{what}'s notice"));
+        assert!(notice.what.contains(words), "{notice:?}");
+        assert!(notice.impact.contains("left as it is"), "{notice:?}");
+        settle(&mut h);
+        assert_eq!(bytes(&side), left, "{what} left as it is");
+        assert!(!h.state().state.reframe.doc.as_ref().unwrap().dirty());
+    }
+
+    // Control: a copy over the file as it is now, in the same place.
+    with_window_lock(&h, &path, |folder, file, lock| {
+        let loaded = folder.load(file).unwrap();
+        let base = Base::of(&loaded.identity, loaded.project.revision());
+        let mut p = loaded.project;
+        let mut hist = History::new();
+        core_rename(&mut p, &mut hist, "Offered");
+        folder
+            .write_autosave(file, &p, &hist, Some(&base), now_ms(), lock)
+            .unwrap();
+    });
+    reopen(&mut h, &path);
+    must_fail(
+        "a copy over the file as it is now, not offered",
+        !h.state().state.recover.offered(),
+    );
+}
+
+/// Untitled projects' copies a crash left in the config folder are
+/// listed at start, on a job, in a notice whose button opens the Recover
+/// window; one a window still holds is not listed, and one that can't be
+/// read is listed in words with no buttons. Recover opens a copy as an
+/// untitled project with unsaved changes and its undo steps, the copy
+/// then the window's own, under its lock, so that a clean exit removes
+/// it; Discard deletes one, its lock file with it. Control: the held
+/// copy is there to be listed, so leaving it out is the hold's doing.
+#[test]
+fn untitled_copies_left_by_a_crash_are_listed_at_start() {
+    let dir = folder("recover-untitled");
+    let root = dir.join("autosave");
+    std::fs::create_dir_all(&root).unwrap();
+    let media =
+        spherecut_app::media_bin::media_of(&FfmpegBackend::new(), common::grid_clip()).unwrap();
+    let folder = ProjectFolder::open(&root).unwrap();
+    let mut copies = Vec::new();
+    for (i, name) in ["First", "Second", "Held"].iter().enumerate() {
+        let file = std::ffi::OsString::from(format!("untitled-1-{i}-0.spherecut"));
+        let lock = folder.lock(&file, By::Gui, Duration::ZERO).unwrap();
+        let mut p = Project::untitled(media.clone(), INITIAL_VIEW).unwrap();
+        let mut hist = History::new();
+        core_rename(&mut p, &mut hist, name);
+        let at = now_ms() - (10 - i as u64) * 60_000;
+        folder
+            .write_autosave(&file, &p, &hist, None, at, &lock)
+            .unwrap();
+        copies.push((file, p, lock));
+    }
+    // The first two crashed; the third's window still runs.
+    let (held, _, held_lock) = copies.pop().unwrap();
+    let (second, _, lock) = copies.pop().unwrap();
+    drop(lock);
+    let (first, first_project, lock) = copies.pop().unwrap();
+    drop(lock);
+    std::fs::write(root.join(".untitled-1-9-0.spherecut.autosave"), b"not json").unwrap();
+
+    let mut h = window_with(Vec::new(), Some(root.clone()));
+    common::step_until(&mut h, WAIT, "the list at start", |a| {
+        a.state.recover.left().is_some()
+    });
+    let left = h.state().state.recover.left().unwrap().to_vec();
+    let names: Vec<_> = left.iter().map(|l| l.name.clone()).collect();
+    assert_eq!(names.len(), 3, "{left:?}");
+    assert!(
+        names.contains(&first) && names.contains(&second),
+        "{left:?}"
+    );
+    assert!(!names.contains(&held), "a held copy listed: {left:?}");
+    must_fail(
+        "the held copy isn't there to be listed",
+        !folder.autosaved().unwrap().contains(&held),
+    );
+    let notice = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::Recover)
+        .cloned()
+        .expect("the notice at start");
+    assert!(notice.what.contains("3 untitled projects"), "{notice:?}");
+
+    // The notice's button opens the window; the newest readable copy is
+    // listed first, the unreadable one in words.
+    h.step();
+    h.get_by_label(spherecut_app::notices::RECOVER_LIST).click();
+    h.step();
+    h.step();
+    assert!(h.state().state.recover.window);
+    h.get_by_label_contains("can't be recovered");
+    let rows: Vec<_> = h.get_all_by_label(RECOVER).collect();
+    assert_eq!(rows.len(), 2);
+    // "Second" was written after "First": its row is the first.
+    rows[1].click();
+    drop(rows);
+    common::step_until(&mut h, WAIT, "the recovered project", |a| {
+        a.state.reframe.doc.is_some()
+    });
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    assert_eq!(doc.project, first_project);
+    assert!(doc.path.is_none());
+    assert!(doc.dirty(), "recovered work counts as unsaved");
+    assert_eq!(doc.undo_label().as_deref(), Some("Rename"));
+    assert_eq!(h.state().state.autosave.untitled(), Some(first.as_os_str()));
+    assert!(folder.holder(&first).unwrap().is_some(), "its lock held");
+    h.state_mut().state.undo();
+    assert_ne!(sequence_name(&h), "First");
+
+    // Discard the second from the window, opened by File ▸ Recover….
+    spherecut_app::recover::open_window(&mut h.state_mut().state);
+    common::step_until(&mut h, WAIT, "the list again", |a| {
+        !a.state.recover.pending()
+    });
+    h.step();
+    let rows: Vec<_> = h.get_all_by_label(DISCARD).collect();
+    assert_eq!(rows.len(), 1, "the recovered copy is the window's own now");
+    rows[0].click();
+    drop(rows);
+    h.step();
+    settle(&mut h);
+    let side = |name: &OsStr| root.join(format!(".{}.autosave", name.to_string_lossy()));
+    let lock_file = |name: &OsStr| root.join(format!(".{}.lock", name.to_string_lossy()));
+    assert!(!side(&second).exists(), "the discarded copy");
+    assert!(!lock_file(&second).exists(), "the discarded copy's lock");
+
+    // A clean exit removes the recovered copy, and leaves the held one.
+    exit(&mut h);
+    assert!(!side(&first).exists(), "the recovered copy after exit");
+    assert!(side(&held).exists());
+    drop(held_lock);
 }

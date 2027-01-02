@@ -544,6 +544,8 @@ pub struct AppState {
     pub(crate) seq_map: Option<(Time, Time)>,
     /// The autosave of the open project's unsaved changes (M5.8, D129).
     pub autosave: crate::autosave::Autosaver,
+    /// Recovery of the copies autosave left (D129).
+    pub recover: crate::recover::Recover,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -857,6 +859,7 @@ impl SpherecutApp {
             seq_parts: None,
             seq_map: None,
             autosave: crate::autosave::Autosaver::default(),
+            recover: crate::recover::Recover::default(),
             controls: Controls::default(),
         };
         if state.player.is_some() {
@@ -885,6 +888,7 @@ impl SpherecutApp {
         s.gpu.submit_gate().open();
         s.tick();
         crate::autosave::tick(s, ctx);
+        crate::recover::tick(s);
         // The smoke run's control: a UI that waits for each decoded frame
         // while the clip plays, as the UI must not (D40). The gate is
         // open, so uploads go on meanwhile.
@@ -1028,6 +1032,7 @@ impl SpherecutApp {
         // (D129), after any write sent before it.
         crate::autosave::let_go(s);
         let mut threads = s.autosave.take_threads();
+        threads.extend(s.recover.take_threads());
         threads.extend(s.files.take_threads());
         threads.extend(s.info.take_threads());
         threads.extend(s.reframe.take_threads());
@@ -1130,7 +1135,8 @@ impl AppState {
     /// machine's notices stay, dismissed or not: the doctor's, the
     /// adapter's, a failed GPU, a missing audio device, a slot the GPU
     /// dropped; and the project's, its media's changed one too (a
-    /// sequence's is put up before its player lets the one file go).
+    /// sequence's is put up before its player lets the one file go), and
+    /// autosave's and recovery's (D129).
     /// Every notice of a camera's file goes
     /// with it, and the source's notices the user dismissed for it
     /// (`Reframe::forget_dismissed`) are shown again for the next.
@@ -1158,6 +1164,9 @@ impl AppState {
                     | NoticeKind::MediaChanged
                     | NoticeKind::CapPatch
                     | NoticeKind::Export
+                    | NoticeKind::Autosave
+                    | NoticeKind::AutosaveLeft
+                    | NoticeKind::Recover
             )
         });
         self.streams.clear();
@@ -1755,6 +1764,7 @@ impl AppState {
             || self.bin.pending()
             || self.recent.pending()
             || self.autosave.pending()
+            || self.recover.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -1794,6 +1804,16 @@ impl AppState {
                 ui.menu_button(crate::recent::OPEN_RECENT, |ui| {
                     crate::recent::menu_ui(self, ui);
                 });
+                if ui
+                    .add(
+                        egui::Button::new(crate::recover::RECOVER_ITEM)
+                            .keys_text(keys.text(Action::Recover)),
+                    )
+                    .clicked()
+                {
+                    crate::recover::open_window(self);
+                    ui.close();
+                }
                 let saving = self.reframe.saving();
                 if ui
                     .add_enabled(
@@ -2218,6 +2238,7 @@ impl AppState {
                     self.close_project();
                 }
             }
+            Action::Recover => crate::recover::open_window(self),
             Action::Export => self.open_export(),
             Action::Undo => self.undo(),
             Action::Redo => self.redo(),

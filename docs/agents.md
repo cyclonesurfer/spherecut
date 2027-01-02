@@ -845,6 +845,7 @@ writes it again). Actions in one row share what an agent does.
 | Insert the source's In to Out at the timeline's playhead, on the targeted tracks (`,`); Overwrite with the source's In to Out at the timeline's playhead (`.`); A bin row or the source bar's Drag to timeline handle dropped on the tracks: an overwrite, with Ctrl an insert | `edit` with `insert` or `overwrite`: the `media`, the source's In to Out as `source`, the playhead or the drop point as `at`, the targeted video track as `track`, and the targeted audio track as `audio` when the media has sound; the window plans each with the same core operation, the new clip's view a new project's as `insert`'s is without `view` |
 | The timeline's T switches: the tracks `,`, `.` and a drop put clips on | None: an agent names the tracks in each `insert` or `overwrite` |
 | File ▸ Open Recent; File ▸ Open Recent ▸ Forget missing files | None: they change no project; an agent names the file |
+| File ▸ Recover…: untitled projects' unsaved work a crash left, each to recover or discard | None: an agent's every `edit` and `undo` saves, so it leaves no unsaved work to recover |
 | Open: the Files pane (`Ctrl+O`); Save (`Ctrl+S`); Save as (`Ctrl+Shift+S`); Close the project (File ▸ Close) | `project` (`create` for a new one); every `edit` and `undo` saves |
 | Replace an existing file: Save As's and Export's "Replace it?" | None: an agent's new file never replaces one (`output_exists`); it gives another name |
 | Undo (`Ctrl+Z`); Redo (`Ctrl+Shift+Z`, `Ctrl+Y`) | `undo` (with `redo`), on an agent's steps |

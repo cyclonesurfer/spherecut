@@ -397,6 +397,29 @@ impl Autosaver {
         }
     }
 
+    /// The copy the open project will be written to, taken over from a
+    /// recovery: an untitled project's `name` in the config folder and
+    /// the `lock` taken for it, or none for a project with a file; either
+    /// way the window's own, so that Save and a clean exit remove it.
+    pub(crate) fn adopt(
+        &mut self,
+        generation: u64,
+        untitled: Option<(OsString, Arc<ProjectLock>)>,
+    ) {
+        self.reset(generation);
+        self.owned = true;
+        if let Some((name, lock)) = untitled {
+            self.untitled = Some(name);
+            self.untitled_lock = Some(lock);
+        }
+    }
+
+    /// A copy found and let go of, as recovery's Discard asks: removed in
+    /// order with the window's other writes and removals.
+    pub(crate) fn discard(&mut self, to: To) {
+        self.send(Op::Remove { to });
+    }
+
     /// The worker's thread, its sender let go so that it ends once the
     /// ops sent are done, for the join at exit.
     pub fn take_threads(&mut self) -> Vec<JoinHandle<()>> {

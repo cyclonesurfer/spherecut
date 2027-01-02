@@ -84,6 +84,12 @@ pub enum NoticeKind {
     /// A copy of the open project's unsaved changes that failed (M5.8,
     /// D129), up until one succeeds.
     Autosave,
+    /// A copy beside the open project's file that isn't offered: another
+    /// project's, or one this build can't read (D129).
+    AutosaveLeft,
+    /// Untitled projects' unsaved work a crash left, or one that can't be
+    /// recovered (D129).
+    Recover,
 }
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report
@@ -126,6 +132,8 @@ pub const PLAY_LRV: &str = "Play the LRV";
 /// The label of the button that opens an LRV's master, on the Lenses
 /// notice of an LRV opened alone (M3 plan 15).
 pub const OPEN_MASTER: &str = "Open the master";
+/// The button of the notice for unsaved work a crash left.
+pub const RECOVER_LIST: &str = "Recover…";
 
 /// What a notice's button asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,6 +153,9 @@ pub enum NoticeAction {
     PlayProxy,
     /// An LRV opened alone: its master opened in its place (M3 plan 15).
     OpenMaster,
+    /// The Recover window opened, listing the untitled projects' unsaved
+    /// work a crash left (D129).
+    Recover,
 }
 
 /// One banner.
@@ -576,6 +587,7 @@ impl Notices {
                                     NoticeAction::UndoProfile => crate::profile::UNDO,
                                     NoticeAction::PlayProxy => PLAY_LRV,
                                     NoticeAction::OpenMaster => OPEN_MASTER,
+                                    NoticeAction::Recover => RECOVER_LIST,
                                 };
                                 if ui.small_button(label).clicked() {
                                     asked = Some(a);

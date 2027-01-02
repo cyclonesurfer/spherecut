@@ -1,0 +1,665 @@
+//! Recovery (m5-plan 7, D129): the copies autosave left when the window
+//! didn't close cleanly, offered back.
+//!
+//! A project file's copy is judged as the project opens, on the load job
+//! ([`spherecut_core::project::autosave::judge`]): one made over the file
+//! as it is now, with changes past it, is offered in a small window,
+//! Recover or Discard, before the project opens. Recover opens the copy's
+//! project and undo history over the file, counted as unsaved, so that
+//! Save writes them; Discard opens the file as it was saved and deletes
+//! the copy. A copy made over another file, of another project or none,
+//! or one this build can't read, is refused in words and left as it is,
+//! until the project's next autosave takes its place or Save removes it.
+//!
+//! An untitled project's copies, in the config folder's `autosave/`, are
+//! listed once at start on a job: those no window holds the lock for are
+//! a crash's, and a notice says so, its button opening the Recover
+//! window (also File ▸ Recover…), which lists each with its time and
+//! offers Recover or Discard. Recovering one takes its lock, reads it on
+//! a job and opens it as an untitled project with unsaved changes, the
+//! copy then the window's own. Nothing here waits on the UI thread.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use spherecut_core::project::autosave::{Autosave, Found};
+use spherecut_core::project::file::{self, MediaStatus};
+use spherecut_core::project::folder::{By, FolderError, Kept, ProjectFolder, ProjectLock};
+use spherecut_media::doctor::Severity;
+
+use crate::app::AppState;
+use crate::autosave::To;
+use crate::jobs::{Job, Poll, Threads};
+use crate::notices::{Notice, NoticeAction, NoticeKind};
+use crate::reframe::{Opened, Pending};
+
+/// The Recover window's title.
+pub const RECOVER_WINDOW: &str = "Recover unsaved work";
+/// File ▸ Recover…'s item.
+pub const RECOVER_ITEM: &str = "Recover…";
+/// The offer's window's title.
+pub const OFFER_WINDOW: &str = "Unsaved changes";
+/// The offer's first button begins so, its time after.
+pub const RECOVER_FROM: &str = "Recover unsaved changes from";
+/// The offer's and the Recover window's other button.
+pub const DISCARD: &str = "Discard";
+/// A row's button in the Recover window.
+pub const RECOVER: &str = "Recover";
+
+/// The copy beside a project file just loaded, offered: the project
+/// opens once it is answered.
+#[derive(Debug)]
+struct Offer {
+    path: PathBuf,
+    file: Opened,
+    copy: Box<Autosave>,
+    status: Vec<MediaStatus>,
+}
+
+/// An untitled project's copy a crash left in the config folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    /// Its name in the folder.
+    pub name: OsString,
+    /// When it was written, in milliseconds since the Unix epoch, and
+    /// what it holds, in words; or why it can't be read.
+    pub what: Result<(u64, String), String>,
+}
+
+/// An untitled project's copy, read for recovery, with its lock.
+#[derive(Debug)]
+struct Recovered {
+    copy: Autosave,
+    status: Vec<MediaStatus>,
+    lock: ProjectLock,
+}
+
+/// A listing's answer.
+type Listed = Result<Vec<Left>, String>;
+/// An untitled copy's read's answer.
+type Read = Result<Recovered, String>;
+
+/// Recovery's state in the window.
+#[derive(Debug, Default)]
+pub struct Recover {
+    offer: Option<Offer>,
+    /// The untitled copies a crash left, as last listed; none before.
+    left: Option<Vec<Left>>,
+    /// The Recover window is open.
+    pub window: bool,
+    /// The list at start is asked for.
+    started: bool,
+    /// A listing, and whether the window asked for it (else the start).
+    listing: Option<(bool, Job<Listed>)>,
+    /// The listing's failure, in words, for the window.
+    failed: Option<String>,
+    /// An untitled copy being read, with its name and the project
+    /// generation that asked.
+    recovering: Option<(OsString, u64, Job<Read>)>,
+    threads: Threads,
+}
+
+impl Recover {
+    /// A job is running: the window repaints meanwhile.
+    pub fn pending(&self) -> bool {
+        self.listing.is_some() || self.recovering.is_some()
+    }
+
+    /// A copy beside a project file is offered now.
+    pub fn offered(&self) -> bool {
+        self.offer.is_some()
+    }
+
+    /// The untitled copies a crash left, as last listed.
+    pub fn left(&self) -> Option<&[Left]> {
+        self.left.as_deref()
+    }
+
+    /// The offer let go of, unanswered: the file its project was loaded
+    /// from let go too, its copy left as it is.
+    pub(crate) fn forget_offer(&mut self) {
+        self.offer = None;
+    }
+
+    /// The jobs' threads, for the join at exit.
+    pub fn take_threads(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        if let Some((_, job)) = self.listing.take() {
+            self.threads.keep(job);
+        }
+        if let Some((_, _, job)) = self.recovering.take() {
+            self.threads.keep(job);
+        }
+        self.threads.take()
+    }
+}
+
+/// What the copy found beside the project file at `path` means as it
+/// opens: the project `opened` back, to open now, unless a copy with
+/// changes past it is offered first, when it opens once that is
+/// answered. A copy that isn't offered and isn't merely older than the
+/// file is said in a notice, and left as it is.
+pub(crate) fn found(s: &mut AppState, path: &Path, mut opened: Opened) -> Option<Opened> {
+    let now = spherecut_core::project::autosave::now_ms();
+    let refused = |what: &str, impact: String| {
+        Notice::new(NoticeKind::AutosaveLeft, Severity::Warning, what).impact(format!(
+            "{impact}; it is left as it is, this project's next autosave takes its place, \
+             and Save removes it"
+        ))
+    };
+    match std::mem::replace(&mut opened.autosave, Found::None) {
+        Found::None => Some(opened),
+        Found::Newer(copy) => {
+            let status = std::mem::take(&mut opened.autosave_status);
+            s.recover.offer = Some(Offer {
+                path: path.to_path_buf(),
+                file: opened,
+                copy,
+                status,
+            });
+            None
+        }
+        Found::Older { saved_ms } => {
+            // Most likely saved since and its removal missed: the file
+            // holds as many changes, so nothing is said.
+            tracing::info!(
+                "an autosave from {} older than {} was left beside it",
+                when(saved_ms),
+                path.display()
+            );
+            Some(opened)
+        }
+        Found::Other {
+            saved_ms,
+            base_revision,
+        } => {
+            let made = match base_revision {
+                Some(r) => format!(
+                    "it was made over revision {r} of another file, or of this one before \
+                     something else saved it, {}",
+                    ago(saved_ms, now)
+                ),
+                None => format!(
+                    "it was made for an untitled project, {}",
+                    ago(saved_ms, now)
+                ),
+            };
+            s.notices.push(refused(
+                "An autosave beside this project isn't this project's",
+                made,
+            ));
+            Some(opened)
+        }
+        Found::Unreadable(why) => {
+            s.notices.push(refused(
+                "An autosave beside this project can't be read",
+                crate::stitch::drawable(&why),
+            ));
+            Some(opened)
+        }
+    }
+}
+
+/// The offer answered: recovered, or discarded.
+fn answer_offer(s: &mut AppState, recover: bool) {
+    let Some(offer) = s.recover.offer.take() else {
+        return;
+    };
+    let Offer {
+        path,
+        mut file,
+        copy,
+        status,
+    } = offer;
+    if recover {
+        let base = file.project.revision();
+        let copy = *copy;
+        let opened = Opened {
+            project: copy.project,
+            history: Kept::Kept(copy.history),
+            identity: file.identity,
+            lock: file.lock.take(),
+            status,
+            autosave: Found::None,
+            autosave_status: Vec::new(),
+        };
+        s.opened(Some(path), opened, Some(base));
+        let generation = s.reframe.generation();
+        s.autosave.adopt(generation, None);
+    } else {
+        s.opened(Some(path.clone()), file, None);
+        let lock = s.reframe.doc.as_ref().and_then(|d| d.lock.clone());
+        s.autosave.discard(To::Beside { path, lock });
+    }
+}
+
+/// Recovery, once a pass: the list at start asked for, and the jobs'
+/// answers taken. Never waits.
+pub(crate) fn tick(s: &mut AppState) {
+    if !s.recover.started && s.autosave.root.is_some() {
+        s.recover.started = true;
+        list(s, false);
+    }
+    poll_listing(s);
+    poll_recovering(s);
+}
+
+/// The untitled copies listed again, on a job; `asked` by the window,
+/// or at start.
+fn list(s: &mut AppState, asked: bool) {
+    let Some(root) = s.autosave.root.clone() else {
+        s.recover.left = Some(Vec::new());
+        return;
+    };
+    if let Some((_, job)) = s.recover.listing.take() {
+        s.recover.threads.keep(job);
+    }
+    let job = Job::spawn("list autosaves", move || left_in(&root));
+    s.recover.listing = Some((asked, job));
+}
+
+/// The copies in `root` no window holds, each read for its time and
+/// what it holds, newest first. No folder there is none left.
+fn left_in(root: &Path) -> Result<Vec<Left>, String> {
+    let folder = match ProjectFolder::open(root) {
+        Ok(f) => f,
+        Err(FolderError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Vec::new());
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut left = Vec::new();
+    for name in folder.autosaved().map_err(|e| e.to_string())? {
+        // A window holds it: its own unsaved work, not a crash's.
+        if !matches!(folder.holder(&name), Ok(None)) {
+            continue;
+        }
+        let what = match folder.read_autosave(&name) {
+            Ok(Some(a)) => Ok((a.saved_ms, holds(&a))),
+            Ok(None) => continue,
+            Err(why) => Err(why),
+        };
+        left.push(Left { name, what });
+    }
+    left.sort_by_key(|l| std::cmp::Reverse(l.what.as_ref().map_or(0, |w| w.0)));
+    Ok(left)
+}
+
+/// What a copy holds, in words: its sequence's name and how many media
+/// and clips.
+fn holds(a: &Autosave) -> String {
+    let p = &a.project;
+    let media = p.media().len();
+    let clips: usize = p.the_sequence().tracks.iter().map(|t| t.clips.len()).sum();
+    format!(
+        "{}: {media} media, {clips} {}",
+        crate::proxy::printable(&p.the_sequence().name),
+        if clips == 1 { "clip" } else { "clips" },
+    )
+}
+
+fn poll_listing(s: &mut AppState) {
+    let Some((asked, job)) = s.recover.listing.take() else {
+        return;
+    };
+    let listed = match job.poll() {
+        Poll::Pending => {
+            s.recover.listing = Some((asked, job));
+            return;
+        }
+        Poll::Done(r) => r,
+        Poll::Lost => Err("the listing ended without an answer".to_owned()),
+    };
+    match listed {
+        Ok(left) => {
+            s.recover.failed = None;
+            if !asked && !left.is_empty() {
+                s.notices.push(left_notice(&left));
+            }
+            if left.is_empty() {
+                s.notices.retain(|k| *k != NoticeKind::Recover);
+            }
+            s.recover.left = Some(left);
+        }
+        Err(why) => {
+            tracing::warn!("the autosave folder can't be listed: {why}");
+            s.recover.failed = Some(why);
+            s.recover.left = Some(Vec::new());
+        }
+    }
+}
+
+/// The notice at start for untitled copies a crash left.
+fn left_notice(left: &[Left]) -> Notice {
+    let now = spherecut_core::project::autosave::now_ms();
+    let newest = left.iter().find_map(|l| l.what.as_ref().ok().map(|w| w.0));
+    let n = left.len();
+    let what = if n == 1 {
+        "An untitled project's unsaved work was left by a crash".to_owned()
+    } else {
+        format!("{n} untitled projects' unsaved work was left by a crash")
+    };
+    let impact = match newest {
+        Some(ms) => format!(
+            "the newest is from {}: Recover… lists them, to recover or discard",
+            ago(ms, now)
+        ),
+        None => "Recover… lists them, to recover or discard".to_owned(),
+    };
+    Notice::new(NoticeKind::Recover, Severity::Warning, what)
+        .impact(impact)
+        .action(NoticeAction::Recover)
+}
+
+/// File ▸ Recover…, or the notice's button: the window, listed afresh.
+pub fn open_window(s: &mut AppState) {
+    s.recover.window = true;
+    list(s, true);
+}
+
+/// The untitled copy `name` recovered, the open project let go of first
+/// as the user chooses.
+fn ask_untitled(s: &mut AppState, name: OsString) {
+    s.recover.window = false;
+    s.unless_unsaved(Pending::Recover(name));
+}
+
+/// The step [`ask_untitled`] asked for, taken once the open project is
+/// let go of: the copy's lock taken and the copy read, on a job.
+pub(crate) fn recover_untitled(s: &mut AppState, name: OsString) {
+    let Some(root) = s.autosave.root.clone() else {
+        return;
+    };
+    let generation = s.reframe.generation();
+    let n = name.clone();
+    let job = Job::spawn("recover autosave", move || read_untitled(&root, &n));
+    if let Some((_, _, old)) = s.recover.recovering.replace((name, generation, job)) {
+        s.recover.threads.keep(old);
+    }
+}
+
+/// The copy `name` in `root`, read under its lock, which no other
+/// window may hold.
+fn read_untitled(root: &Path, name: &std::ffi::OsStr) -> Result<Recovered, String> {
+    let folder = ProjectFolder::open(root).map_err(|e| e.to_string())?;
+    let lock = folder
+        .lock(name, By::Gui, Duration::ZERO)
+        .map_err(|e| e.to_string())?;
+    let copy = folder
+        .read_autosave(name)?
+        .ok_or("it isn't there any more")?;
+    let status = file::media_status(&copy.project);
+    Ok(Recovered { copy, status, lock })
+}
+
+fn poll_recovering(s: &mut AppState) {
+    let Some((name, generation, job)) = s.recover.recovering.take() else {
+        return;
+    };
+    let read = match job.poll() {
+        Poll::Pending => {
+            s.recover.recovering = Some((name, generation, job));
+            return;
+        }
+        Poll::Done(r) => r,
+        Poll::Lost => Err("the read ended without an answer".to_owned()),
+    };
+    // Another project opened meanwhile: the copy is left for later.
+    if generation != s.reframe.generation() || s.reframe.doc.is_some() {
+        return;
+    }
+    if let Some(left) = &mut s.recover.left {
+        left.retain(|l| l.name != name);
+        if left.is_empty() {
+            s.notices.retain(|k| *k != NoticeKind::Recover);
+        }
+    }
+    match read {
+        Ok(Recovered { copy, status, lock }) => {
+            let opened = Opened {
+                project: copy.project,
+                history: Kept::Kept(copy.history),
+                identity: None,
+                lock: None,
+                status,
+                autosave: Found::None,
+                autosave_status: Vec::new(),
+            };
+            s.opened(None, opened, None);
+            let generation = s.reframe.generation();
+            s.autosave.adopt(generation, Some((name, Arc::new(lock))));
+        }
+        Err(why) => s.notices.push(
+            Notice::new(
+                NoticeKind::Recover,
+                Severity::Warning,
+                "This unsaved work can't be recovered",
+            )
+            .impact(format!(
+                "{}; it is left as it is",
+                crate::stitch::drawable(&why)
+            )),
+        ),
+    }
+}
+
+/// The untitled copy `name` deleted, as the Recover window's Discard
+/// asks.
+fn discard_untitled(s: &mut AppState, name: OsString) {
+    let Some(root) = s.autosave.root.clone() else {
+        return;
+    };
+    s.autosave.discard(To::Untitled {
+        root,
+        name: name.clone(),
+        lock: None,
+    });
+    if let Some(left) = &mut s.recover.left {
+        left.retain(|l| l.name != name);
+        if left.is_empty() {
+            s.notices.retain(|k| *k != NoticeKind::Recover);
+        }
+    }
+}
+
+/// The offer's window and the Recover window, each in the manner of the
+/// project's "Save changes?" window.
+pub fn windows(s: &mut AppState, ctx: &egui::Context) {
+    offer_window(s, ctx);
+    recover_window(s, ctx);
+}
+
+fn offer_window(s: &mut AppState, ctx: &egui::Context) {
+    let Some(offer) = &s.recover.offer else {
+        return;
+    };
+    let now = spherecut_core::project::autosave::now_ms();
+    let name = crate::proxy::file_name(&offer.path);
+    let saved = offer.copy.saved_ms;
+    let mut answer = None;
+    egui::Window::new(OFFER_WINDOW)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.label(format!(
+                "{name} has changes that weren't saved, autosaved at {} ({}).",
+                when(saved),
+                ago(saved, now)
+            ));
+            ui.label(
+                "Recover opens them as unsaved changes, with their undo steps; \
+                 Discard opens the file as it was saved and deletes them.",
+            );
+            ui.horizontal(|ui| {
+                if ui
+                    .button(format!("{RECOVER_FROM} {}", ago(saved, now)))
+                    .clicked()
+                {
+                    answer = Some(true);
+                }
+                if ui.button(DISCARD).clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    if let Some(recover) = answer {
+        answer_offer(s, recover);
+    }
+}
+
+fn recover_window(s: &mut AppState, ctx: &egui::Context) {
+    if !s.recover.window {
+        return;
+    }
+    let now = spherecut_core::project::autosave::now_ms();
+    let mut asked: Option<(bool, OsString)> = None;
+    let mut close = false;
+    let listing = s.recover.listing.is_some();
+    egui::Window::new(RECOVER_WINDOW)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            match (&s.autosave.root, &s.recover.left, &s.recover.failed) {
+                (None, ..) => {
+                    ui.label("Untitled projects aren't autosaved: there is no config folder.");
+                }
+                (Some(root), _, Some(why)) => {
+                    ui.label(format!(
+                        "{} can't be listed: {}",
+                        crate::proxy::printable(&root.display().to_string()),
+                        crate::stitch::drawable(why)
+                    ));
+                }
+                (Some(_), None, None) => {
+                    ui.label("Looking…");
+                }
+                (Some(_), Some(left), None) if left.is_empty() && !listing => {
+                    ui.label("No untitled project's unsaved work was left by a crash.");
+                }
+                (Some(_), Some(left), None) => {
+                    ui.label("Untitled projects' unsaved work a crash left:");
+                    for l in left {
+                        ui.horizontal(|ui| match &l.what {
+                            Ok((ms, holds)) => {
+                                ui.label(format!(
+                                    "{holds}, from {} ({})",
+                                    when(*ms),
+                                    ago(*ms, now)
+                                ));
+                                if ui.button(RECOVER).clicked() {
+                                    asked = Some((true, l.name.clone()));
+                                }
+                                if ui.button(DISCARD).clicked() {
+                                    asked = Some((false, l.name.clone()));
+                                }
+                            }
+                            Err(why) => {
+                                ui.label(format!(
+                                    "{} can't be recovered: {}; it is left as it is",
+                                    crate::proxy::printable(&l.name.to_string_lossy()),
+                                    crate::stitch::drawable(why)
+                                ));
+                            }
+                        });
+                    }
+                }
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+    if close {
+        s.recover.window = false;
+    }
+    match asked {
+        Some((true, name)) => ask_untitled(s, name),
+        Some((false, name)) => discard_untitled(s, name),
+        None => {}
+    }
+}
+
+/// A time since the Unix epoch in milliseconds, in words: its clock time
+/// and date in UTC, as "14:05 UTC on 2 January 2027". Pure.
+pub fn when(ms: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
+    let secs = ms / 1000;
+    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX / 2);
+    let (y, m, d) = civil(days);
+    let in_day = secs % 86_400;
+    let month = MONTHS.get((m as usize).wrapping_sub(1)).unwrap_or(&"?");
+    format!(
+        "{:02}:{:02} UTC on {d} {month} {y}",
+        in_day / 3600,
+        in_day % 3600 / 60
+    )
+}
+
+/// How long before `now` the time `ms` was, in words: "less than a
+/// minute ago", "3 minutes ago", "2 hours ago", "5 days ago". Pure.
+pub fn ago(ms: u64, now: u64) -> String {
+    let mins = now.saturating_sub(ms) / 60_000;
+    let (n, unit) = match mins {
+        0 => return "less than a minute ago".to_owned(),
+        1..60 => (mins, "minute"),
+        60..1440 => (mins / 60, "hour"),
+        _ => (mins / 1440, "day"),
+    };
+    format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
+}
+
+/// The civil date of a day counted from the Unix epoch: year, month
+/// (1 to 12) and day (1 to 31), proleptic Gregorian.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    (
+        y,
+        u32::try_from(m).unwrap_or(1),
+        u32::try_from(d).unwrap_or(1),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_are_said_in_words() {
+        assert_eq!(when(0), "00:00 UTC on 1 January 1970");
+        // 2027-01-02 14:05:30 UTC.
+        assert_eq!(when(1_798_898_730_000), "14:05 UTC on 2 January 2027");
+        // A leap day.
+        assert_eq!(when(951_782_400_000), "00:00 UTC on 29 February 2000");
+        let now = 1_798_898_730_000;
+        assert_eq!(ago(now - 30_000, now), "less than a minute ago");
+        assert_eq!(ago(now - 60_000, now), "1 minute ago");
+        assert_eq!(ago(now - 3 * 60_000, now), "3 minutes ago");
+        assert_eq!(ago(now - 2 * 3_600_000, now), "2 hours ago");
+        assert_eq!(ago(now - 5 * 86_400_000, now), "5 days ago");
+        // A time after now, from a clock moved back, is just now.
+        assert_eq!(ago(now + 60_000, now), "less than a minute ago");
+    }
+}
