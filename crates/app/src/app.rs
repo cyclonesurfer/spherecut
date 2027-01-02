@@ -546,6 +546,8 @@ pub struct AppState {
     pub autosave: crate::autosave::Autosaver,
     /// Recovery of the copies autosave left (D129).
     pub recover: crate::recover::Recover,
+    /// Relinking a media to its file where it is now (D129).
+    pub relink: crate::relink::Relinker,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -860,6 +862,7 @@ impl SpherecutApp {
             seq_map: None,
             autosave: crate::autosave::Autosaver::default(),
             recover: crate::recover::Recover::default(),
+            relink: crate::relink::Relinker::default(),
             controls: Controls::default(),
         };
         if state.player.is_some() {
@@ -889,6 +892,7 @@ impl SpherecutApp {
         s.tick();
         crate::autosave::tick(s, ctx);
         crate::recover::tick(s);
+        crate::relink::tick(s);
         // The smoke run's control: a UI that waits for each decoded frame
         // while the clip plays, as the UI must not (D40). The gate is
         // open, so uploads go on meanwhile.
@@ -1033,6 +1037,7 @@ impl SpherecutApp {
         crate::autosave::let_go(s);
         let mut threads = s.autosave.take_threads();
         threads.extend(s.recover.take_threads());
+        threads.extend(s.relink.take_threads());
         threads.extend(s.files.take_threads());
         threads.extend(s.info.take_threads());
         threads.extend(s.reframe.take_threads());
@@ -1765,6 +1770,7 @@ impl AppState {
             || self.recent.pending()
             || self.autosave.pending()
             || self.recover.pending()
+            || self.relink.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -2289,6 +2295,7 @@ impl AppState {
             | Action::TimelineView
             | Action::BinAdd
             | Action::BinRemove
+            | Action::BinRelink
             | Action::BinSearch
             | Action::BinCheck
             | Action::BinSelect

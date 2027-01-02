@@ -24,6 +24,9 @@
 //! fingerprint; Check files asks again.
 //!
 //! **Removing** a media that clips use is refused, naming the clips.
+//!
+//! **Relinking** an offline or changed media, the one selected, points
+//! it at its file where it is now ([`crate::relink`]).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -158,6 +161,11 @@ impl BinPane {
                 .facts
                 .values()
                 .any(|e| matches!(e, Entry::Queued(_) | Entry::Loading(_)))
+    }
+
+    /// The backend files are probed with.
+    pub fn backend(&self) -> Arc<dyn MediaBackend> {
+        self.backend.clone()
     }
 
     /// Whether an add is under way, its job running or its media waiting
@@ -772,7 +780,9 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
         s.bin.selected = None;
     }
     let selected = s.bin.selected;
+    let relinkable = selected.filter(|m| crate::relink::may_relink(s, *m));
     let mut remove_asked = None;
+    let mut relink_asked = None;
     ui.add(
         egui::TextEdit::singleline(&mut s.bin.search)
             .hint_text("Search by name or camera")
@@ -785,6 +795,16 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
             .clicked()
         {
             remove_asked = selected;
+        }
+        if ui
+            .add_enabled(
+                relinkable.is_some(),
+                egui::Button::new(crate::relink::RELINK_ITEM),
+            )
+            .on_hover_text("Point the offline media selected at its file where it is now")
+            .clicked()
+        {
+            relink_asked = relinkable;
         }
         if ui
             .button("Check files")
@@ -846,6 +866,9 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
     }
     if let Some(m) = remove_asked {
         remove(s, m);
+    }
+    if let Some(m) = relink_asked {
+        crate::relink::open_window(s, m);
     }
 }
 

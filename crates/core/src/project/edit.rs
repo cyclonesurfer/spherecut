@@ -7,6 +7,8 @@
 //! them in order, all or none, and returns them as applied (new ids
 //! filled in) with the edits that undo them.
 
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 use spherecut_sphere::perspective::LensShape;
 use spherecut_sphere::rig::Tune;
@@ -15,8 +17,8 @@ use thiserror::Error;
 use super::anim::{AimDir, Ease, Key, KeyTrack, Orient, OrientMode, Orientation, Target};
 use super::validate::{Code, Problem, check_fov};
 use super::{
-    Caps, Clip, ClipId, ExportSettings, Gains, KeyId, Marker, MarkerId, Media, MediaId, Output,
-    ProfileRef, Project, SequenceId, Source, Stabilize, TargetId, Track, TrackId,
+    Caps, Clip, ClipId, ExportSettings, Fingerprint, Gains, KeyId, Marker, MarkerId, Media,
+    MediaId, Output, ProfileRef, Project, SequenceId, Source, Stabilize, TargetId, Track, TrackId,
 };
 use crate::time::{FrameRate, Time};
 
@@ -221,6 +223,19 @@ pub enum Edit {
         media: MediaId,
         stabilize: Stabilize,
     },
+    /// Point a media at its file where it now is (M5.8, D129): its path,
+    /// absolute and lexical as every media path is in memory, and the
+    /// fingerprint of the file there. The caller probes the file and
+    /// matches it against the media's video first
+    /// ([`super::relink::relink`]), since `apply` does no I/O. Its inverse
+    /// holds the old path and fingerprint. A history file writes both
+    /// paths relative to the project's folder, as the project file writes
+    /// a media's (`file::history_paths_out`).
+    SetMediaPath {
+        media: MediaId,
+        path: PathBuf,
+        fingerprint: Fingerprint,
+    },
 }
 
 /// A key for one of a view's three tracks.
@@ -341,11 +356,12 @@ impl Edit {
             Edit::SetStitch { .. } => "set_stitch",
             Edit::SetCaps { .. } => "set_caps",
             Edit::SetStabilize { .. } => "set_stabilize",
+            Edit::SetMediaPath { .. } => "set_media_path",
         }
     }
 
     /// Every `op` name, in the enum's order.
-    pub const OPS: [&'static str; 30] = [
+    pub const OPS: [&'static str; 31] = [
         "add_media",
         "remove_media",
         "add_clip",
@@ -376,6 +392,7 @@ impl Edit {
         "set_stitch",
         "set_caps",
         "set_stabilize",
+        "set_media_path",
     ];
 }
 
@@ -1181,6 +1198,21 @@ impl Project {
                 vec![Edit::SetStabilize {
                     media: id,
                     stabilize: old,
+                }]
+            }
+            Edit::SetMediaPath {
+                media,
+                path,
+                fingerprint,
+            } => {
+                let id = *media;
+                let m = self.media_or_fail(id)?;
+                let old_path = std::mem::replace(&mut m.path, path.clone());
+                let old_fingerprint = std::mem::replace(&mut m.fingerprint, fingerprint.clone());
+                vec![Edit::SetMediaPath {
+                    media: id,
+                    path: old_path,
+                    fingerprint: old_fingerprint,
                 }]
             }
         })

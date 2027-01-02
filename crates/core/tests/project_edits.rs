@@ -1166,16 +1166,24 @@ fn every_op_is_named_as_serde_writes_it() {
             media: MediaId(1),
             stabilize: Stabilize::default(),
         },
+        Edit::SetMediaPath {
+            media: MediaId(1),
+            path: "/moved/VID_1.mp4".into(),
+            fingerprint: Fingerprint {
+                bytes: 1,
+                head: "0000000000000000".into(),
+            },
+        },
     ];
     assert_eq!(samples.len(), Edit::OPS.len());
-    // M4.7's op is the last (design 3.5); M5.1's five come after
-    // remove_clip (D121), which makes 30.
-    assert_eq!(Edit::OPS.len(), 30);
-    assert_eq!(Edit::OPS.last(), Some(&"set_stabilize"));
+    // M5.8's op is the last (D129), after M4.7's (design 3.5); M5.1's
+    // five come after remove_clip (D121), which makes 31.
+    assert_eq!(Edit::OPS.len(), 31);
+    assert_eq!(Edit::OPS.last(), Some(&"set_media_path"));
     // Control: the samples without it don't name every op.
     let named: Vec<&str> = samples[..samples.len() - 1].iter().map(Edit::op).collect();
     must_fail(
-        "the samples less set_stabilize name every op",
+        "the samples less set_media_path name every op",
         Edit::OPS.iter().all(|op| named.contains(op)),
     );
     for (e, op) in samples.iter().zip(Edit::OPS) {

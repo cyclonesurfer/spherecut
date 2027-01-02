@@ -412,6 +412,7 @@ actions! {
     TimelineView,
     BinAdd,
     BinRemove,
+    BinRelink,
     BinSearch,
     BinCheck,
     BinSelect,
@@ -506,6 +507,8 @@ const PUT: &str = "`edit` with `insert` or `overwrite`: the `media`, the source'
     `view`";
 const TARGETS: &str = "None: an agent names the tracks in each `insert` or `overwrite`";
 const RECENT: &str = "None: they change no project; an agent names the file";
+const RELINK: &str = "`edit` with `set_media_path` (its `media` and `path`): the server probes \
+    the file and checks it holds the media's video, as the window does";
 const RECOVER: &str = "None: an agent's every `edit` and `undo` saves, so it leaves no unsaved \
     work to recover";
 const FILES: &str = "`project` (`create` for a new one); every `edit` and `undo` saves";
@@ -1051,6 +1054,17 @@ impl Action {
                 Pointer,
                 "The bin's Remove from bin",
                 BIN_ADD,
+            ),
+            Action::BinRelink => info(
+                "bin_relink",
+                S::Bin,
+                Window,
+                &[],
+                false,
+                Pointer,
+                "The bin's Relink…, and the missing video's notice's: an offline media pointed at \
+                 its file where it is now, then the others found beside it",
+                RELINK,
             ),
             Action::BinSearch => info(
                 "bin_search",
@@ -1674,6 +1688,7 @@ pub const MENU_ONLY: &[Action] = &[
     Action::TimelineView,
     Action::BinAdd,
     Action::BinRemove,
+    Action::BinRelink,
     Action::BinSearch,
     Action::BinCheck,
     Action::BinSelect,

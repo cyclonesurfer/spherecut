@@ -502,6 +502,12 @@ fn give(s: &mut AppState, now: Instant) {
     let fresh = q.given.is_none_or(|(g, _)| g != generation);
     let opens = opens_of(&doc.project);
     if opens != q.opens {
+        // A media whose open changed, its path relinked (D129), is tried
+        // again, and its offline notice goes once none is left.
+        q.offline.retain(|m| q.opens.get(m) == opens.get(m));
+        if q.offline.is_empty() {
+            s.notices.retain(|k| *k != NoticeKind::MediaOffline);
+        }
         q.player.set_opens(opens.clone(), now);
         q.opens = opens;
     }
@@ -572,8 +578,10 @@ fn events(s: &mut AppState) {
             )
             .impact(format!("{path} can't be opened; its clips show black"))
             .fix(format!(
-                "Put the video back at {path} and open the project again"
-            )),
+                "Relink… to point it at the file where it is now, or put the video back at \
+                 {path} and open the project again"
+            ))
+            .action(crate::notices::NoticeAction::Relink(media)),
         );
     }
 }

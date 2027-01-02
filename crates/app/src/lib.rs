@@ -33,6 +33,7 @@ pub mod proxy;
 pub mod recent;
 pub mod recover;
 pub mod reframe;
+pub mod relink;
 pub mod run;
 pub mod sequence;
 pub mod settings;

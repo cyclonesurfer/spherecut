@@ -241,6 +241,13 @@ pub const OPS: &[Op] = &[
         example: r#"{"op": "set_stabilize", "media": 12, "stabilize": {"mode": "lock", "smoothing_s": 1, "heading_offset_deg": 0, "max_correction_deg": null, "reference_s": 0, "sync_offset_ms": 0}}"#,
     },
     Op {
+        op: "set_media_path",
+        does: "Point a video at its file where it now is, by path (probed beneath the roots): \
+               it must hold the same video (stream, size, rate, length within a frame); \
+               another copy or encode of it applies with a warning.",
+        example: r#"{"op": "set_media_path", "media": 12, "path": "moved/cam.insv"}"#,
+    },
+    Op {
         op: "apply_profile",
         does: "A camera video's tune, and its geometry if it has one (then with no other edit \
                of that media in the call but set_caps), from the stitch profile at path beneath \

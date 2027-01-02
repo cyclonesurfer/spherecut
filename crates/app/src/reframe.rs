@@ -932,6 +932,7 @@ impl AppState {
                 }
             }
             NoticeAction::Recover => crate::recover::open_window(self),
+            NoticeAction::Relink(media) => crate::relink::open_window(self, media),
         }
     }
 
@@ -1436,9 +1437,11 @@ impl AppState {
                     m.path.display()
                 ))
                 .fix(format!(
-                    "Put the video back at {} and open the project again",
+                    "Relink… to point it at the file where it is now, or put the video back \
+                     at {} and open the project again",
                     m.path.display()
-                )),
+                ))
+                .action(NoticeAction::Relink(m.id)),
             );
             return;
         }
@@ -2014,6 +2017,7 @@ impl AppState {
 /// The project's windows: "Save changes?", Save as, and "Replace it?".
 pub fn windows(s: &mut AppState, ctx: &egui::Context) {
     crate::recover::windows(s, ctx);
+    crate::relink::window(s, ctx);
     confirm_window(s, ctx);
     save_as_window(s, ctx);
     replace_window(s, ctx);

@@ -90,6 +90,8 @@ pub enum NoticeKind {
     /// Untitled projects' unsaved work a crash left, or one that can't be
     /// recovered (D129).
     Recover,
+    /// A media relinked to another copy of its video (D129).
+    Relink,
 }
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report
@@ -156,6 +158,9 @@ pub enum NoticeAction {
     /// The Recover window opened, listing the untitled projects' unsaved
     /// work a crash left (D129).
     Recover,
+    /// The Relink window opened for the media whose file is missing
+    /// (D129).
+    Relink(spherecut_core::project::MediaId),
 }
 
 /// One banner.
@@ -588,6 +593,7 @@ impl Notices {
                                     NoticeAction::PlayProxy => PLAY_LRV,
                                     NoticeAction::OpenMaster => OPEN_MASTER,
                                     NoticeAction::Recover => RECOVER_LIST,
+                                    NoticeAction::Relink(_) => crate::relink::RELINK_ITEM,
                                 };
                                 if ui.small_button(label).clicked() {
                                     asked = Some(a);

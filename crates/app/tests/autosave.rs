@@ -5,7 +5,10 @@
 //! project's copy in the config folder, and a write that fails said once
 //! and tried again; a crash's copy offered back as the project opens,
 //! recovered with its undo steps or discarded, another project's or an
-//! older one not offered, and untitled projects' copies listed at start.
+//! older one not offered, and untitled projects' copies listed at start;
+//! and an offline media relinked (M5.8's part 3), the one clip's player
+//! and the sequence's playing it, the folder it was found in searched
+//! for the others.
 //!
 //! The autosave's clock is moved by the test (`Autosaver::ahead`), never
 //! waited for.
@@ -19,17 +22,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use spherecut_app::SpherecutApp;
 use spherecut_app::autosave::INTERVAL;
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::recover::{DISCARD, RECOVER, RECOVER_FROM};
+use spherecut_app::relink::{RELINK_BUTTON, RELINK_FOUND, RELINK_ITEM, RELINK_PATH, RELINK_STEP};
 use spherecut_core::project::autosave::{Base, now_ms};
 use spherecut_core::project::{
     By, Edit, History, INITIAL_VIEW, Origin, Project, ProjectFolder, ProjectLock,
 };
+use spherecut_core::{FrameRate, Time};
 use spherecut_media::backend::FfmpegBackend;
+use spherecut_media::backend::SeekMode;
+use spherecut_playback::SequenceShown;
+use spherecut_synth::media::{self as synth, Spec};
 use spherecut_testkit::control::must_fail;
 
 type H = Harness<'static, SpherecutApp>;
@@ -637,4 +646,265 @@ fn untitled_copies_left_by_a_crash_are_listed_at_start() {
     assert!(!side(&first).exists(), "the recovered copy after exit");
     assert!(side(&held).exists());
     drop(held_lock);
+}
+
+/// Frame `n` at 30 fps.
+fn at(n: i64) -> Time {
+    FrameRate::FPS_30.frame_to_time(n).unwrap()
+}
+
+/// A small clip of `pattern` at `width` by `height`, 12 frames at 30
+/// fps, written into `dir` as `name.mp4`.
+fn small(dir: &Path, name: &str, pattern: spherecut_synth::Pattern, width: u32) -> PathBuf {
+    synth::write(
+        &Spec {
+            name: name.into(),
+            pattern,
+            width,
+            height: width / 2,
+            frames: 12,
+            spherical: true,
+            ..Spec::default()
+        },
+        dir,
+    )
+    .unwrap()
+}
+
+/// A project of the files `media`, saved as `trip.spherecut` in `dir`:
+/// the first's one clip, then each other's whole file after it on V1.
+fn project_of(dir: &Path, media: &[&Path]) -> PathBuf {
+    use spherecut_core::project::{Clip, ClipId, Range};
+    let backend = FfmpegBackend::new();
+    let entry = |p: &Path| spherecut_app::media_bin::media_of(&backend, p).unwrap();
+    let mut project = Project::untitled(entry(media[0]), INITIAL_VIEW).unwrap();
+    let v1 = project.the_sequence().tracks[0].id;
+    for (i, m) in media.iter().enumerate().skip(1) {
+        project
+            .apply(&[Edit::AddMedia { media: entry(m) }])
+            .unwrap();
+        let id = project.media()[i].id;
+        project
+            .apply(&[Edit::AddClip {
+                track: v1,
+                clip: Clip {
+                    id: ClipId::NEW,
+                    media: id,
+                    source: Range {
+                        start: at(0),
+                        end: at(12),
+                    },
+                    at: at(12 * i as i64),
+                    markers: Vec::new(),
+                    view: INITIAL_VIEW.anim(Time::ZERO),
+                    link: None,
+                },
+            }])
+            .unwrap();
+    }
+    ProjectFolder::open(dir)
+        .unwrap()
+        .create(OsStr::new("trip.spherecut"), &project, &History::new())
+        .unwrap();
+    dir.join("trip.spherecut")
+}
+
+/// `text` typed into the Relink window's path field, in place of what
+/// it held, and Relink pressed.
+fn relink_to(h: &mut H, text: &Path) {
+    common::step_until(h, WAIT, "the path field", |a| {
+        a.state.relink.open_for().is_some()
+    });
+    h.step();
+    h.get_by_role_and_label(Role::TextInput, RELINK_PATH)
+        .focus();
+    h.step();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, RELINK_PATH)
+        .type_text(&text.display().to_string());
+    h.step();
+    h.step();
+    h.get_by_role_and_label(Role::Button, RELINK_BUTTON).click();
+    h.step();
+}
+
+/// The open project's media paths, in its order.
+fn media_paths(h: &H) -> Vec<PathBuf> {
+    h.state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .media()
+        .iter()
+        .map(|m| m.path.clone())
+        .collect()
+}
+
+/// A project of one clip whose file moved opens with the missing
+/// video's notice, whose Relink… opens the window; a file of another
+/// picture size is refused there in words naming it, and the moved file
+/// relinks as one step, the one player then opening it and showing its
+/// frame, the notice gone; undo puts the old path back. Control: the
+/// file isn't at its old path.
+#[test]
+fn an_offline_clip_is_relinked_and_plays() {
+    let dir = folder("relink-one");
+    std::fs::create_dir_all(dir.join("old")).unwrap();
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    let old = dir.join("old/grid.mp4");
+    std::fs::copy(common::grid_clip(), &old).unwrap();
+    let path = project_of(&dir, &[&old]);
+    let new = dir.join("new/grid.mp4");
+    std::fs::rename(&old, &new).unwrap();
+    must_fail("the clip's file at its old path", old.exists());
+    let wide = small(&dir, "wide", spherecut_synth::Pattern::Grid, 512);
+    let mut h = window(&path);
+    common::step_until(&mut h, WAIT, "the missing video's notice", |a| {
+        a.state.notices.get(&NoticeKind::MediaOffline).is_some()
+    });
+    assert!(h.state().state.player_file().is_none());
+    h.step();
+    h.get_by_label(RELINK_ITEM).click();
+    h.step();
+
+    relink_to(&mut h, &wide);
+    common::step_until(&mut h, WAIT, "the refusal", |a| {
+        a.state.relink.refused().is_some()
+    });
+    let why = h.state().state.relink.refused().unwrap().to_owned();
+    assert!(why.contains("isn't media 1's video"), "{why}");
+    assert!(why.contains("512×256, not 1024×512"), "{why}");
+    assert_eq!(media_paths(&h), std::slice::from_ref(&old));
+
+    relink_to(&mut h, &new);
+    common::step_until(&mut h, WAIT, "the relink", |a| {
+        a.state.relink.open_for().is_none()
+    });
+    assert_eq!(media_paths(&h), std::slice::from_ref(&new));
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    assert_eq!(doc.undo_label().as_deref(), Some(RELINK_STEP));
+    common::step_until(&mut h, WAIT, "the relinked file shown", |a| {
+        a.state.player_file() == Some(new.as_path()) && a.state.shown.is_some()
+    });
+    assert!(
+        h.state()
+            .state
+            .notices
+            .get(&NoticeKind::MediaOffline)
+            .is_none()
+    );
+    h.state_mut().state.undo();
+    assert_eq!(media_paths(&h), [old]);
+}
+
+/// A sequence of two clips whose files moved together: the offline
+/// clip's notice opens the window for one, whose relink searches the
+/// folder it was found in and offers the other, found there by its name
+/// and size; Relink these too relinks it in one more step, and both
+/// clips then play, each its own frame, none offline. Control: before
+/// the relink, the first clip doesn't show.
+#[test]
+fn a_sequences_offline_clips_are_found_beside_the_one_relinked() {
+    let dir = folder("relink-sequence");
+    let old = dir.join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let a = small(&old, "a", spherecut_synth::Pattern::Grid, 256);
+    let b = small(&old, "b", spherecut_synth::Pattern::Seam, 256);
+    let path = project_of(&dir, &[&a, &b]);
+    let new = dir.join("new");
+    std::fs::rename(&old, &new).unwrap();
+    let mut h = window_with(vec![path], None);
+    common::step_until(&mut h, WAIT, "the offline clip", |a| {
+        a.state.sequence_mode() && a.state.notices.get(&NoticeKind::MediaOffline).is_some()
+    });
+    let shown = |h: &H| {
+        h.state()
+            .state
+            .seq
+            .as_ref()
+            .and_then(|q| q.presented.as_ref())
+            .map(|p| p.shown.clone())
+    };
+    common::step_until(&mut h, WAIT, "the first clip offline", |a| {
+        a.state
+            .seq
+            .as_ref()
+            .and_then(|q| q.presented.as_ref())
+            .is_some()
+    });
+    must_fail(
+        "the first clip shown before the relink",
+        matches!(shown(&h), Some(SequenceShown::Clip { .. })),
+    );
+    h.step();
+    h.get_by_label(RELINK_ITEM).click();
+    h.step();
+    // The notice names the clip whose file the sequence's players tried
+    // last: either.
+    let asked = h.state().state.relink.open_for().expect("the window");
+    let first = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .media()[0]
+        .id;
+    let (this, other, left) = if asked == first {
+        ("a.mp4", "b.mp4", [new.join("a.mp4"), b.clone()])
+    } else {
+        ("b.mp4", "a.mp4", [a.clone(), new.join("b.mp4")])
+    };
+    relink_to(&mut h, &new.join(this));
+    common::step_until(&mut h, WAIT, "the folder searched", |a| {
+        !a.state.relink.found().is_empty()
+    });
+    assert_eq!(h.state().state.relink.found(), [other]);
+    assert_eq!(media_paths(&h), left);
+    h.step();
+    h.get_by_label(RELINK_FOUND).click();
+    h.step();
+    assert_eq!(media_paths(&h), [new.join("a.mp4"), new.join("b.mp4")]);
+    assert!(h.state().state.relink.open_for().is_none());
+    let doc = h.state().state.reframe.doc.as_ref().unwrap();
+    assert_eq!(doc.undo_label().as_deref(), Some(RELINK_STEP));
+    assert_eq!(
+        doc.history.steps().len(),
+        2,
+        "two steps: the relink and the finds"
+    );
+    for (frame, want) in [(3, 0), (15, 1)] {
+        h.state_mut()
+            .state
+            .seek_sequence(at(frame), SeekMode::Exact);
+        let id = h
+            .state()
+            .state
+            .reframe
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .media()[want]
+            .id;
+        common::step_until(&mut h, WAIT, "the clip's frame", |a| {
+            matches!(
+                a.state.seq.as_ref().and_then(|q| q.presented.as_ref()).map(|p| &p.shown),
+                Some(SequenceShown::Clip { media, .. }) if *media == id
+            )
+        });
+    }
+    assert!(h.state().state.seq.as_ref().unwrap().offline.is_empty());
+    assert!(
+        h.state()
+            .state
+            .notices
+            .get(&NoticeKind::MediaOffline)
+            .is_none()
+    );
 }

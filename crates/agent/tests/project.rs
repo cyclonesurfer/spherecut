@@ -422,6 +422,10 @@ fn every_op_of_the_reference_applies_and_undoes_to_what_was_there() {
     // The stitch ops name the reference's camera media 12: cam.insv,
     // probed as `project create` probes it (M3 plan 11.3).
     let cam = dir.camera("cam.insv");
+    // set_media_path's example points media 12 at a copy of its file
+    // moved into moved/ (M5.8).
+    std::fs::create_dir_all(dir.path("moved")).unwrap();
+    dir.camera("moved/cam.insv");
     let tools = dir.tools();
     let p = dir.camera_fixture("a.spherecut", camera_media(&cam));
     // apply_profile's example reads profiles/indoor.json beneath the root:
@@ -710,6 +714,131 @@ fn undo_takes_back_the_agents_steps_and_not_the_users() {
     ok(&tools, "undo", json!({"file": p}));
     let e = refused(&tools, "undo", json!({"file": p}));
     assert_eq!(e.code, codes::NOTHING_TO_UNDO, "{e:?}");
+}
+
+/// `set_media_path` (M5.8, D129): a project made of clips/a.mp4, the
+/// file then moved, is pointed at it where it now is: probed beneath the
+/// roots, one step the agent may undo, the media's path the new one and
+/// its fingerprint the file's; a dry run saves nothing. Another encode
+/// of the same video applies with the warning `other_copy`. A file of
+/// another picture size is refused `bad_edit` in words naming the
+/// difference, at the edit's path, and a fingerprint given refused as an
+/// unknown field, each saving nothing. Control: the moved file at its
+/// old path isn't there, so the project needed the relink.
+#[test]
+fn set_media_path_points_a_media_at_its_moved_file() {
+    let _t = timed("set_media_path_points_a_media_at_its_moved_file");
+    let dir = TempDir::new("relink");
+    let clip = dir.clip("clips", "a");
+    let tools = dir.tools();
+    ok(
+        &tools,
+        "project",
+        json!({"file": "cut.spherecut", "create": {"media": clip}}),
+    );
+    let p = dir.path("cut.spherecut");
+    std::fs::create_dir_all(dir.path("moved")).unwrap();
+    std::fs::rename(&clip, dir.path("moved/a.mp4")).unwrap();
+    must_fail("the media at its old path", clip.exists());
+    let before = load(&p);
+    let relink = json!([{"op": "set_media_path", "media": 1, "path": "moved/a.mp4"}]);
+
+    // A dry run saves nothing.
+    let bytes = std::fs::read(&p).unwrap();
+    let r = ok(
+        &tools,
+        "edit",
+        json!({"file": p, "dry_run": true, "edits": relink}),
+    );
+    assert_eq!(r["dry_run"], true, "{r}");
+    assert_eq!(std::fs::read(&p).unwrap(), bytes);
+
+    let r = ok(&tools, "edit", edit(&p, relink.clone()));
+    assert_eq!(r["label"], "Set media path", "{r}");
+    assert_eq!(r["undo"]["agent_may"], true, "{r}");
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let after = load(&p);
+    assert_eq!(after.media()[0].path, dir.path("moved/a.mp4"));
+    assert_eq!(after.media()[0].fingerprint, before.media()[0].fingerprint);
+    assert_eq!(after.media()[0].video, before.media()[0].video);
+    let summary = ok(&tools, "project", json!({"file": p}));
+    assert_eq!(summary["media"][0]["status"], "present", "{summary}");
+    let u = ok(&tools, "undo", json!({"file": p}));
+    assert_eq!(u["undone"], "Set media path", "{u}");
+    assert!(load(&p).same_content(&before));
+
+    // Another encode of the same video: applied, with a warning.
+    let other = media::write(
+        &Spec {
+            name: "a".into(),
+            width: 256,
+            height: 128,
+            frames: 10,
+            spherical: true,
+            flash: vec![3],
+            ..Spec::default()
+        },
+        &dir.path("other"),
+    )
+    .unwrap();
+    let r = ok(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([{"op": "set_media_path", "media": 1, "path": other}]),
+        ),
+    );
+    let w = &r["warnings"][0];
+    assert_eq!(w["code"], "other_copy", "{r}");
+    assert!(
+        w["message"].as_str().unwrap().contains("the relink stands"),
+        "{r}"
+    );
+    assert_ne!(
+        load(&p).media()[0].fingerprint,
+        before.media()[0].fingerprint
+    );
+
+    // Refused, saving nothing: another picture size, and a fingerprint
+    // given.
+    let wide = media::write(
+        &Spec {
+            name: "a".into(),
+            width: 512,
+            height: 256,
+            frames: 10,
+            spherical: true,
+            ..Spec::default()
+        },
+        &dir.path("wide"),
+    )
+    .unwrap();
+    let bytes = std::fs::read(&p).unwrap();
+    let e = refused(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([{"op": "set_media_path", "media": 1, "path": wide}]),
+        ),
+    );
+    assert_eq!(e.code, codes::BAD_EDIT, "{e:?}");
+    assert_eq!(e.argument.as_deref(), Some("edits[0].path"), "{e:?}");
+    assert!(e.message.contains("isn't media 1's video"), "{}", e.message);
+    assert!(e.message.contains("512×256, not 256×128"), "{}", e.message);
+    let e = refused(
+        &tools,
+        "edit",
+        edit(
+            &p,
+            json!([{"op": "set_media_path", "media": 1, "path": "moved/a.mp4",
+                    "fingerprint": {"bytes": 1, "head": "0000000000000000"}}]),
+        ),
+    );
+    assert_eq!(e.code, codes::BAD_ARGUMENT, "{e:?}");
+    assert!(e.message.contains("fingerprint"), "{}", e.message);
+    assert_eq!(std::fs::read(&p).unwrap(), bytes);
 }
 
 #[test]

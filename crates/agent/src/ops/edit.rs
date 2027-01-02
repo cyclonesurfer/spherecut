@@ -15,7 +15,7 @@ use spherecut_camera::profile::{self, OtherCalibration, ProfileError};
 use spherecut_core::project::Gains;
 use spherecut_core::project::{
     AnyKey, AnyKeys, ClipId, Code, DualFisheye, Edit, EditError, Fingerprint, Kept, Key, MarkerId,
-    Media, MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId, file,
+    Media, MediaId, Origin, Problem, Project, Source, StabilizeMode, TargetId, file, relink,
 };
 use spherecut_core::{FrameRate, Time};
 use spherecut_media::motion::{self, MotionError};
@@ -566,6 +566,9 @@ fn edit(
         )?;
         return Ok(Edit::AddMedia { media });
     }
+    if v.get("op").and_then(Value::as_str) == Some(SET_MEDIA_PATH) {
+        return media_path_form(i, v, project, near, cx, &mut doubts.said);
+    }
     if v.get("op").and_then(Value::as_str) == Some("set_source") {
         match v.pointer("/source/kind").and_then(Value::as_str) {
             Some("camera") => return camera_form(i, v, project, cx),
@@ -626,6 +629,77 @@ fn edit(
         return Ok(e);
     }
     wire(&arg, v, project)
+}
+
+/// The op that points a media at its file where it now is (M5.8).
+const SET_MEDIA_PATH: &str = "set_media_path";
+
+/// `set_media_path` as the agent writes it, `{"op": "set_media_path",
+/// "media": M, "path": P}` (M5.8, D129): the file at `P` probed beneath
+/// the roots as `add_media` probes one, refused as it refuses one, and
+/// named near the project's folder `near`; then checked to hold media
+/// M's video (`relink::relink`: the same stream, picture size and rate,
+/// and a duration within a frame), a file that doesn't refused
+/// `bad_edit` in those words. Its fingerprint is always the file's, so
+/// the agent gives none; a file whose contents differ from those the
+/// media was added with applies with the warning `other_copy`.
+fn media_path_form(
+    i: usize,
+    v: Value,
+    project: &Project,
+    near: &Path,
+    cx: &Ctx,
+    said: &mut Vec<Warning>,
+) -> Result<Edit, ToolError> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Form {
+        #[serde(rename = "op")]
+        _op: String,
+        media: MediaId,
+        path: String,
+    }
+    let arg = format!("edits[{i}]");
+    let form: Form = serde_json::from_value(v).map_err(|e| {
+        ToolError::new(
+            codes::BAD_ARGUMENT,
+            format!(
+                "set_media_path takes a media and a path and nothing else: the file is probed \
+                 for the rest ({e})"
+            ),
+        )
+        .at(arg.clone())
+        .valid(r#"{"op": "set_media_path", "media": 1, "path": "moved/a.mp4"}"#)
+    })?;
+    let refused = |problem| {
+        bad_edit(EditError {
+            index: i,
+            op: SET_MEDIA_PATH,
+            problem,
+        })
+    };
+    let Some(m) = project.media_by_id(form.media) else {
+        return Err(refused(Problem::new(
+            Code::NotFound,
+            format!("there is no media {}", form.media),
+        )));
+    };
+    // What probing the file finds to doubt is add_media's to say: this
+    // file is checked against the media, whose source it keeps.
+    let mut doubts = Vec::new();
+    let probed = probe_media(
+        &format!("{arg}.path"),
+        Path::new(&form.path),
+        near,
+        cx,
+        &mut doubts,
+    )?;
+    let r = relink::relink(m, probed.path, &probed.video, &probed.fingerprint)
+        .map_err(|p| refused(p).at(format!("{arg}.path")))?;
+    if let Some(w) = r.warning {
+        said.push(Warning::new("other_copy", format!("{arg}: {w}")));
+    }
+    Ok(r.edit)
 }
 
 /// Edit `i`'s `set_caps` at `pole`, when that cap is a patch (M3.20,
@@ -1662,7 +1736,8 @@ mod tests {
     }
 
     /// Every example in the reference, in the file's form, but those the
-    /// server expands by reading a file: `add_media`, probed by its path,
+    /// server expands by reading a file: `add_media` and `set_media_path`,
+    /// probed by their paths,
     /// `set_source`'s camera form, which reads the file's calibration
     /// (M3 plan 11.3), and `apply_profile`, which reads a stitch profile
     /// (M3 plan 14 and 17).
@@ -1673,6 +1748,7 @@ mod tests {
             .filter(|o| {
                 let example = reference::example(o);
                 o.op != "add_media"
+                    && o.op != SET_MEDIA_PATH
                     && !reference::SERVER_OPS.contains(&o.op)
                     && example.pointer("/source/kind").and_then(Value::as_str) != Some("camera")
             })
@@ -1709,9 +1785,9 @@ mod tests {
     /// The camera media the reference adds last is media 12, after
     /// target 10 and its one key 11, and every per-media op's example
     /// (the stitch ops', `apply_profile`'s among them, and
-    /// set_stabilize's: each op whose example names a media, other than
-    /// remove_media's and the operations' insert and overwrite, which lay
-    /// a clip of media 1) names it; without one, the project's one media
+    /// set_stabilize's and set_media_path's: each op whose example names
+    /// a media, other than remove_media's and the operations' insert and
+    /// overwrite, which lay a clip of media 1) names it; without one, the project's one media
     /// is 1. Control: the three ops the test named before
     /// `set_stabilize` and `apply_profile` aren't all of them.
     #[test]
@@ -1738,6 +1814,7 @@ mod tests {
             "set_stitch",
             "set_caps",
             "set_stabilize",
+            "set_media_path",
             "apply_profile",
         ];
         assert_eq!(named, want);

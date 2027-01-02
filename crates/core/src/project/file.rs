@@ -175,18 +175,25 @@ fn near_real(p: &Path, real_folder: &Path) -> PathBuf {
 }
 
 /// Each cap patch path `history`'s steps carry, in a `set_caps` edit or
-/// a media an `add_media` edit adds, given to `f`: the paths a history
-/// file writes relative to its project's folder and reads against it, as
-/// the project file does (the D76 review's third finding), so that a
-/// moved folder's undo and redo name each PNG where it now is. A media's
-/// own path stays as the step holds it, absolute, as history schema 1
-/// has always written it.
+/// a media an `add_media` edit adds, and each path a `set_media_path`
+/// edit carries (M5.8, D129), given to `f`: the paths a history file
+/// writes relative to its project's folder and reads against it, as the
+/// project file does (the D76 review's third finding), so that a moved
+/// folder's undo and redo name each file where it now is. A media's own
+/// path in an `add_media` stays as the step holds it, absolute, as
+/// history schema 1 has always written it; a build before M5.8 reads no
+/// history with a `set_media_path` in it (D129), so that op's paths are
+/// written as the project file writes a media's.
 fn each_history_patch_path(history: &mut History, mut f: impl FnMut(&mut PathBuf)) {
     for step in history.steps_mut() {
         for edit in step.edits.iter_mut().chain(step.inverse.iter_mut()) {
             let caps = match edit {
                 Edit::SetCaps { caps, .. } => caps,
                 Edit::AddMedia { media } => &mut media.caps,
+                Edit::SetMediaPath { path, .. } => {
+                    f(path);
+                    continue;
+                }
                 _ => continue,
             };
             for (_, path) in patch_paths(caps) {
