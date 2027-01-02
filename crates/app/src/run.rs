@@ -428,6 +428,8 @@ struct Leftover {
     player: Option<Player>,
     /// The sequence's player, once a project of clips opened (M5.5).
     sequence: Option<spherecut_playback::SequencePlayer>,
+    /// The source view's player, once a source opened (M5.6).
+    source: Option<Player>,
     threads: Vec<JoinHandle<()>>,
     /// How the smoke run ended, if there was one and it did.
     smoke: Option<Outcome>,
@@ -446,6 +448,16 @@ fn join(left: Leftover) {
                 panicked = ?report.panicked,
                 still_running = ?report.still_running,
                 "the player's threads didn't all end"
+            );
+        }
+    }
+    if let Some(source) = left.source {
+        let report = source.join(PLAYER_BUDGET);
+        if !report.is_clean() {
+            tracing::warn!(
+                panicked = ?report.panicked,
+                still_running = ?report.still_running,
+                "the source player's threads didn't all end"
             );
         }
     }
@@ -532,6 +544,7 @@ impl eframe::App for EframeApp {
         if let Ok(mut left) = self.leftover.try_borrow_mut() {
             left.player = self.app.state.player.take();
             left.sequence = self.app.state.seq.take().map(|q| q.player);
+            left.source = self.app.state.source.take_player();
             left.threads = self.app.take_threads();
             left.smoke = self.app.smoke.as_ref().and_then(|s| s.outcome().cloned());
         }

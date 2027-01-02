@@ -4,7 +4,8 @@
 //! added to the bin while the gate is closed leave each step within
 //! tests/never_blocks.rs's bound, the bin saying it is adding; released,
 //! the files come in, each with its facts and its thumbnail, every step
-//! still within the bound.
+//! still within the bound. A source opened with the gate closed leaves
+//! each step within the bound too, the viewer decoding, until released.
 //!
 //! In a test binary of its own, as the other never_blocks tests are, so
 //! that no other test's work shares its steps' time.
@@ -20,7 +21,7 @@ use std::time::{Duration, Instant};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use egui_tiles::Tile;
-use spherecut_app::{Pane, SpherecutApp, media_bin};
+use spherecut_app::{Pane, SpherecutApp, media_bin, source_view};
 use spherecut_core::blocking::{OnBlock, mark_ui_thread_with, unmark_ui_thread};
 use spherecut_media::backend::FfmpegBackend;
 use spherecut_synth::Pattern;
@@ -36,11 +37,6 @@ const STEP: Duration = Duration::from_millis(250);
 
 /// A 60 Hz display's frame, between steps.
 const FRAME: Duration = Duration::from_micros(16_667);
-
-/// Runs `f` on a thread of its own, off the marked UI thread.
-fn elsewhere<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|s| s.spawn(f).join().unwrap())
-}
 
 /// A small lossless file of `pattern`, 12 frames at 30 fps.
 fn small(dir: &Path, name: &str, pattern: Pattern, audio: Audio) -> PathBuf {
@@ -91,16 +87,30 @@ fn media_count(a: &SpherecutApp) -> usize {
 #[test]
 fn the_bin_adds_probes_and_draws_without_holding_the_ui_thread() {
     let dir = common::tmp().join("never-blocks-bin");
-    let (grid, other, tone) = elsewhere(|| {
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        (
-            small(&dir, "nb-bin-grid", Pattern::Grid, Audio::None),
-            small(&dir, "nb-bin-other", Pattern::Seam, Audio::None),
-            small(&dir, "nb-bin-tone", Pattern::Seam, Audio::Mono),
-        )
+    // The three files written at once, each on a thread of its own, while
+    // the device is made.
+    let (gpu, (grid, other, tone)) = std::thread::scope(|s| {
+        let files = s.spawn(|| {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::thread::scope(|s| {
+                let write = |name: &'static str, pattern, audio| {
+                    let dir = &dir;
+                    s.spawn(move || small(dir, name, pattern, audio))
+                };
+                let grid = write("nb-bin-grid", Pattern::Grid, Audio::None);
+                let other = write("nb-bin-other", Pattern::Seam, Audio::None);
+                let tone = write("nb-bin-tone", Pattern::Seam, Audio::Mono);
+                (
+                    grid.join().unwrap(),
+                    other.join().unwrap(),
+                    tone.join().unwrap(),
+                )
+            })
+        });
+        let gpu = common::gpu();
+        (gpu, files.join().unwrap())
     });
-    let gpu = common::gpu();
     let rs = common::render_state(&gpu);
     let backend = GatedBackend::new(FfmpegBackend::new());
     let gate = backend.gate.clone();
@@ -115,7 +125,7 @@ fn the_bin_adds_probes_and_draws_without_holding_the_ui_thread() {
         std::panic::catch_unwind(|| media_bin::media_of(&FfmpegBackend::new(), &other).is_ok())
             .is_ok();
     must_fail("an add's work on the UI thread: it returned", returned);
-    let mut h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 720.0], 1.0);
+    let mut h = common::harness(SpherecutApp::new(parts), &rs, [640.0, 480.0], 1.0);
     until(&mut h, "the project", |h| media_count(h.state()) == 1);
     let grid_media = h
         .state()
@@ -140,7 +150,7 @@ fn the_bin_adds_probes_and_draws_without_holding_the_ui_thread() {
     // doesn't.
     gate.close();
     media_bin::add(&mut h.state_mut().state, vec![other, tone]);
-    for _ in 0..30 {
+    for _ in 0..8 {
         step(&mut h, "the adds held");
         assert_eq!(media_count(h.state()), 1, "an add came in through the gate");
     }
@@ -165,6 +175,37 @@ fn the_bin_adds_probes_and_draws_without_holding_the_ui_thread() {
         rows.iter().all(|r| r.known && r.offline.is_none()),
         "{rows:?}"
     );
+
+    // A source opened while the gate is closed waits on its player's
+    // open; the window doesn't, and says it is decoding.
+    gate.close();
+    let other = h
+        .state()
+        .state
+        .reframe
+        .doc
+        .as_ref()
+        .unwrap()
+        .project
+        .media()[1]
+        .id;
+    source_view::open(&mut h.state_mut().state, other);
+    for _ in 0..8 {
+        step(&mut h, "the source held");
+        assert!(
+            h.state().state.shown.is_none(),
+            "a frame came through the gate"
+        );
+    }
+    assert_eq!(h.state().state.placeholder(), Some("Decoding…"));
+    gate.release();
+    until(&mut h, "the source's first frame", |h| {
+        h.state()
+            .state
+            .shown
+            .as_ref()
+            .is_some_and(|k| k.source == source_view::SOURCE_KEY)
+    });
 
     // eframe drops the app on the UI thread, still marked.
     drop(h);

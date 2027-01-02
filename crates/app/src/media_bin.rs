@@ -761,7 +761,10 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
     }
     match asked {
         Some(RowAsk::Select(m)) => s.bin.selected = Some(m),
-        Some(RowAsk::Open(m)) => s.bin.selected = Some(m),
+        Some(RowAsk::Open(m)) => {
+            s.bin.selected = Some(m);
+            crate::source_view::open(s, m);
+        }
         None => {}
     }
     if let Some(m) = remove_asked {
@@ -770,8 +773,7 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
 }
 
 /// One row: the thumbnail, the name, and the fields under it. A click
-/// selects it, a double click opens it in the source view, and a drag
-/// carries its cut to the timeline.
+/// selects it, and a double click opens it in the source view.
 fn row_ui(s: &mut AppState, ui: &mut egui::Ui, row: &Row) -> Option<RowAsk> {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, ROW_PT), Sense::click_and_drag());

@@ -504,6 +504,8 @@ pub struct AppState {
     pub peeks: crate::peeks::Peeks,
     /// The media bin's own state (M5.6).
     pub bin: crate::media_bin::BinPane,
+    /// The source view's own state and player (M5.6).
+    pub source: crate::source_view::SourceView,
     /// What the sequence player is made of: none once it failed to start,
     /// or with no player.
     pub(crate) seq_parts: Option<crate::sequence::SeqParts>,
@@ -710,6 +712,7 @@ impl SpherecutApp {
             backend: backend.clone(),
             clock: clock.clone(),
             audio: audio.is_some(),
+            audio_out: audio.clone(),
             repaint: repaint.clone(),
             hw: None,
             hw_later: None,
@@ -814,6 +817,7 @@ impl SpherecutApp {
             timeline: crate::timeline_pane::TimelinePane::default(),
             peeks: crate::peeks::Peeks::new(seq_parts.backend.clone()),
             bin: crate::media_bin::BinPane::new(seq_parts.backend.clone()),
+            source: crate::source_view::SourceView::default(),
             seq_parts: None,
             seq_map: None,
             controls: Controls::default(),
@@ -862,6 +866,8 @@ impl SpherecutApp {
             p.present(Instant::now())
         });
         crate::sequence::present(s, Instant::now());
+        let painted = ctx.input(|i| i.viewport().visible()).unwrap_or(true);
+        crate::source_view::present(s, Instant::now(), painted);
         s.export
             .pace
             .pass(s.export_held(), s.viewer_lead(), s.snapshot.want_play);
@@ -971,6 +977,7 @@ impl SpherecutApp {
         if let Some(q) = &self.state.seq {
             q.player.begin_shutdown();
         }
+        self.state.source.begin_shutdown();
         self.state.peeks.begin_shutdown();
     }
 
@@ -1155,6 +1162,7 @@ impl AppState {
         // in (review findings 10 and 6).
         crate::timeline_pane::prune(self);
         crate::media_bin::tick(self);
+        crate::source_view::tick(self);
         if (crate::timeline_pane::shown(self) || self.bin.drawn)
             && let Some(doc) = &self.reframe.doc
         {
@@ -1339,7 +1347,8 @@ impl AppState {
     /// and View ▸ Raw lenses. A pair shown stitched
     /// ([`AppState::stitched`]) is no raw view.
     pub fn raw_view(&self) -> bool {
-        if self.stitched() || self.sequence_mode() {
+        // The source view draws its media as a new clip of it shows.
+        if self.stitched() || self.sequence_mode() || crate::source_view::showing(self) {
             return false;
         }
         // An Insta360 LRV opened alone, with no project: flat, both
@@ -1376,6 +1385,9 @@ impl AppState {
         filter: Filter,
     ) -> Option<(ViewerSource, DrawKey)> {
         let view = viewer::overview_view();
+        if crate::source_view::showing(self) {
+            return crate::source_view::picture(self, view, filter, DebugMode::Off);
+        }
         if self.sequence_mode() {
             return crate::sequence::picture(self, view, filter, DebugMode::Off);
         }
@@ -1677,6 +1689,7 @@ impl AppState {
             || crate::cap_controls::pending(self)
             || self.peeks.pending()
             || self.bin.pending()
+            || self.source.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -1990,13 +2003,17 @@ impl AppState {
         if pressed(ui, Modifiers::ALT, Key::K) {
             self.key_view();
         }
-        if pressed(ui, Modifiers::ALT, Key::OpenBracket) {
+        // The source view has no keys or markers: these keys are the
+        // project's (M5.6).
+        let source = crate::source_view::showing(self);
+        if pressed(ui, Modifiers::ALT, Key::OpenBracket) && !source {
             self.seek_key(false);
         }
-        if pressed(ui, Modifiers::ALT, Key::CloseBracket) {
+        if pressed(ui, Modifiers::ALT, Key::CloseBracket) && !source {
             self.seek_key(true);
         }
-        // In a sequence, I and O mark the sequence's In and Out (M5.5).
+        // In a sequence, I and O mark the sequence's In and Out (M5.5); in
+        // the source view, the source's (M5.6).
         if pressed(ui, Modifiers::NONE, Key::I) {
             self.set_in();
         }
@@ -2006,7 +2023,7 @@ impl AppState {
         if pressed(ui, Modifiers::NONE, Key::Backslash) {
             self.timeline.view = None;
         }
-        if pressed(ui, Modifiers::NONE, Key::M) {
+        if pressed(ui, Modifiers::NONE, Key::M) && !source {
             self.add_marker();
         }
         // Shift+Delete ripple deletes the timeline's clips selected, Delete
@@ -2064,7 +2081,9 @@ impl AppState {
             self.step(-1);
         }
         if pressed(ui, Modifiers::NONE, Key::Home) {
-            if self.sequence_mode() {
+            if source {
+                crate::source_view::seek_end(self, false);
+            } else if self.sequence_mode() {
                 self.seek_sequence(Time::ZERO, SeekMode::Exact);
             } else {
                 self.seek(Time::ZERO, SeekMode::Exact);
@@ -2123,11 +2142,18 @@ impl AppState {
             if let Some(q) = &self.seq {
                 q.player.set_config(config.clone());
             }
+            self.source.set_config(config.clone());
             p.set_config(config);
         }
     }
 
+    /// Play or pause what the viewer shows: the source (M5.6), the
+    /// sequence or the one player.
     pub fn toggle_play(&mut self) {
+        if crate::source_view::showing(self) {
+            crate::source_view::toggle_play(self);
+            return;
+        }
         if self.player.is_none() {
             return;
         }
@@ -2150,8 +2176,13 @@ impl AppState {
         }
     }
 
+    /// `frames` on or back in what the viewer shows.
     pub fn step(&mut self, frames: i32) {
         self.end_look();
+        if crate::source_view::showing(self) {
+            crate::source_view::step(self, frames);
+            return;
+        }
         if let Some(q) = self.seq.as_ref().filter(|q| q.live) {
             q.player.step(frames);
             return;
@@ -2198,6 +2229,10 @@ impl AppState {
     }
 
     fn jump(&mut self, secs: i64) {
+        if crate::source_view::showing(self) {
+            crate::source_view::jump(self, secs);
+            return;
+        }
         if let (Some(at), Some(d)) = (self.sequence_time(), self.sequence_duration()) {
             let to = if secs >= 0 {
                 at.checked_add(Time::from_secs(secs))
@@ -2223,6 +2258,10 @@ impl AppState {
     }
 
     fn seek_last(&mut self) {
+        if crate::source_view::showing(self) {
+            crate::source_view::seek_end(self, true);
+            return;
+        }
         if let Some(d) = self.sequence_duration() {
             // The sequence holds a time past its last frame to that frame.
             self.seek_sequence(d, SeekMode::Exact);
@@ -2252,6 +2291,12 @@ impl AppState {
         if self.shown.is_some() {
             return None;
         }
+        // A source that shows nothing says why on the picture (M5.6).
+        if crate::source_view::showing(self) {
+            return crate::source_view::unshown(self)
+                .is_none()
+                .then_some("Decoding…");
+        }
         if self.sequence_mode() {
             // A gap and an offline clip are black, the offline clip named.
             return (!crate::sequence::black(self)).then_some("Decoding…");
@@ -2267,6 +2312,13 @@ impl AppState {
 
     /// The viewer pane: the picture over the transport bar.
     fn viewer_ui(&mut self, ui: &mut egui::Ui, now: Instant) {
+        // Which the viewer shows, the timeline or a source, once a source
+        // was shown (M5.6).
+        if self.source.last.is_some() {
+            egui::Panel::top("viewer-which").show(ui, |ui| {
+                crate::source_view::switch_ui(self, ui);
+            });
+        }
         egui::Panel::bottom("transport").show(ui, |ui| {
             transport::bar_ui(self, ui, now);
         });
@@ -2284,7 +2336,10 @@ impl AppState {
         self.watch_view(Instant::now());
         self.apply_keys();
         let mut area = ui.available_rect_before_wrap();
-        let front = self.reframe.preview_front();
+        // The source view shows its media whole: no output frame, no
+        // front being changed (M5.6).
+        let source = crate::source_view::showing(self);
+        let front = self.reframe.preview_front().filter(|_| !source);
         if front.is_some() {
             // The 360 output as it exports: 2:1, as large as fits.
             let w = area.width().min(area.height() * 2.0);
@@ -2295,7 +2350,7 @@ impl AppState {
         let rect = viewer::pixel_rect(area, ppp);
         self.viewer_rect = Some(rect);
         let vp = viewer::viewport(rect, ui.ctx());
-        let framing = self.framing(viewer::physical(&vp));
+        let framing = self.framing(viewer::physical(&vp)).filter(|_| !source);
         let free = ui.input(|i| i.modifiers.ctrl);
         // The raw view's pictures are flat: nothing to look around in.
         let raw = self.raw_view();
@@ -2325,7 +2380,9 @@ impl AppState {
             view = ViewParams::equirect(front.quat());
         }
         let filter = self.view.filter;
-        let shown = if self.sequence_mode() {
+        let shown = if source {
+            crate::source_view::picture(self, view, filter, DebugMode::Off)
+        } else if self.sequence_mode() {
             let debug = self.reframe.stitch.seam.debug();
             crate::sequence::picture(self, view, filter, debug)
         } else if self.stitched() {
@@ -2387,15 +2444,21 @@ impl AppState {
             self.lens_circles_ui(ui, &vp, frames);
         }
         drop(presented);
+        crate::source_view::drawn(self);
         self.picture_notes(ui, &response, rect, framing.filter(|_| flat));
         // A sequence's offline clip, black, named (M5.5), and a clip no
-        // surface draws, with why (review finding 13).
-        let words = crate::sequence::offline_name(self)
-            .map(|name| format!("Offline: {name}"))
-            .or_else(|| {
-                crate::sequence::unshowable(self)
-                    .map(|(name, why)| format!("Not shown: {name}: {why}"))
-            });
+        // surface draws, with why (review finding 13); a source that shows
+        // nothing, with why (M5.6).
+        let words = if source {
+            crate::source_view::unshown(self)
+        } else {
+            crate::sequence::offline_name(self)
+                .map(|name| format!("Offline: {name}"))
+                .or_else(|| {
+                    crate::sequence::unshowable(self)
+                        .map(|(name, why)| format!("Not shown: {name}: {why}"))
+                })
+        };
         if let Some(words) = words {
             let line = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 24.0));
             ui.put(

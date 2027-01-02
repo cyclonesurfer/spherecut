@@ -67,6 +67,8 @@ pub struct SeqParts {
     /// The window plays sound: the sequence mixes its own on the default
     /// device.
     pub audio: bool,
+    /// The window player's sound, for the source view's player (M5.6).
+    pub audio_out: Option<Arc<dyn spherecut_playback::AudioOutputFactory>>,
     pub repaint: Option<Repaint>,
     pub hw: Option<HwSupport>,
     pub hw_later: Option<HwPromise>,
@@ -188,8 +190,13 @@ impl AppState {
     /// the panes' focus (the clip selected, else the one on screen) back
     /// after: the M5.5 review's finding 1. A project of one clip runs `f`
     /// as it is. `None`, without running `f`, while a sequence shows no
-    /// clip: a gap, an offline clip, or nothing yet.
+    /// clip: a gap, an offline clip, or nothing yet; and while the viewer
+    /// shows a source (M5.6).
     pub(crate) fn on_picture<R>(&mut self, f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+        // The source view shows no clip: its view is a look-around (M5.6).
+        if crate::source_view::showing(self) {
+            return None;
+        }
         if !self.sequence_mode() {
             return Some(f(self));
         }
@@ -202,9 +209,12 @@ impl AppState {
         Some(out)
     }
 
-    /// The media of the clip on screen in a sequence, else the doc's: the
-    /// media whose caps the picture draws.
+    /// The media of the source shown (M5.6), else of the clip on screen in
+    /// a sequence, else the doc's: the media whose caps the picture draws.
     pub(crate) fn picture_media(&self) -> Option<&spherecut_core::project::Media> {
+        if let Some(m) = crate::source_view::media(self) {
+            return Some(m);
+        }
         let doc = self.reframe.doc.as_ref()?;
         if !self.sequence_mode() {
             return doc.media();

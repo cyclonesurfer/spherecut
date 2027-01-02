@@ -1828,8 +1828,13 @@ impl AppState {
     }
 
     /// `I`: in at the frame on screen; in a sequence, the sequence's In
-    /// (`timeline_pane::set_mark`), from the key and the Edit menu alike.
+    /// (`timeline_pane::set_mark`), from the key and the Edit menu alike;
+    /// in the source view, the source's (M5.6).
     pub fn set_in(&mut self) {
+        if crate::source_view::showing(self) {
+            crate::source_view::set_mark(self, false);
+            return;
+        }
         if self.sequence_mode() {
             crate::timeline_pane::set_mark(self, false);
             return;
@@ -1842,6 +1847,10 @@ impl AppState {
 
     /// `O`: out at the end of the frame on screen, so it is the last in.
     pub fn set_out(&mut self) {
+        if crate::source_view::showing(self) {
+            crate::source_view::set_mark(self, true);
+            return;
+        }
         if self.sequence_mode() {
             crate::timeline_pane::set_mark(self, true);
             return;

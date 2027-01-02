@@ -2,7 +2,9 @@
 //! come into the bin from the Files pane and dropped on the window, each
 //! one step, listed with their fields; the Info pane follows the bin's
 //! selection; the search narrows the list; a media clips use isn't
-//! removed.
+//! removed. A media opened from the bin shows its own frames, with its
+//! own playhead and marks kept per file, and the switch back shows the
+//! sequence at its playhead.
 //!
 //! One binary for the slice's window tests, a `Why::Cost` line of the
 //! heavy set (`xtask/src/heavy.rs`): each test is a window on lavapipe
@@ -17,13 +19,22 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use egui::accesskit::Role;
+use egui::epaint::ViewportInPixels;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use egui_tiles::Tile;
 use spherecut_app::notices::NoticeKind;
-use spherecut_app::{Pane, SpherecutApp, media_bin};
-use spherecut_core::project::Project;
-use spherecut_media::backend::FfmpegBackend;
+use spherecut_app::viewer::DrawKey;
+use spherecut_app::{Pane, SpherecutApp, media_bin, source_view};
+use spherecut_core::project::{
+    Clip, ClipId, Edit, INITIAL_VIEW, Media, Orientation, Output, Project, Range, file,
+};
+use spherecut_core::{FrameRate, StopToken, Time};
+use spherecut_media::backend::{
+    FfmpegBackend, MediaBackend, SeekMode, SeekOutcome, VideoFrame, VideoRequest,
+};
+use spherecut_media::project::project_media;
+use spherecut_render::{Pixels, StillOptions, render_still};
 use spherecut_synth::Pattern;
 use spherecut_synth::media::{self, Audio, Codec, Spec};
 use spherecut_testkit::control::must_fail;
@@ -357,4 +368,347 @@ fn files_come_into_the_bin_and_the_bin_lists_searches_and_removes() {
     h.state_mut().state.undo();
     h.step();
     assert_eq!(project(&h).media(), before.media(), "undo gives it back");
+}
+
+fn at(n: i64) -> Time {
+    FrameRate::FPS_30.frame_to_time(n).unwrap()
+}
+
+/// `path`'s media entry, from its first video stream.
+fn media_of(path: &Path) -> Media {
+    elsewhere(|| {
+        let request = VideoRequest {
+            stream: Some(0),
+            ..VideoRequest::default()
+        };
+        let info = FfmpegBackend::new()
+            .open_video(path, &request)
+            .unwrap()
+            .info()
+            .clone();
+        project_media(spherecut_media::Source::path(path), path, &info).unwrap()
+    })
+}
+
+/// `path`'s frame at `t`, decoded exactly by the library on its own.
+fn frame_of(path: &Path, t: Time) -> Arc<VideoFrame> {
+    elsewhere(|| {
+        let mut d = FfmpegBackend::new()
+            .open_video(path, &VideoRequest::default())
+            .unwrap();
+        let SeekOutcome::Frame { frame, .. } =
+            d.seek(t, SeekMode::Exact, &StopToken::never()).unwrap()
+        else {
+            panic!("the seek stopped");
+        };
+        frame
+    })
+}
+
+/// The viewer's rect in the rendered image.
+fn viewport(h: &H, w: u32, ht: u32) -> ViewportInPixels {
+    let rect = h
+        .state()
+        .state
+        .viewer_rect
+        .expect("the viewer was laid out");
+    ViewportInPixels::from_points(&rect, h.ctx.pixels_per_point(), [w, ht])
+}
+
+/// Whether the viewer's pixels in `image` are `frame` rendered still
+/// through `key`'s view at the viewer's size, byte for byte
+/// (tests/timeline.rs's check).
+fn is_still_of(
+    gpu: &spherecut_render::Gpu,
+    image: &image::RgbaImage,
+    vp: &ViewportInPixels,
+    frame: &VideoFrame,
+    key: &DrawKey,
+) -> Result<(), String> {
+    let (w, ht) = (vp.width_px as u32, vp.height_px as u32);
+    let still = render_still(
+        gpu,
+        frame,
+        &key.view,
+        (w, ht),
+        StillOptions {
+            filter: key.filter,
+            ..StillOptions::default()
+        },
+    )
+    .unwrap();
+    let Pixels::Rgb8(want) = &still.pixels else {
+        return Err("not an 8-bit still".into());
+    };
+    let raw = image.as_raw();
+    let mut differ = 0usize;
+    for y in 0..ht {
+        for x in 0..w {
+            let i = (((vp.top_px as u32 + y) * image.width() + vp.left_px as u32 + x) * 4) as usize;
+            let j = ((y * w + x) * 3) as usize;
+            if raw[i..i + 3] != want[j..j + 3] {
+                differ += 1;
+            }
+        }
+    }
+    if differ == 0 {
+        Ok(())
+    } else {
+        Err(format!("{differ} of {} pixels differ", w * ht))
+    }
+}
+
+/// The grid's frames 0 to 5 at 0, then the other file's 0 to 11 at
+/// frame 6, on V1: a sequence of two files, saved in `dir`. Its output is
+/// 360, so that the viewer dims no part of its picture past a flat
+/// output's frame, and the whole picture is the library's still.
+fn two_files(dir: &Path, grid: &Path, other: &Path) -> (Project, PathBuf) {
+    let mut p = Project::untitled(media_of(grid), INITIAL_VIEW).unwrap();
+    let sequence = p.the_sequence().id;
+    let track = p.the_sequence().tracks[0].id;
+    let first = p.the_clip().id;
+    p.apply(&[
+        Edit::SetOutput {
+            sequence,
+            output: Output::Equirect {
+                width: 3840,
+                orientation: Orientation::IDENTITY,
+            },
+        },
+        Edit::AddMedia {
+            media: media_of(other),
+        },
+        Edit::SetClip {
+            clip: first,
+            at: None,
+            start: None,
+            end: Some(at(6)),
+            track: None,
+        },
+    ])
+    .unwrap();
+    let o = p.media()[1].id;
+    p.apply(&[Edit::AddClip {
+        track,
+        clip: Clip {
+            id: ClipId::NEW,
+            media: o,
+            source: Range {
+                start: at(0),
+                end: at(12),
+            },
+            at: at(6),
+            markers: Vec::new(),
+            view: INITIAL_VIEW.anim(at(0)),
+            link: None,
+        },
+    }])
+    .unwrap();
+    let path = dir.join("two.spherecut");
+    elsewhere(|| file::save(&p, &path).unwrap());
+    (p, path)
+}
+
+/// A bin row opened with a double click, a third of a second of the
+/// harness's time after the last click, so that it isn't that click's
+/// third.
+fn double_click(h: &mut H, name: &str) {
+    for _ in 0..20 {
+        h.step();
+    }
+    let label = media_bin::row_label(&row(h, name).unwrap());
+    let node = h.get_by_label(&label);
+    node.click();
+    node.click();
+    h.step();
+    h.step();
+}
+
+/// Step until the viewer has drawn the source's frame at `t` and the
+/// source player rests.
+fn until_source_at(h: &mut H, rs: &egui_wgpu::RenderState, t: Time) -> DrawKey {
+    let began = Instant::now();
+    loop {
+        h.step();
+        let s = &h.state().state;
+        let rests = s
+            .source
+            .showing
+            .as_ref()
+            .is_some_and(|o| o.snapshot.state == spherecut_playback::PlayState::Paused);
+        if let Some(k) = &s.shown
+            && k.source == source_view::SOURCE_KEY
+            && k.frames[0].time == t
+            && source_view::at(s) == Some(t)
+            && rests
+            && common::last_drawn(rs).as_ref() == Some(k)
+        {
+            let k = k.clone();
+            h.step();
+            return k;
+        }
+        assert!(
+            began.elapsed() < WAIT,
+            "the source's frame at {t:?} within {WAIT:?} (at {:?})",
+            source_view::at(s)
+        );
+        common::pace(Duration::from_millis(5));
+    }
+}
+
+/// The switch over the viewer labelled `label`: the node with that
+/// label inside the viewer's pane, above its picture.
+fn switch(h: &mut H, label: &str) {
+    let viewer = h.state().state.viewer_rect.unwrap();
+    let ppp = h.ctx.pixels_per_point();
+    let top = viewer.min.y / ppp;
+    let left = viewer.min.x / ppp;
+    let right = viewer.max.x / ppp;
+    h.get_all_by_label(label)
+        .find(|n| {
+            let r = n.rect();
+            r.center().y < top && r.center().x > left && r.center().x < right
+        })
+        .unwrap_or_else(|| panic!("the switch {label:?} over the viewer"))
+        .click();
+    // The pointer away, so that no tooltip covers the picture.
+    h.hover_at(egui::pos2(900.0, 700.0));
+}
+
+/// A media opened from the bin with a double click shows in the viewer
+/// in source mode: its frames are the library's decode of its file at
+/// the source's time, rendered still through the view a new clip gets
+/// (control: the other file's frame at that time), the keys stepping its
+/// own playhead, and `I` and `O` marking its own In and Out. The switch
+/// back shows the sequence at its playhead, through its clip's view, as
+/// it was; the source opened again is at its kept playhead with its
+/// marks, and another media's marks are its own.
+#[test]
+fn the_source_view_shows_its_media_with_its_own_playhead_and_marks() {
+    let dir = folder("bin-source");
+    let grid = small(&dir, "grid", Pattern::Grid, 512, 12, Audio::None);
+    // A grid too, whose marker and counter move from frame to frame, at
+    // another size.
+    let other = small(&dir, "other", Pattern::Grid, 384, 18, Audio::None);
+    let (saved, path) = two_files(&dir, &grid, &other);
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = window(&gpu, &rs, &dir, &path);
+    common::step_until(&mut h, WAIT, "the sequence", |a| a.state.sequence_mode());
+    show(&mut h, Pane::Bin);
+    h.state_mut().state.seek_sequence(at(8), SeekMode::Exact);
+    until(&mut h, "the sequence at frame 8", |a| {
+        a.state.sequence_time() == Some(at(8)) && a.state.shown.is_some()
+    });
+
+    // Opened from the bin: the file's first frame, through a new clip's
+    // view.
+    double_click(&mut h, "other.mp4");
+    assert!(source_view::showing(&h.state().state), "source mode");
+    let key = until_source_at(&mut h, &rs, at(0));
+    let image = h.render().unwrap();
+    let vp = viewport(&h, image.width(), image.height());
+    is_still_of(&gpu, &image, &vp, &frame_of(&other, at(0)), &key).unwrap();
+    must_fail(
+        "the grid's frame at the same time",
+        is_still_of(&gpu, &image, &vp, &frame_of(&grid, at(0)), &key),
+    );
+    let view = &h.state().state.view;
+    assert_eq!(
+        (view.q, view.lens.hfov.to_degrees().round()),
+        (glam::DQuat::IDENTITY, INITIAL_VIEW.fov_deg),
+        "a new clip's view"
+    );
+    let _ = h.get_by_label("Source scrub bar");
+
+    // Its own playhead and marks, by the keys.
+    for _ in 0..3 {
+        h.key_press(egui::Key::ArrowRight);
+        h.step();
+    }
+    until_source_at(&mut h, &rs, at(3));
+    h.key_press(egui::Key::I);
+    h.step();
+    for _ in 0..4 {
+        h.key_press(egui::Key::ArrowRight);
+        h.step();
+    }
+    let key = until_source_at(&mut h, &rs, at(7));
+    h.key_press(egui::Key::O);
+    h.step();
+    assert_eq!(
+        source_view::marks(&h.state().state),
+        [Some(at(3)), Some(at(8))]
+    );
+    assert_eq!(
+        source_view::cut(&h.state().state).map(|(_, r)| (r.start, r.end)),
+        Some((at(3), at(8)))
+    );
+    let image = h.render().unwrap();
+    is_still_of(&gpu, &image, &vp, &frame_of(&other, at(7)), &key).unwrap();
+    must_fail(
+        "the source's frame 3",
+        is_still_of(&gpu, &image, &vp, &frame_of(&other, at(3)), &key),
+    );
+    assert_eq!(
+        h.state().state.sequence_time(),
+        Some(at(8)),
+        "the sequence's playhead stays"
+    );
+    assert_eq!(project(&h), &saved, "no edit");
+
+    // Back to the timeline: the sequence at its playhead, its clip's
+    // frame through its clip's view.
+    switch(&mut h, source_view::TIMELINE);
+    h.step();
+    assert!(!source_view::showing(&h.state().state));
+    let began = Instant::now();
+    loop {
+        h.step();
+        let s = &h.state().state;
+        if let Some(k) = &s.shown
+            && k.source != source_view::SOURCE_KEY
+            && common::last_drawn(&rs).as_ref() == Some(k)
+        {
+            break;
+        }
+        assert!(began.elapsed() < WAIT, "the sequence's picture again");
+        common::pace(Duration::from_millis(5));
+    }
+    h.step();
+    let key = h.state().state.shown.clone().unwrap();
+    let image = h.render().unwrap();
+    // The project's transport bar is taller than the source's.
+    let vp = viewport(&h, image.width(), image.height());
+    // Sequence frame 8 is the other file's frame 2.
+    is_still_of(&gpu, &image, &vp, &frame_of(&other, at(2)), &key).unwrap();
+    must_fail(
+        "the source's frame 7",
+        is_still_of(&gpu, &image, &vp, &frame_of(&other, at(7)), &key),
+    );
+    assert_eq!(h.state().state.sequence_time(), Some(at(8)));
+
+    // Opened again by the switch: at its kept playhead, with its marks.
+    switch(&mut h, &format!("{}other.mp4", source_view::SOURCE));
+    h.step();
+    until_source_at(&mut h, &rs, at(7));
+    assert_eq!(
+        source_view::marks(&h.state().state),
+        [Some(at(3)), Some(at(8))]
+    );
+
+    // Another media's marks are its own, and each file keeps its own.
+    double_click(&mut h, "grid.mp4");
+    until_source_at(&mut h, &rs, at(0));
+    assert_eq!(source_view::marks(&h.state().state), [None, None]);
+    h.key_press(egui::Key::I);
+    h.step();
+    double_click(&mut h, "other.mp4");
+    until_source_at(&mut h, &rs, at(7));
+    assert_eq!(
+        source_view::marks(&h.state().state),
+        [Some(at(3)), Some(at(8))]
+    );
+    let kept = h.state().state.source.kept(&grid).unwrap();
+    assert_eq!(kept.marks, [Some(at(0)), None]);
 }

@@ -33,6 +33,7 @@ pub mod sequence;
 pub mod settings;
 pub mod smoke;
 pub mod source;
+pub mod source_view;
 pub mod stabilize;
 pub mod stitch;
 pub mod timeline;

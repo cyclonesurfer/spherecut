@@ -159,6 +159,12 @@ impl Scrub {
 /// The bar under the viewer: the buttons and time, the scrub bar, and
 /// the projection buttons with the view's numbers.
 pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
+    // The source's own bar in the source view (M5.6).
+    if crate::source_view::showing(s) {
+        crate::source_view::bar_ui(s, ui, now);
+        view_row(s, ui);
+        return;
+    }
     let shown = s.snapshot.shown.first().copied().flatten().map(|f| f.time);
     let at = if s.snapshot.playing || shown.is_none() {
         s.snapshot.clock
@@ -231,6 +237,11 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
     } else {
         scrub_bar(s, ui, at, duration, now);
     }
+    view_row(s, ui);
+}
+
+/// The projection buttons and the view's numbers, under the scrub bar.
+fn view_row(s: &mut AppState, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         let t = ui.input(|i| i.time);
         for p in Preset::ALL {
