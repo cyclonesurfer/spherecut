@@ -27,7 +27,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use spherecut_core::Time;
 use spherecut_core::clock::SystemClock;
@@ -40,6 +40,7 @@ use spherecut_render::{DebugMode, Filter, SlotGeom, ViewParams};
 use spherecut_sphere::rig::Rig;
 
 use crate::app::AppState;
+use crate::jobs::{Job, Threads};
 use crate::transport::{Scrub, format_time};
 use crate::view::ViewState;
 use crate::viewer::{DrawKey, ViewerSource};
@@ -111,17 +112,40 @@ pub struct SourceView {
     rigs_built: u64,
     /// A drag of the source's scrub bar.
     pub scrub: Scrub,
+    /// The joins of the players closed, each on a job of its own.
+    threads: Threads,
 }
 
+/// How long a closed source player's join waits for its threads, off
+/// the UI thread, as the window's exit waits for its players'.
+const JOIN_BUDGET: Duration = Duration::from_secs(2);
+
 impl SourceView {
-    /// Whether the source plays or waits on its player: the window
-    /// repaints meanwhile.
-    pub fn pending(&self) -> bool {
+    /// Whether the source plays, is on its way to a frame or has its
+    /// scrub held: the window repaints every pass meanwhile, as it does
+    /// while the project plays (the M5.6 review's first finding).
+    pub fn busy(&self) -> bool {
         self.scrub.pending()
             || self.showing.as_ref().is_some_and(|o| {
                 o.snapshot.want_play
-                    || matches!(o.snapshot.state, PlayState::Opening | PlayState::Seeking)
+                    || matches!(
+                        o.snapshot.state,
+                        PlayState::Opening | PlayState::Seeking | PlayState::Playing
+                    )
             })
+    }
+
+    /// Whether the source plays or was asked to: the export and the
+    /// stitch jobs stand aside meanwhile, as they do while the project
+    /// plays.
+    pub fn plays(&self) -> bool {
+        self.showing.as_ref().is_some_and(|o| o.snapshot.want_play)
+    }
+
+    /// Whether the source player is there: made at the first open,
+    /// dropped at each close.
+    pub fn has_player(&self) -> bool {
+        self.player.is_some()
     }
 
     /// `path`'s playhead and marks, as kept.
@@ -135,6 +159,11 @@ impl SourceView {
         if let Some(p) = &self.player {
             p.begin_shutdown();
         }
+    }
+
+    /// The joins of the players closed, for the join at exit.
+    pub fn take_threads(&mut self) -> Vec<std::thread::JoinHandle<()>> {
+        self.threads.take()
     }
 
     /// The player, for the join after the event loop.
@@ -257,6 +286,10 @@ pub fn open(s: &mut AppState, media: MediaId) {
     else {
         return;
     };
+    // Its facts asked for, whether or not the bin is drawn: whether it
+    // has sound decides where a cut's linked sound goes (the M5.6
+    // review's fourth finding).
+    s.bin.ask(&m);
     let generation = s.reframe.generation();
     if s.source
         .showing
@@ -318,23 +351,37 @@ pub fn open(s: &mut AppState, media: MediaId) {
 }
 
 /// The source closed and the viewer back on the project, at its
-/// playhead, with the view it had; the source's playhead kept.
+/// playhead, with the view it had (a new project's own, when another
+/// took the old one's place meanwhile: the M5.6 review's sixth
+/// finding); the source's playhead kept. The player goes with it, its
+/// slots, frames and threads (the review's ninth finding): told to stop
+/// here, which never waits, and joined on a job.
 pub fn close(s: &mut AppState) {
-    if s.source.showing.is_none() {
+    let Some(o) = &s.source.showing else {
         return;
-    }
+    };
+    let same_project = o.generation == s.reframe.generation();
     keep_at(s);
     s.source.scrub = Scrub::default();
-    if let Some(p) = &s.source.player {
-        p.close();
+    if let Some(p) = s.source.player.take() {
+        p.begin_shutdown();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the join runs on the job's own thread, never the UI thread"
+        )]
+        let job = Job::spawn("source player's join", move || {
+            let _ = p.join(JOIN_BUDGET);
+        });
+        s.source.threads.keep(job);
     }
     s.source.showing = None;
     s.shown = None;
     let filter = s.view.filter;
-    if let Some(v) = s.source.project_view.take() {
-        s.view = v;
-        s.view.filter = filter;
+    match s.source.project_view.take() {
+        Some(v) if same_project => s.view = v,
+        _ => s.view.reset(),
     }
+    s.view.filter = filter;
     // The project's keys give the view again from the next pass.
     s.end_look();
 }

@@ -212,12 +212,20 @@ impl FilesPane {
                             continue;
                         }
                         let video = !crate::reframe::is_project_file(&e.path);
+                        // An LRV plays in its master's place, never as a
+                        // media of its own (D80; the M5.6 review's third
+                        // finding).
+                        let lrv = crate::proxy::lrv_by_name(&e.path);
                         ui.horizontal(|ui| {
                             if video
                                 && ui
-                                    .add_enabled(can_add, egui::Button::new("Add").small())
+                                    .add_enabled(can_add && !lrv, egui::Button::new("Add").small())
                                     .on_hover_text(format!("Add {} to the project's bin", e.name))
-                                    .on_disabled_hover_text("Open a video or a project first")
+                                    .on_disabled_hover_text(if lrv {
+                                        crate::media_bin::lrv_words(&e.path)
+                                    } else {
+                                        "Open a video or a project first".to_owned()
+                                    })
                                     .clicked()
                             {
                                 asked = Some(FilesAsk::Add(e.path.clone()));
@@ -513,9 +521,20 @@ pub fn info_ui(s: &mut AppState, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
-            // The bin's selection, while there is one (M5.6).
+            // The bin's selection, while there is one (M5.6), above the
+            // open file's lines, never in their place (the M5.6 review's
+            // eighth finding).
             if let Some((name, facts)) = crate::media_bin::info_of(s) {
-                ui.strong(format!("Media: {name}"));
+                ui.horizontal(|ui| {
+                    ui.strong(format!("Media: {name}"));
+                    if ui
+                        .small_button(crate::media_bin::UNSELECT)
+                        .on_hover_text("Show only the open file's lines here")
+                        .clicked()
+                    {
+                        s.bin.selected = None;
+                    }
+                });
                 match facts {
                     Some(f) if f.text.is_empty() => {
                         ui.colored_label(ui.visuals().error_fg_color, "The file isn't there");
@@ -527,7 +546,7 @@ pub fn info_ui(s: &mut AppState, ui: &mut egui::Ui) {
                         ui.spinner();
                     }
                 }
-                return;
+                ui.separator();
             }
             if s.snapshot.streams.is_empty() {
                 ui.weak("Nothing open");

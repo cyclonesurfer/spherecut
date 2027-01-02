@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use egui::accesskit::Role;
 use egui::epaint::ViewportInPixels;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_tiles::Tile;
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::viewer::DrawKey;
@@ -209,6 +209,12 @@ fn files_come_into_the_bin_and_the_bin_lists_searches_and_removes() {
         std::fs::copy(&other, &spare).unwrap();
         spare
     });
+    // An Insta360 LRV by its name alone: the bin refuses it unread.
+    let lrv = elsewhere(|| {
+        let lrv = dir.join(LRV);
+        std::fs::write(&lrv, b"").unwrap();
+        lrv
+    });
     let gpu = common::gpu();
     let rs = common::render_state(&gpu);
     let mut h = window(&gpu, &rs, &dir, &grid);
@@ -253,6 +259,35 @@ fn files_come_into_the_bin_and_the_bin_lists_searches_and_removes() {
     h.step();
     until(&mut h, "spare.mp4 added", |a| media_count(a) == 4);
     assert_eq!(cursor(&h), steps + 3, "one step");
+
+    // An LRV: its row's Add is off, and dropped, it is refused in words
+    // that name its master, nothing probed (the review's third finding).
+    // Control: the notice before the drop.
+    let y = h.get_by_label(LRV).rect().center().y;
+    let lrv_add = h
+        .get_all_by_role_and_label(Role::Button, "Add")
+        .find(|b| (b.rect().center().y - y).abs() < 4.0)
+        .expect("an Add button on the LRV's row");
+    assert!(
+        lrv_add.accesskit_node().is_disabled(),
+        "the LRV's Add is off"
+    );
+    let lrv_refused = |h: &H| match h.state().state.notices.get(&NoticeKind::Edit) {
+        Some(n)
+            if n.what.ends_with(LRV) && n.impact.contains("VID_20250101_120000_00_001.insv") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("the Edit notice is {other:?}")),
+    };
+    must_fail("the notice before the drop", lrv_refused(&h));
+    h.input_mut()
+        .dropped_files
+        .push(Arc::new(Dropped(lrv.clone())));
+    h.step();
+    lrv_refused(&h).unwrap();
+    assert!(!h.state().state.bin.adding(), "nothing probed");
+    assert_eq!(cursor(&h), steps + 3, "no step");
 
     // The fields, once each file's facts are in.
     until(&mut h, "the facts", |a| {
@@ -321,6 +356,23 @@ fn files_come_into_the_bin_and_the_bin_lists_searches_and_removes() {
         "other.mp4's name after grid.mp4 was selected",
         h.query_by_label("Media: other.mp4").ok_or(()),
     );
+    // Above the open file's lines, not in their place, and Unselect
+    // leaves those alone (the review's eighth finding). Control: the
+    // block after Unselect.
+    let _ = h.get_by_label("Stream 0");
+    h.get_by_role_and_label(Role::Button, media_bin::UNSELECT)
+        .click();
+    h.step();
+    h.step();
+    assert_eq!(h.state().state.bin.selected, None);
+    must_fail(
+        "grid.mp4's block after Unselect",
+        h.query_by_label("Media: grid.mp4").ok_or(()),
+    );
+    let _ = h.get_by_label("Stream 0");
+    let label = media_bin::row_label(&row(&h, "grid.mp4").unwrap());
+    h.get_by_label(&label).click();
+    h.step();
 
     // The search narrows the list, by name.
     listed(&h, "grid.mp4").unwrap();
@@ -373,7 +425,32 @@ fn files_come_into_the_bin_and_the_bin_lists_searches_and_removes() {
     h.state_mut().state.undo();
     h.step();
     assert_eq!(project(&h).media(), before.media(), "undo gives it back");
+
+    // A video dropped with a project: the project opens and the video is
+    // named in a notice, not lost (the review's eleventh finding).
+    let now = project(&h).clone();
+    let saved = elsewhere(|| {
+        let path = dir.join("saved.spherecut");
+        file::save(&now, &path).unwrap();
+        path
+    });
+    for f in [saved, other.clone()] {
+        h.input_mut().dropped_files.push(Arc::new(Dropped(f)));
+    }
+    h.step();
+    let n = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::Edit)
+        .cloned()
+        .unwrap();
+    assert_eq!(n.what, "Not added to the bin: other.mp4", "{n:?}");
+    assert!(n.impact.contains("dropped with a project"), "{n:?}");
 }
+
+/// An Insta360 LRV's name, whose master is `VID_20250101_120000_00_001.insv`.
+const LRV: &str = "LRV_20250101_120000_01_001.lrv";
 
 fn at(n: i64) -> Time {
     FrameRate::FPS_30.frame_to_time(n).unwrap()
@@ -663,10 +740,20 @@ fn the_source_view_shows_its_media_with_its_own_playhead_and_marks() {
     assert_eq!(project(&h), &saved, "no edit");
 
     // Back to the timeline: the sequence at its playhead, its clip's
-    // frame through its clip's view.
+    // frame through its clip's view. The source's player goes with the
+    // source (the review's ninth finding; control: it is there before).
+    must_fail(
+        "the source player while the source shows",
+        if h.state().state.source.has_player() {
+            Err("it is there")
+        } else {
+            Ok(())
+        },
+    );
     switch(&mut h, source_view::TIMELINE);
     h.step();
     assert!(!source_view::showing(&h.state().state));
+    assert!(!h.state().state.source.has_player(), "the player let go");
     let began = Instant::now();
     loop {
         h.step();
@@ -716,6 +803,70 @@ fn the_source_view_shows_its_media_with_its_own_playhead_and_marks() {
     );
     let kept = h.state().state.source.kept(&grid).unwrap();
     assert_eq!(kept.marks, [Some(at(0)), None]);
+
+    // Played, the source asks for a pass every frame, and the export
+    // and stitch jobs hear that the viewer plays (the review's first
+    // finding). Control: the project's own state, all the old rule read,
+    // says it is paused.
+    h.key_press(egui::Key::Space);
+    until(&mut h, "the source playing", |a| a.state.source.busy());
+    h.step();
+    assert!(h.state().state.every_pass(), "a pass every frame");
+    assert!(h.ctx.requested_repaint_last_pass());
+    assert!(h.state().state.viewer_plays());
+    let s = &h.state().state;
+    must_fail(
+        "the project's state alone",
+        if s.snapshot.want_play || s.snapshot.playing {
+            Ok(())
+        } else {
+            Err("the project is paused")
+        },
+    );
+    h.key_press(egui::Key::Space);
+    h.step();
+
+    // A project opened while the source shows: the source goes with the
+    // project it was of, and the new project shows its own view, not the
+    // one the last had (the review's sixth finding). Control: the check
+    // on the old project's turned view.
+    switch(&mut h, source_view::TIMELINE);
+    h.step();
+    h.state_mut().state.view.q = glam::DQuat::from_rotation_y(0.7);
+    h.step();
+    let untouched = |h: &H| {
+        let q = h.state().state.view.q;
+        if q.angle_between(glam::DQuat::IDENTITY) < 1e-9 {
+            Ok(())
+        } else {
+            Err(format!("the view is turned: {q:?}"))
+        }
+    };
+    must_fail("the project's turned view", untouched(&h));
+    double_click(&mut h, "grid.mp4");
+    assert!(source_view::showing(&h.state().state));
+    let two = elsewhere(|| {
+        let two = dir.join("again.spherecut");
+        file::save(&saved, &two).unwrap();
+        two
+    });
+    let generation = h.state().state.reframe.generation();
+    h.state_mut().state.open(two);
+    h.step();
+    // The turn may have been kept as a step: its changes let go.
+    if h.state().state.reframe.confirm.is_some() {
+        h.state_mut().state.answer_confirm(false);
+    }
+    until(&mut h, "again.spherecut", |a| {
+        a.state.reframe.generation() != generation
+            && a.state.reframe.doc.is_some()
+            && a.state.sequence_mode()
+    });
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(!source_view::showing(&h.state().state));
+    untouched(&h).unwrap();
 }
 
 /// The window's project is `want`.
@@ -824,7 +975,7 @@ fn drag_drop(
     from: egui::Pos2,
     to: egui::Pos2,
     modifiers: egui::Modifiers,
-    held: impl FnOnce(&H),
+    held: impl FnOnce(&mut H),
 ) {
     h.event(egui::Event::ModifiersChanged(modifiers));
     h.hover_at(from);
@@ -904,13 +1055,21 @@ fn insert_overwrite_and_drops_are_cores_cuts_on_the_targeted_tracks() {
     let steps = cursor(&h);
     let want = cores_cut(&base, true, tone_id, range, at(4), v1, Some(a1));
     must_fail("the project before `,`", is_cut(&h, &want));
+    must_fail("the playhead before `,`", playhead_is(&h, at(10)));
     h.key_press(egui::Key::Comma);
     h.step();
     until(&mut h, "the sequence path", |a| a.state.sequence_mode());
     assert!(source_view::showing(&h.state().state), "the source stays");
+    // The playhead after the new clip (the review's nit), so that the
+    // next `,` follows it.
+    until(&mut h, "the playhead after the clip", |a| {
+        a.state.sequence_time() == Some(at(10))
+    });
     one_step_undone(&mut h, &base, steps, &want, insert::INSERT);
-    until(&mut h, "the one player again", |a| {
-        !a.state.sequence_mode() && timeline_pane::playhead(&a.state) == at(4)
+    until(&mut h, "the one player again", |a| !a.state.sequence_mode());
+    h.state_mut().state.seek(at(4), SeekMode::Exact);
+    until(&mut h, "frame 4 again", |a| {
+        timeline_pane::playhead(&a.state) == at(4)
     });
 
     // `.`: core's overwrite, planned on the project as undo left it (its
@@ -930,6 +1089,7 @@ fn insert_overwrite_and_drops_are_cores_cuts_on_the_targeted_tracks() {
     until(&mut h, "the timeline", |a| {
         a.state.sequence_mode() && a.state.timeline.rect.is_some()
     });
+    h.state_mut().state.seek_sequence(at(4), SeekMode::Exact);
     until(&mut h, "the playhead", |a| {
         a.state.sequence_time() == Some(at(4))
     });
@@ -957,6 +1117,7 @@ fn insert_overwrite_and_drops_are_cores_cuts_on_the_targeted_tracks() {
 
     // A bin row dragged over V1 near the playhead: core's plan shown,
     // snapped to the playhead; let go, core's overwrite.
+    h.state_mut().state.seek_sequence(at(4), SeekMode::Exact);
     until(&mut h, "the playhead", |a| {
         a.state.sequence_time() == Some(at(4))
     });
@@ -991,6 +1152,171 @@ fn insert_overwrite_and_drops_are_cores_cuts_on_the_targeted_tracks() {
         assert!(d.put.as_ref().unwrap().insert, "Ctrl inserts");
     });
     one_step_undone(&mut h, &base, steps, &want, insert::INSERT);
+
+    // V1 renamed while a bin row is held: let go, the cut is refused in
+    // words and makes no step (the review's fifth finding). Control: the
+    // notice before the release.
+    let from = h
+        .get_by_label(&media_bin::row_label(&row(&h, "tone.mp4").unwrap()))
+        .rect()
+        .center();
+    let to = spot(&h, 4, 3.0, 0);
+    drag_drop(&mut h, from, to, egui::Modifiers::NONE, |h| {
+        assert!(h.state_mut().state.edit(
+            "Rename track",
+            &[Edit::SetTrack {
+                track: v1,
+                name: Some("Pictures".into()),
+                muted: None,
+                locked: None,
+            }],
+        ));
+        h.step();
+        must_fail("the notice while held", changed_refusal(h));
+    });
+    changed_refusal(&h).unwrap();
+    assert_eq!(cursor(&h), steps + 1, "the rename alone");
+    h.state_mut().state.undo();
+    h.step();
+
+    // With the bin's facts forgotten and the bin behind another tab, the
+    // source player's word on sound (none: no output here) isn't taken,
+    // and `,` with A1 targeted is refused until the facts are in; a
+    // source opened asks for its facts, drawn or not (the review's
+    // fourth finding). Control: the player says the tone has no sound.
+    insert::toggle_target(&mut h.state_mut().state, a1, TrackKind::Audio);
+    show(&mut h, Pane::Curves);
+    {
+        let s = &mut h.state_mut().state;
+        s.bin.selected = None;
+        s.bin.refresh();
+    }
+    h.step();
+    let snapshot_sound = h
+        .state()
+        .state
+        .source
+        .showing
+        .as_ref()
+        .unwrap()
+        .snapshot
+        .has_audio;
+    must_fail(
+        "the player's word on the tone's sound",
+        if snapshot_sound {
+            Ok(())
+        } else {
+            Err("it says none")
+        },
+    );
+    assert_eq!(insert::has_sound(&h.state().state, tone_id), None);
+    let steps = cursor(&h);
+    h.key_press(egui::Key::Comma);
+    h.step();
+    assert_eq!(cursor(&h), steps, "no cut without knowing its sound");
+    switch(&mut h, source_view::TIMELINE);
+    h.step();
+    source_view::open(&mut h.state_mut().state, tone_id);
+    until(&mut h, "the tone's facts, the bin undrawn", |a| {
+        insert::has_sound(&a.state, tone_id) == Some(true)
+    });
+
+    // A 29.97 fps file's six frames at frame 4 of the 30 fps sequence:
+    // six of the sequence's frames, every edge on its grid (the review's
+    // second finding). Control: core's insert of the raw range.
+    let ntsc_path = elsewhere(|| {
+        media::write(
+            &Spec {
+                name: "ntsc".into(),
+                pattern: Pattern::Grid,
+                width: 256,
+                height: 128,
+                rate: FrameRate::FPS_29_97,
+                frames: 18,
+                codec: Codec::H264Lossless,
+                spherical: true,
+                audio: Audio::None,
+                ..Spec::default()
+            },
+            &dir,
+        )
+        .unwrap()
+    });
+    media_bin::add(&mut h.state_mut().state, vec![ntsc_path.clone()]);
+    until(&mut h, "ntsc.mp4 added", |a| {
+        a.state
+            .reframe
+            .doc
+            .as_ref()
+            .is_some_and(|d| d.project.media().iter().any(|m| m.path == ntsc_path))
+    });
+    let ntsc = project(&h)
+        .media()
+        .iter()
+        .find(|m| m.path == ntsc_path)
+        .unwrap()
+        .clone();
+    source_view::open(&mut h.state_mut().state, ntsc.id);
+    let five = FrameRate::FPS_29_97.frame_to_time(5).unwrap();
+    until(&mut h, "the ntsc source", |a| {
+        source_view::at(&a.state).is_some()
+    });
+    source_view::seek(&mut h.state_mut().state, five, SeekMode::Exact);
+    until(&mut h, "its frame 5", |a| {
+        source_view::at(&a.state) == Some(five)
+    });
+    h.key_press(egui::Key::O);
+    h.step();
+    insert::toggle_target(&mut h.state_mut().state, a1, TrackKind::Audio);
+    h.state_mut().state.seek_sequence(at(4), SeekMode::Exact);
+    until(&mut h, "the playhead at 4", |a| {
+        a.state.sequence_time() == Some(at(4))
+    });
+    let base = project(&h).clone();
+    let raw = Range {
+        start: Time::ZERO,
+        end: FrameRate::FPS_29_97.frame_to_time(6).unwrap(),
+    };
+    must_fail(
+        "core's insert of the raw range",
+        on_the_grid(&cores_cut(&base, true, ntsc.id, raw, at(4), v1, None)),
+    );
+    h.key_press(egui::Key::Comma);
+    h.step();
+    on_the_grid(project(&h)).unwrap();
+    let put = h.state().state.timeline.last_put.clone().unwrap();
+    assert_eq!((put.at, put.range.end), (at(4), at(6)));
+}
+
+/// Whether every clip's edges are on the 30 fps sequence's grid.
+fn on_the_grid(p: &Project) -> Result<(), String> {
+    for c in p.clips() {
+        for t in [c.at, c.at.checked_add(c.duration()).unwrap()] {
+            let n = FrameRate::FPS_30
+                .time_to_frame(t, spherecut_core::Rounding::Nearest)
+                .unwrap();
+            if at(n) != t {
+                return Err(format!("clip {} has an edge off the grid at {t:?}", c.id));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether the project's playhead is at `t`.
+fn playhead_is(h: &H, t: Time) -> Result<(), String> {
+    match timeline_pane::playhead(&h.state().state) {
+        p if p == t => Ok(()),
+        p => Err(format!("the playhead is at {p:?}")),
+    }
+}
+
+/// The notice of a cut dropped on a project changed while it was held.
+fn changed_refusal(h: &H) -> Result<(), String> {
+    match h.state().state.notices.get(&NoticeKind::Edit) {
+        Some(n) if n.impact.starts_with("the project changed during the drag") => Ok(()),
+        other => Err(format!("the Edit notice is {other:?}")),
+    }
 }
 
 /// File ▸ Open Recent opened, then its submenu.
@@ -1114,5 +1440,43 @@ fn open_recent_lists_the_last_files_and_refuses_a_missing_one() {
     open_recent_menu(&mut h);
     h.get_by_label(recent::FORGET_MISSING).click();
     h.step();
-    assert_eq!(recent(&h), [b, a], "the missing one forgotten");
+    assert_eq!(recent(&h), [b, a.clone()], "the missing one forgotten");
+
+    // With no project open, files dropped together: the first that can
+    // make a project opens (not the LRV), and when it makes none, the
+    // rest are named in a notice, not lost (the review's eleventh
+    // finding).
+    h.state_mut().state.close_project();
+    h.step();
+    assert!(h.state().state.reframe.doc.is_none());
+    let (bogus, lrv) = elsewhere(|| {
+        let bogus = dir.join("bogus.mp4");
+        std::fs::write(&bogus, b"not a video").unwrap();
+        let lrv = dir.join(LRV);
+        std::fs::write(&lrv, b"").unwrap();
+        (bogus, lrv)
+    });
+    for f in [lrv, bogus, a] {
+        h.input_mut().dropped_files.push(Arc::new(Dropped(f)));
+    }
+    h.step();
+    until(&mut h, "a.mp4 named", |app| {
+        app.state
+            .notices
+            .get(&NoticeKind::Edit)
+            .is_some_and(|n| n.what.ends_with("a.mp4"))
+    });
+    let n = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::Edit)
+        .cloned()
+        .unwrap();
+    assert!(
+        n.impact
+            .starts_with("the file opened first made no project"),
+        "{n:?}"
+    );
+    assert!(n.impact.contains(LRV), "the LRV named too: {n:?}");
 }

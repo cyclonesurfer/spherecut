@@ -50,6 +50,10 @@ pub const ADD_MEDIA: &str = "Add media";
 /// The undo step of a remove.
 pub const REMOVE_MEDIA: &str = "Remove media";
 
+/// The Info pane's button that clears the bin's selection, leaving the
+/// open file's lines alone there; Escape over the bin does the same.
+pub const UNSELECT: &str = "Unselect";
+
 /// What a drag of a Files pane row carries: a video file's path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileDrag(pub PathBuf);
@@ -347,7 +351,7 @@ pub fn row_of(media: &Media, facts: Option<&Facts>) -> Row {
         size: format!("{}×{}", v.width, v.height),
         rate: format!("{} fps", rate_words(v.rate)),
         bytes: bytes_words(media.fingerprint.bytes),
-        camera: facts.and_then(|f| f.camera.clone()),
+        camera: facts.and_then(|f| f.camera.as_deref().map(crate::proxy::printable)),
         proxy: facts.and_then(|f| f.proxy.clone()),
         offline,
         known: facts.is_some(),
@@ -415,12 +419,24 @@ fn named(path: &Path) -> PathBuf {
 /// project it makes.
 pub fn add(s: &mut AppState, paths: Vec<PathBuf>) {
     let mut paths: Vec<PathBuf> = paths.iter().map(|p| named(p)).collect();
-    if s.reframe.doc.is_none() && !s.reframe.pending() && !paths.is_empty() {
-        let first = paths.remove(0);
-        s.open(first);
+    if s.reframe.doc.is_none() && !s.reframe.pending() {
+        // The first that can make a project, by its name: an LRV makes
+        // none (D80), and a project file isn't added (the M5.6 review's
+        // eleventh finding).
+        let first = paths
+            .iter()
+            .position(|p| !crate::proxy::lrv_by_name(p) && !crate::reframe::is_project_file(p));
+        if let Some(i) = first {
+            let first = paths.remove(i);
+            s.open(first);
+        }
     }
     let generation = s.reframe.generation();
     for path in paths {
+        if crate::proxy::lrv_by_name(&path) {
+            refused(s, &path, &lrv_words(&path));
+            continue;
+        }
         if crate::reframe::is_project_file(&path) {
             refused(
                 s,
@@ -459,6 +475,9 @@ pub fn add(s: &mut AppState, paths: Vec<PathBuf>) {
 /// it panics through `may_block` in a debug build.
 pub fn media_of(backend: &dyn MediaBackend, path: &Path) -> Result<Media, String> {
     spherecut_core::may_block("reading a file to add to the bin");
+    if crate::proxy::lrv_by_name(path) {
+        return Err(lrv_words(path));
+    }
     let report = spherecut_media::probe::probe(path).map_err(|e| e.error.to_string())?;
     let stream = report.camera_file.lenses.as_ref().map(|l| l.tracks[0]);
     let request = VideoRequest {
@@ -496,9 +515,29 @@ pub fn media_of(backend: &dyn MediaBackend, path: &Path) -> Result<Media, String
     }
 }
 
+/// Why the bin doesn't take the Insta360 LRV at `path`, naming the
+/// master to add instead: an LRV is the camera's small copy of a
+/// recording, played in its master's place, never a media of its own
+/// (D80; the M5.6 review's third finding). By its name alone, with no
+/// read.
+pub fn lrv_words(path: &Path) -> String {
+    let master = spherecut_camera::insta360::companions(path)
+        .master
+        .map(|m| crate::proxy::file_name(&m));
+    match master {
+        Some(m) => format!(
+            "it is an LRV, the camera's small copy of a recording, which plays in its \
+             master's place: add the master, {m}, instead"
+        ),
+        None => "it is an LRV, the camera's small copy of a recording, which plays in its \
+                 master's place: add the master instead"
+            .to_owned(),
+    }
+}
+
 /// An add refused, as a notice that names the file and says why.
 fn refused(s: &mut AppState, path: &Path, why: &str) {
-    s.notices.push(
+    s.notices.refuse(
         Notice::new(
             NoticeKind::Edit,
             Severity::Warning,
@@ -554,11 +593,21 @@ pub(crate) fn tick(s: &mut AppState) {
             continue;
         };
         let Some(doc) = &s.reframe.doc else {
-            // The project it goes into is still being made.
-            s.bin.adds.push(Add {
-                state: Adding::Made(media),
-                ..a
-            });
+            if s.reframe.pending() {
+                // The project it goes into is still being made.
+                s.bin.adds.push(Add {
+                    state: Adding::Made(media),
+                    ..a
+                });
+            } else {
+                // The file opened first made none (the M5.6 review's
+                // eleventh finding).
+                refused(
+                    s,
+                    &a.path,
+                    "the file opened first made no project: open a video or a project, then add it",
+                );
+            }
             continue;
         };
         if doc.project.media().iter().any(|m| m.path == media.path) {
@@ -623,7 +672,7 @@ pub fn remove(s: &mut AppState, media: MediaId) {
             .map(|m| crate::proxy::file_name(&m.path))
             .unwrap_or_default();
         let verb = if users.len() == 1 { "uses" } else { "use" };
-        s.notices.push(
+        s.notices.refuse(
             Notice::new(
                 NoticeKind::Edit,
                 Severity::Warning,
@@ -658,8 +707,25 @@ pub(crate) fn dropped(s: &mut AppState, ctx: &egui::Context) {
     let (projects, videos): (Vec<PathBuf>, Vec<PathBuf>) = files
         .into_iter()
         .partition(|p| crate::reframe::is_project_file(p));
-    if let Some(p) = projects.into_iter().next() {
+    let mut projects = projects.into_iter();
+    if let Some(p) = projects.next() {
         s.open(p);
+        // What came with it is said, not lost (the M5.6 review's eleventh
+        // finding).
+        for other in projects {
+            refused(
+                s,
+                &other,
+                "it was dropped with another project, which opened",
+            );
+        }
+        for v in videos {
+            refused(
+                s,
+                &v,
+                "it was dropped with a project, which opened: drop it again to add it",
+            );
+        }
         return;
     }
     add(s, videos);
@@ -694,6 +760,11 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let total = doc.project.media().len();
+    // Escape over the bin clears its selection, and the Info pane shows
+    // the open file alone again (the M5.6 review's eighth finding).
+    if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        s.bin.selected = None;
+    }
     let selected = s.bin.selected;
     let mut remove_asked = None;
     ui.add(

@@ -334,6 +334,9 @@ pub struct TimelinePane {
     /// The last cut put, for the tests.
     #[doc(hidden)]
     pub last_put: Option<crate::insert::Put>,
+    /// Where the playhead goes once the path an edit chose is settled:
+    /// after the clip `,` or `.` put (the M5.6 review's nit).
+    pub seek_after: Option<Time>,
 }
 
 impl Default for TimelinePane {
@@ -356,6 +359,7 @@ impl Default for TimelinePane {
             targets: [crate::insert::Target::First; 2],
             drop: None,
             last_put: None,
+            seek_after: None,
         }
     }
 }
@@ -427,10 +431,17 @@ pub(crate) fn prune(s: &mut AppState) {
         s.timeline.marks = [None; 2];
         s.timeline.targets = [crate::insert::Target::First; 2];
         s.timeline.drop = None;
+        s.timeline.seek_after = None;
     }
     s.timeline
         .selection
         .retain(|c| doc.project.clip(*c).is_some());
+    // After the path the last edit chose is taken (`sequence::tick` runs
+    // first): a seek of the sequence player that a switch to it just
+    // made, or of the one player.
+    if let Some(t) = s.timeline.seek_after.take() {
+        seek_to(s, t, SeekMode::Exact);
+    }
 }
 
 /// The file name of `media`'s path in `project`.

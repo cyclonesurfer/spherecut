@@ -872,14 +872,13 @@ impl SpherecutApp {
         crate::sequence::present(s, Instant::now());
         let painted = ctx.input(|i| i.viewport().visible()).unwrap_or(true);
         crate::source_view::present(s, Instant::now(), painted);
-        s.export
-            .pace
-            .pass(s.export_held(), s.viewer_lead(), s.snapshot.want_play);
+        let plays = s.viewer_plays();
+        s.export.pace.pass(s.export_held(), s.viewer_lead(), plays);
         // Estimate distance's own: it stands aside while the viewer plays,
         // and is never held to a frame a pass.
-        s.estimate_pace.pass(false, false, s.snapshot.want_play);
+        s.estimate_pace.pass(false, false, plays);
         // The Exposure line's analysis's own, likewise.
-        s.exposure_pace.pass(false, false, s.snapshot.want_play);
+        s.exposure_pace.pass(false, false, plays);
         s.request_repaint(ctx);
         s.logic_ran = true;
         if let Some(smoke) = &mut self.smoke {
@@ -998,6 +997,7 @@ impl SpherecutApp {
         threads.extend(s.peeks.take_threads());
         threads.extend(s.bin.take_threads());
         threads.extend(s.recent.take_threads());
+        threads.extend(s.source.take_threads());
         if matches!(s.doctor, DoctorState::Pending(_))
             && let DoctorState::Pending(job) = std::mem::replace(&mut s.doctor, DoctorState::Lost)
         {
@@ -1677,16 +1677,30 @@ impl AppState {
         }
     }
 
-    /// Repaint while anything moves: playback, a seek, a morph, a job.
-    pub(crate) fn request_repaint(&self, ctx: &egui::Context) {
+    /// Whether the viewer plays or was asked to: the project, or the
+    /// source view (M5.6). The export and the stitch jobs stand aside
+    /// meanwhile.
+    pub fn viewer_plays(&self) -> bool {
+        self.snapshot.want_play || self.source.plays()
+    }
+
+    /// Whether the window asks for a pass every frame: while the
+    /// project or the source view plays or seeks (the M5.6 review's
+    /// first finding), a morph runs or a scrub is held.
+    pub fn every_pass(&self) -> bool {
         let s = &self.snapshot;
-        let busy = matches!(
+        matches!(
             s.state,
             PlayState::Opening | PlayState::Seeking | PlayState::Playing
         ) || s.want_play
             || self.view.animating()
-            || self.scrub.pending();
-        if busy {
+            || self.scrub.pending()
+            || self.source.busy()
+    }
+
+    /// Repaint while anything moves: playback, a seek, a morph, a job.
+    pub(crate) fn request_repaint(&self, ctx: &egui::Context) {
+        if self.every_pass() {
             ctx.request_repaint();
         } else if matches!(self.doctor, DoctorState::Pending(_))
             || self.files.pending()
@@ -1700,7 +1714,6 @@ impl AppState {
             || crate::cap_controls::pending(self)
             || self.peeks.pending()
             || self.bin.pending()
-            || self.source.pending()
             || self.recent.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));

@@ -38,8 +38,14 @@ pub const MISSING: &str = " (not there)";
 /// The menu item that takes the files that aren't there out of the list.
 pub const FORGET_MISSING: &str = "Forget missing files";
 
-/// `path` first in `recent`, once, the list cut to [`CAP`].
+/// `path` first in `recent`, once, the list cut to [`CAP`]. A path that
+/// isn't UTF-8 isn't kept: the settings are stored as JSON, which would
+/// refuse it and store no setting at all (the M5.6 review's seventh
+/// finding).
 pub fn remember(recent: &mut Vec<PathBuf>, path: &Path) {
+    if path.to_str().is_none() {
+        return;
+    }
     recent.retain(|p| p != path);
     recent.insert(0, path.to_path_buf());
     recent.truncate(CAP);
@@ -137,10 +143,11 @@ pub fn menu_ui(s: &mut AppState, ui: &mut egui::Ui) {
         } else {
             egui::RichText::new(name)
         };
+        let shown = crate::proxy::printable(&path.display().to_string());
         let hover = if missing {
-            format!("{} isn't there", path.display())
+            format!("{shown} isn't there")
         } else {
-            path.display().to_string()
+            shown
         };
         if ui.button(text).on_hover_text(hover).clicked() {
             chosen = Some(path.clone());
@@ -169,13 +176,16 @@ pub fn menu_ui(s: &mut AppState, ui: &mut egui::Ui) {
 /// notice says so, and it stays in the list.
 pub fn open(s: &mut AppState, path: PathBuf) {
     if s.recent.there(&path) == Some(false) {
-        s.notices.push(
+        s.notices.refuse(
             Notice::new(
                 NoticeKind::Project,
                 Severity::Warning,
                 format!("{OPEN_RECENT}: {} not opened", name_of(&path)),
             )
-            .impact(format!("{} isn't there", path.display()))
+            .impact(format!(
+                "{} isn't there",
+                crate::proxy::printable(&path.display().to_string())
+            ))
             .fix(format!(
                 "Put the file back, or take it out of the list with File ▸ {OPEN_RECENT} ▸ {FORGET_MISSING}"
             )),
@@ -206,5 +216,47 @@ mod tests {
         assert_eq!(recent.iter().filter(|p| p.ends_with("5.mp4")).count(), 1);
         assert_eq!(recent.len(), CAP);
         assert_eq!(recent[1], Path::new("/v/11.mp4"));
+    }
+
+    /// A path that isn't UTF-8 isn't kept, so the settings still store
+    /// (the M5.6 review's seventh finding). Control: the same path in the
+    /// list by hand, which stops the settings from storing at all.
+    #[test]
+    fn a_path_that_isnt_utf8_is_left_out_and_the_settings_store() {
+        use std::os::unix::ffi::OsStrExt;
+
+        use spherecut_testkit::control::must_fail;
+
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/v/caf\xe9.mp4"));
+        let mut settings = crate::settings::Settings::default();
+        remember(&mut settings.recent, Path::new("/v/a.mp4"));
+        remember(&mut settings.recent, odd);
+        assert_eq!(settings.recent, [PathBuf::from("/v/a.mp4")]);
+        serde_json::to_string(&settings).unwrap();
+        settings.recent.insert(0, odd.to_path_buf());
+        must_fail(
+            "the settings with the path in",
+            serde_json::to_string(&settings).map(|_| ()),
+        );
+    }
+
+    /// A name's control and direction marks are shown escaped (the M5.6
+    /// review's nit). Control: the name as it is.
+    #[test]
+    fn a_names_control_and_direction_marks_are_escaped() {
+        let name = name_of(Path::new("/v/a\u{202e}4pm.exe\u{1b}[31m.mp4"));
+        assert_eq!(name, "a\\u{202e}4pm.exe\\x1b[31m.mp4");
+        let clean = |s: &str| {
+            if s.chars().any(|c| c.is_control() || c == '\u{202e}') {
+                Err(format!("{s:?} holds a mark"))
+            } else {
+                Ok(())
+            }
+        };
+        clean(&name).unwrap();
+        spherecut_testkit::control::must_fail(
+            "the raw name",
+            clean("a\u{202e}4pm.exe\u{1b}[31m.mp4"),
+        );
     }
 }

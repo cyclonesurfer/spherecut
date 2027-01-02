@@ -5,7 +5,8 @@
 //! tests/never_blocks.rs's bound, the bin saying it is adding; released,
 //! the files come in, each with its facts and its thumbnail, every step
 //! still within the bound. A source opened with the gate closed leaves
-//! each step within the bound too, the viewer decoding, until released.
+//! each step within the bound too, the viewer decoding, until released;
+//! closed, it lets its player go without waiting on it.
 //!
 //! In a test binary of its own, as the other never_blocks tests are, so
 //! that no other test's work shares its steps' time.
@@ -211,6 +212,14 @@ fn the_bin_adds_probes_and_draws_without_holding_the_ui_thread() {
             .as_ref()
             .is_some_and(|k| k.source == source_view::SOURCE_KEY)
     });
+
+    // Closed, the source lets its player go, told to stop on the marked
+    // thread and joined on a job (the review's ninth finding).
+    source_view::close(&mut h.state_mut().state);
+    for _ in 0..3 {
+        step(&mut h, "the source closed");
+    }
+    assert!(!h.state().state.source.has_player(), "the player let go");
 
     // eframe drops the app on the UI thread, still marked.
     drop(h);

@@ -149,20 +149,30 @@ pub fn plan(project: &Project, put: &Put) -> Result<Planned, Problem> {
     }
 }
 
-/// Whether `media`'s file has sound: from the bin's facts, else from the
-/// source player that has it open; `None` while neither knows.
-fn has_sound(s: &AppState, media: MediaId) -> Option<bool> {
+/// Whether `media`'s file has sound: from the bin's facts, else `true`
+/// when the source player that has it open plays its sound; `None`
+/// while neither knows. The player's word is taken only when it says
+/// yes: it says no for a file with sound whose output couldn't open (no
+/// device), which would lose the linked sound (the M5.6 review's fourth
+/// finding).
+pub fn has_sound(s: &AppState, media: MediaId) -> Option<bool> {
     let m = s.reframe.doc.as_ref()?.project.media_by_id(media)?;
     if let Some(f) = s.bin.facts(m) {
         return Some(f.audio);
     }
     let o = s.source.showing.as_ref()?;
-    (o.media.path == m.path
-        && !matches!(
-            o.snapshot.state,
-            spherecut_playback::PlayState::Empty | spherecut_playback::PlayState::Opening
-        ))
-    .then_some(o.snapshot.has_audio)
+    (o.media.path == m.path && o.snapshot.has_audio).then_some(true)
+}
+
+/// `range` of `media` with its length made whole frames of the
+/// sequence, as core cuts on its grid (`timeline::on_sequence_grid`, the
+/// M5.6 review's second finding); or why not, in words.
+pub fn gridded(project: &Project, media: MediaId, range: Range) -> Result<Range, String> {
+    let m = project
+        .media_by_id(media)
+        .ok_or("the media isn't in the project")?;
+    ops::on_sequence_grid(range, m.video.duration, project.the_sequence().rate)
+        .ok_or_else(|| "the cut is shorter than one frame of the sequence".to_owned())
 }
 
 /// The cut of `media`'s `range` as a [`Put`] at `at`, on `track` or the
@@ -179,6 +189,8 @@ fn put_of(
     let track = track
         .or_else(|| targeted(s, TrackKind::Video))
         .ok_or("no video track is targeted: switch one's T on")?;
+    let project = &s.reframe.doc.as_ref().ok_or("no project is open")?.project;
+    let range = gridded(project, media, range)?;
     let audio = match targeted(s, TrackKind::Audio) {
         None => None,
         Some(a) => match has_sound(s, media) {
@@ -219,7 +231,7 @@ fn apply(s: &mut AppState, put: &Put) -> bool {
 }
 
 fn refused(s: &mut AppState, label: &str, why: &str) {
-    s.notices.push(
+    s.notices.refuse(
         Notice::new(
             NoticeKind::Edit,
             Severity::Warning,
@@ -245,7 +257,16 @@ pub fn put_source(s: &mut AppState, insert: bool) -> bool {
         crate::timeline_pane::playhead(s),
     );
     match put_of(s, insert, media, range, at, None) {
-        Ok(put) => apply(s, &put),
+        Ok(put) => {
+            let done = apply(s, &put);
+            // The playhead after the new clip, as an editor's does, so
+            // that the next `,` follows it rather than going before it.
+            if done {
+                let length = put.range.end.checked_sub(put.range.start).ok();
+                s.timeline.seek_after = length.and_then(|l| put.at.checked_add(l).ok());
+            }
+            done
+        }
         Err(why) => {
             refused(s, label, &why);
             false
@@ -298,7 +319,13 @@ pub(crate) fn drop_ui(
         return;
     };
     let insert = ui.input(|i| i.modifiers.command);
-    let d = drop_at(s, &cut, pos, insert, rows, lanes, view);
+    let mut d = drop_at(s, &cut, pos, insert, rows, lanes, view);
+    // The project as it was when the cut first came over the tracks: a
+    // change since (an agent's, an undo) drops the cut at its release
+    // (the M5.6 review's fifth finding).
+    if let Some(held) = &s.timeline.drop {
+        d.revision = held.revision;
+    }
     if released.is_some() {
         s.timeline.drop = None;
         let Some(doc) = &s.reframe.doc else {
@@ -345,11 +372,8 @@ fn drop_at(
     let mut at = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
     let mut snapped = None;
     if s.timeline.snapping {
-        let length = cut
-            .range
-            .end
-            .checked_sub(cut.range.start)
-            .unwrap_or(Time::ZERO);
+        let range = gridded(project, cut.media, cut.range).unwrap_or(cut.range);
+        let length = range.end.checked_sub(range.start).unwrap_or(Time::ZERO);
         let tail = at.checked_add(length).unwrap_or(at);
         let targets = crate::timeline_pane::snap_targets(
             project,

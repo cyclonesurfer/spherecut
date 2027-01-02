@@ -254,7 +254,7 @@ pub struct Reframe {
 impl Reframe {
     /// The project's generation, bumped by each project dropped: a job's
     /// answer for an older one is known by it.
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.generation
     }
 
@@ -609,6 +609,9 @@ impl AppState {
     /// The project let go of, unsaved changes and all.
     fn drop_doc(&mut self) {
         self.reframe.let_go();
+        // A source shown goes with its project, the view the project had
+        // not given back to the next (the M5.6 review's sixth finding).
+        crate::source_view::close(self);
         self.notices.retain(|k| {
             !matches!(
                 k,

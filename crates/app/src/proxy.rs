@@ -553,12 +553,38 @@ pub fn lrv_by_name(path: &Path) -> bool {
         .is_some_and(|n| n.role == NameRole::Proxy)
 }
 
-/// `path`'s file name, for the notices' words.
+/// `path`'s file name, for the notices' words, the bin's rows and Open
+/// Recent, [`printable`].
 pub(crate) fn file_name(path: &Path) -> String {
-    path.file_name().map_or_else(
+    printable(&path.file_name().map_or_else(
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
-    )
+    ))
+}
+
+/// Text a file gives (its name, its camera's strings) as the window
+/// shows it: each control character as `\xNN`, as probe's text escapes
+/// them, and each mark that turns the direction of the text after it
+/// (U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069) as
+/// `\u{NNNN}`, so that a name can't reorder what is shown beside it (the
+/// M5.6 review's nit).
+pub fn printable(text: &str) -> String {
+    let bidi = |c: char| {
+        matches!(
+            c,
+            '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
+    };
+    spherecut_media::probe::escape_controls(text)
+        .chars()
+        .map(|c| {
+            if bidi(c) {
+                format!("\\u{{{:04x}}}", u32::from(c))
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
 }
 
 /// What the Lenses notice of an LRV opened alone adds to

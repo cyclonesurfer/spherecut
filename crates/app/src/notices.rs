@@ -426,6 +426,10 @@ pub(crate) fn lock_words(field: &str) -> &'static str {
     }
 }
 
+/// How many refusals one notice lists, the newest first
+/// ([`Notices::refuse`]).
+pub const REFUSALS: usize = 4;
+
 /// The stack.
 #[derive(Debug, Clone, Default)]
 pub struct Notices {
@@ -441,6 +445,39 @@ impl Notices {
         } else {
             self.items.push(notice);
         }
+    }
+
+    /// Show `notice`, a refusal of something asked, never dismissed
+    /// whatever became of the last of its kind: in place of the one of its
+    /// kind up, whose words stay under its own ("Also: …" for one that
+    /// refused something else, the last [`REFUSALS`] in all), so that
+    /// refusals that come together (files dropped together, say) are all
+    /// read (the M5.6 review's tenth finding). A dismissed one's words
+    /// go with it.
+    pub fn refuse(&mut self, mut notice: Notice) {
+        let Some(old) = self.items.iter_mut().find(|n| n.kind == notice.kind) else {
+            self.items.push(notice);
+            return;
+        };
+        if !old.dismissed {
+            let mut lines = old.impact.lines();
+            let first = lines.next().unwrap_or_default();
+            let mut earlier = Vec::new();
+            if old.what != notice.what {
+                earlier.push(if first.is_empty() {
+                    format!("Also: {}", old.what)
+                } else {
+                    format!("Also: {} ({first})", old.what)
+                });
+            }
+            earlier.extend(lines.map(str::to_owned));
+            earlier.truncate(REFUSALS - 1);
+            for line in earlier {
+                notice.impact.push('\n');
+                notice.impact.push_str(&line);
+            }
+        }
+        *old = notice;
     }
 
     /// Take down the notices of kinds `drop` says, such as a file's when
@@ -596,6 +633,77 @@ mod tests {
         assert_eq!(n.shown().len(), 1);
         n.retain(|k| *k != NoticeKind::NoAudio);
         assert!(n.get(&NoticeKind::NoAudio).is_none());
+    }
+
+    /// Refusals that come together are all listed, the newest first and
+    /// the last [`REFUSALS`] at most, one that says the same again
+    /// replaces its own, and a refusal after a dismissed one is shown (the
+    /// M5.6 review's tenth finding). Control: `push` shows only the last
+    /// file, and a later refusal dismissed.
+    #[test]
+    fn refusals_together_are_all_listed_and_a_new_one_is_shown() {
+        use spherecut_testkit::control::must_fail;
+
+        let refusal = |name: &str| {
+            Notice::new(
+                NoticeKind::Edit,
+                Severity::Warning,
+                format!("Not added to the bin: {name}"),
+            )
+            .impact(format!("{name} can't be read"))
+        };
+        let names_all = |n: &Notices, names: &[&str]| -> Result<(), String> {
+            let up = n.get(&NoticeKind::Edit).ok_or("no notice")?;
+            let text = format!("{}\n{}", up.what, up.impact);
+            match names.iter().find(|name| !text.contains(*name)) {
+                Some(name) => Err(format!("{name} isn't in {text:?}")),
+                None => Ok(()),
+            }
+        };
+        let mut n = Notices::default();
+        for name in ["a.mp4", "b.mp4", "c.mp4"] {
+            n.refuse(refusal(name));
+        }
+        names_all(&n, &["a.mp4", "b.mp4", "c.mp4"]).unwrap();
+        let up = n.get(&NoticeKind::Edit).unwrap();
+        assert_eq!(up.what, "Not added to the bin: c.mp4");
+        assert_eq!(up.impact.lines().count(), 3, "{:?}", up.impact);
+        let mut pushed = Notices::default();
+        for name in ["a.mp4", "b.mp4", "c.mp4"] {
+            pushed.push(refusal(name));
+        }
+        must_fail("push's notice", names_all(&pushed, &["a.mp4", "b.mp4"]));
+        // At most REFUSALS.
+        for name in ["d.mp4", "e.mp4", "f.mp4"] {
+            n.refuse(refusal(name));
+        }
+        let up = n.get(&NoticeKind::Edit).unwrap();
+        assert_eq!(up.impact.lines().count(), REFUSALS);
+        assert!(!up.impact.contains("b.mp4"), "{:?}", up.impact);
+        // The same refusal again replaces its own.
+        n.refuse(refusal("f.mp4"));
+        assert_eq!(
+            n.get(&NoticeKind::Edit).unwrap().impact.lines().count(),
+            REFUSALS
+        );
+        // Dismissed, then refused again: shown, alone.
+        n.dismiss(&NoticeKind::Edit);
+        n.refuse(refusal("g.mp4"));
+        assert_eq!(n.shown().len(), 1);
+        assert_eq!(
+            n.get(&NoticeKind::Edit).unwrap().impact,
+            "g.mp4 can't be read"
+        );
+        pushed.dismiss(&NoticeKind::Edit);
+        pushed.push(refusal("g.mp4"));
+        must_fail(
+            "push's refusal after a dismissal",
+            if pushed.shown().is_empty() {
+                Err("dismissed")
+            } else {
+                Ok(())
+            },
+        );
     }
 
     #[test]
