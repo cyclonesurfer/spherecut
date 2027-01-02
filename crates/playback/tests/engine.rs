@@ -3503,15 +3503,15 @@ fn reverse_over_open_gops_shows_the_frames_before_each_keyframe() {
 }
 
 /// Paused at −1 with the window before the playhead full (the M5.7
-/// review's finding A), the workers decode nothing more: paused between
-/// frames, so that the window's reach isn't on a frame's time; at 29.97
-/// fps, whose frames a second back never land on; and with the cache's
-/// bytes, not its reach, filling the window. Each had the worker decode
-/// the same stretch again and again, none of it let in, once a play
-/// backwards had filled the window from a stretch before it. (The
-/// surface cap is the cache's test
-/// `back_reach_is_full_exactly_when_the_frame_before_would_not_go_in`:
-/// synthetic frames hold no surface.)
+/// review's finding A), the workers stop decoding once the pass under
+/// way ends: paused between frames, so that the window's reach isn't on
+/// a frame's time; at 29.97 fps, whose frames a second back never land
+/// on; and with the cache's bytes, not its reach, filling the window.
+/// The first two had the worker decode the same stretch again and
+/// again, none of it let in; the bytes case didn't here, a first pass's
+/// frames overfilling the window, and is the cache's test
+/// `back_reach_is_full_exactly_when_the_frame_before_would_not_go_in`
+/// too, with the surface cap (synthetic frames hold no surface).
 #[test]
 fn paused_backwards_with_the_window_full_nothing_more_is_decoded() {
     // From frame 300 at −1, half a frame each present for `steps`
@@ -3574,16 +3574,33 @@ fn paused_backwards_with_the_window_full_nothing_more_is_decoded() {
         });
         assert!(full.is_some(), "{what}: the window never filled");
     }
-    // Once full, nothing over a quarter of a second.
-    let before: Vec<u64> = players
-        .iter()
-        .map(|(_, p)| p.perf().count(Counter::FramesDecoded))
-        .collect();
-    std::thread::sleep(Duration::from_millis(250));
-    for ((what, player), before) in players.iter().zip(before) {
-        let _ = player.present(Instant::now());
-        let decoded = player.perf().count(Counter::FramesDecoded) - before;
-        assert_eq!(decoded, 0, "{what}: decoded again while full");
+    // Once full, decoding stops: a pass under way when the window filled
+    // runs to its end (the stretch it set out to fill), and then nothing
+    // over a quarter of a second, the window still full. Without the fix
+    // decoding never stopped: thousands of frames each quarter.
+    let decoded = || -> Vec<u64> {
+        players
+            .iter()
+            .map(|(_, p)| {
+                let _ = p.present(Instant::now());
+                p.perf().count(Counter::FramesDecoded)
+            })
+            .collect()
+    };
+    let mut last = Vec::new();
+    let quiet = until(WAIT, || {
+        let before = decoded();
+        std::thread::sleep(Duration::from_millis(250));
+        last = decoded().iter().zip(&before).map(|(a, b)| a - b).collect();
+        last.iter().all(|&n| n == 0).then_some(())
+    });
+    assert!(
+        quiet.is_some(),
+        "decoded again and again while full: {last:?}"
+    );
+    for (what, player) in &players {
+        let full = player.cache().back_reach(0).is_some_and(|(_, full)| full);
+        assert!(full, "{what}: no longer full");
     }
     for (_, player) in players {
         common::join(player);
