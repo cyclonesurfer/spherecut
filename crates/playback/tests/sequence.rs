@@ -32,8 +32,8 @@ use spherecut_media::backend::{
 use spherecut_media::mp4::TrackTiming;
 use spherecut_media::probe::{ProbeError, ProbeReport};
 use spherecut_playback::{
-    AudioDevice, CacheBudget, Counter, MediaOpen, Player, PlayerConfig, PlayerParts, SequenceEvent,
-    SequencePlayer, SequencePresented, SequenceShown,
+    AudioDevice, CacheBudget, Counter, MediaOpen, Player, PlayerConfig, PlayerEvent, PlayerParts,
+    SequenceEvent, SequencePlayer, SequencePresented, SequenceShown,
 };
 use spherecut_synth::fake::{SyntheticAudio, SyntheticBackend, SyntheticClip, audio_sample};
 use spherecut_testkit::control::must_fail;
@@ -68,9 +68,16 @@ impl Files {
 
     /// At `rate`, each with 11 s of [`SyntheticAudio`] if `sound`.
     fn at(rate: FrameRate, sound: bool) -> Files {
+        Files::with([rate; 3], sound)
+    }
+
+    /// Media 1 to 3 at `rates`, each with 11 s of [`SyntheticAudio`] if
+    /// `sound`.
+    fn with(rates: [FrameRate; 3], sound: bool) -> Files {
         Files(
             (1..=3)
-                .map(|m| {
+                .zip(rates)
+                .map(|(m, rate)| {
                     let clip = SyntheticClip {
                         width: width(MediaId(m)),
                         height: 32,
@@ -149,12 +156,29 @@ fn config() -> PlayerConfig {
 
 /// A sequence player of [`Files`] on `clock`, on lavapipe.
 fn sequence_player(clock: Arc<dyn Clock>) -> SequencePlayer {
+    sequence_player_of(Files::new(), opens(), clock)
+}
+
+fn sequence_player_of(
+    files: Files,
+    opens: BTreeMap<MediaId, MediaOpen>,
+    clock: Arc<dyn Clock>,
+) -> SequencePlayer {
     SequencePlayer::new(
-        PlayerParts::new(Arc::new(Files::new()), gpu().clone(), clock),
+        PlayerParts::new(Arc::new(files), gpu().clone(), clock),
         config(),
-        opens(),
+        opens,
     )
     .unwrap()
+}
+
+/// Opens and seeks so far, over both players (an open lands as a seek
+/// does).
+fn opens_and_seeks(sp: &SequencePlayer) -> u64 {
+    sp.players()
+        .iter()
+        .map(|p| p.perf().count(Counter::Seeks) + common::snapshot(p).epoch)
+        .sum()
 }
 
 fn join(sp: SequencePlayer) {
@@ -245,26 +269,83 @@ fn back_to_back(cuts: &[(u64, u64, u64)]) -> Vec<Cut> {
         .collect()
 }
 
-/// What the plan says frame `k` shows: its clip, media and media time.
-fn expected(plan: &SequencePlan, k: u64) -> Option<(ClipId, MediaId, Time)> {
+/// What the files are, beyond what the plan says: each media's frame
+/// rate, and the media whose file can't open.
+#[derive(Debug, Clone, Copy)]
+struct Look {
+    rates: [FrameRate; 3],
+    missing: Option<MediaId>,
+}
+
+/// A plan and what its files are: what each present is checked against.
+#[derive(Debug, Clone, Copy)]
+struct Want<'a> {
+    plan: &'a SequencePlan,
+    look: Look,
+}
+
+/// Three files at the sequence's rate, all there.
+impl<'a> From<&'a SequencePlan> for Want<'a> {
+    fn from(plan: &'a SequencePlan) -> Self {
+        Want {
+            plan,
+            look: Look {
+                rates: [plan.rate(); 3],
+                missing: None,
+            },
+        }
+    }
+}
+
+/// What a present shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shows {
+    Gap,
+    Clip(ClipId, MediaId, Time),
+    Offline(ClipId, MediaId),
+}
+
+/// The media time the plan says frame `k` shows, if a clip's.
+fn source(plan: &SequencePlan, k: u64) -> Option<(ClipId, MediaId, Time)> {
     match plan.shot(k)? {
         Shot::Gap => None,
         Shot::Clip { clip, media, .. } => Some((clip, media, plan.source_time(k).unwrap()?)),
     }
 }
 
-/// Whether `p` shows sequence frame `k` as the plan says, its picture from
+/// What frame `k` shows: its clip's file's frame that holds the media
+/// time the plan says, or its last when the file ends first; a missing
+/// file's clip as offline.
+fn expected(w: Want, k: u64) -> Shows {
+    let Some((clip, media, t)) = source(w.plan, k) else {
+        return Shows::Gap;
+    };
+    if w.look.missing == Some(media) {
+        return Shows::Offline(clip, media);
+    }
+    let rate = w.look.rates[usize::try_from(media.0 - 1).unwrap()];
+    let i = rate
+        .time_to_frame(t, Rounding::Floor)
+        .unwrap()
+        .min(i64::try_from(FILE_FRAMES).unwrap() - 1);
+    Shows::Clip(clip, media, rate.frame_to_time(i).unwrap())
+}
+
+/// Whether `p` shows sequence frame `k` as `w` says, its picture from
 /// the right file at the right time.
-fn check(plan: &SequencePlan, p: Option<&SequencePresented>, k: u64) -> Result<(), String> {
+fn check<'a>(w: impl Into<Want<'a>>, p: Option<&SequencePresented>, k: u64) -> Result<(), String> {
+    let w = w.into();
     let p = p.ok_or_else(|| format!("frame {k}: nothing presented"))?;
-    let want = expected(plan, k);
+    let want = expected(w, k);
     let got = match &p.shown {
-        SequenceShown::Gap => None,
+        SequenceShown::Gap => Shows::Gap,
+        SequenceShown::Offline { clip, media } => Shows::Offline(*clip, *media),
         SequenceShown::Clip {
             clip,
             media,
             time,
             presented,
+            ..
         } => {
             let f = presented.frames.first().ok_or("a clip with no frame")?;
             if f.frame.time != *time || f.gpu.shape().size.0 != width(*media) {
@@ -274,7 +355,7 @@ fn check(plan: &SequencePlan, p: Option<&SequencePresented>, k: u64) -> Result<(
                     f.frame.time
                 ));
             }
-            Some((*clip, *media, *time))
+            Shows::Clip(*clip, *media, *time)
         }
     };
     if got != want || p.frame != k {
@@ -288,17 +369,18 @@ fn check(plan: &SequencePlan, p: Option<&SequencePresented>, k: u64) -> Result<(
 
 /// Present at `now`, the clock standing at frame `k`, until `ready`,
 /// each present showing frame `k`.
-fn hold(
+fn hold<'a>(
     sp: &SequencePlayer,
-    plan: &SequencePlan,
+    w: impl Into<Want<'a>>,
     now: Instant,
     k: u64,
     what: &str,
     mut ready: impl FnMut() -> bool,
 ) -> Result<(), String> {
+    let w = w.into();
     let mut failed = Ok(());
     let done = until(WAIT, || {
-        if let Err(e) = check(plan, sp.present(now).as_ref(), k) {
+        if let Err(e) = check(w, sp.present(now).as_ref(), k) {
             failed = Err(e);
             return Some(());
         }
@@ -308,21 +390,22 @@ fn hold(
     done.ok_or_else(|| format!("{what} not ready in {WAIT:?} at frame {k}"))
 }
 
-/// Seeks to `t` and presents at `now` until frame `k` shows.
-fn shows_after_seek(
+/// Presents at `now` until frame `k` shows, the sequence settled.
+fn shows_after_seek<'a>(
     sp: &SequencePlayer,
-    plan: &SequencePlan,
+    w: impl Into<Want<'a>>,
     now: Instant,
     k: u64,
 ) -> SequencePresented {
+    let w = w.into();
     until(WAIT, || {
         sp.present(now)
-            .filter(|p| check(plan, Some(p), k).is_ok() && sp.settled())
+            .filter(|p| check(w, Some(p), k).is_ok() && sp.settled())
     })
     .unwrap_or_else(|| {
         panic!(
             "frame {k} never came up: {:?}",
-            check(plan, sp.present(now).as_ref(), k)
+            check(w, sp.present(now).as_ref(), k)
         )
     })
 }
@@ -360,7 +443,7 @@ const GATE: [(u64, u64, u64); 20] = [
 fn cuts(plan: &SequencePlan) -> Vec<u64> {
     (1..plan.count())
         .filter(|&k| {
-            let (Some((_, m0, t0)), Some((_, m1, t1))) = (expected(plan, k - 1), expected(plan, k))
+            let (Some((_, m0, t0)), Some((_, m1, t1))) = (source(plan, k - 1), source(plan, k))
             else {
                 return true;
             };
@@ -460,21 +543,26 @@ fn a_sequence_plays_its_cuts_at_a_displays_cadence_as_the_plan_says() {
         }
     );
     let e = must_fail("the next file opened at the cut", gate(true));
-    assert!(e.starts_with("frame 9: showed Some((ClipId(2)"), "{e}");
+    assert!(e.starts_with("frame 9: showed Clip(ClipId(2)"), "{e}");
     eprintln!("the gate and its control took {:?}", started.elapsed());
 }
 
-/// Play `seq` from its start at a 60 Hz display's cadence, as the gate
-/// does, checking every present against the plan, and that the clock
-/// runs through gaps; returns the player, paused at the end.
-fn play_through(sp: &SequencePlayer, clock: &ManualClock, seq: &Sequence) -> Instant {
-    let plan = SequencePlan::new(seq, None, &|_| None).unwrap();
-    let cuts = cuts(&plan);
-    let mut now = Instant::now();
-    sp.set_sequence(seq, now).unwrap();
-    shows_after_seek(sp, &plan, now, 0);
+/// Play on from frame `k0`, which shows, to the end at a 60 Hz
+/// display's cadence, as the gate does, checking every present against
+/// `w`, and that the clock runs through gaps, offline clips and files
+/// that end early; ends paused at the end. The instant after.
+fn play_on<'a>(
+    sp: &SequencePlayer,
+    clock: &ManualClock,
+    w: impl Into<Want<'a>>,
+    k0: u64,
+    mut now: Instant,
+) -> Result<Instant, String> {
+    let w = w.into();
+    let plan = w.plan;
+    let cuts = cuts(plan);
     sp.play_at(now);
-    for k in 1..plan.count() {
+    for k in k0 + 1..plan.count() {
         let ready = |k: u64| {
             if cuts.contains(&k) {
                 sp.settled()
@@ -482,19 +570,32 @@ fn play_through(sp: &SequencePlayer, clock: &ManualClock, seq: &Sequence) -> Ins
                 sp.frame_ready(at(k))
             }
         };
-        hold(sp, &plan, now, k - 1, "the frame", || ready(k)).unwrap();
+        hold(sp, w, now, k - 1, "the frame", || ready(k))?;
         clock.set(at(k), now);
         for _ in 0..2 {
             now += INTERVAL;
-            check(&plan, sp.present(now).as_ref(), k).unwrap();
-            assert!(sp.snapshot().playing, "paused at frame {k}");
+            check(w, sp.present(now).as_ref(), k)?;
+            if !sp.snapshot().playing {
+                return Err(format!("paused at frame {k}"));
+            }
         }
     }
     clock.set(plan.span().end, now);
     now += INTERVAL;
-    check(&plan, sp.present(now).as_ref(), plan.count() - 1).unwrap();
-    assert!(sp.snapshot().at_end);
-    now
+    check(w, sp.present(now).as_ref(), plan.count() - 1)?;
+    if !sp.snapshot().at_end {
+        return Err(format!("not at the end: {:?}", sp.snapshot()));
+    }
+    Ok(now)
+}
+
+/// Play `seq` from its start, as [`play_on`] does.
+fn play_through(sp: &SequencePlayer, clock: &ManualClock, seq: &Sequence) -> Instant {
+    let plan = SequencePlan::new(seq, None, &|_| None).unwrap();
+    let now = Instant::now();
+    sp.set_sequence(seq, now).unwrap();
+    shows_after_seek(sp, &plan, now, 0);
+    play_on(sp, clock, &plan, 0, now).unwrap()
 }
 
 /// A gap shows as one while the clock runs through it, at the start and
@@ -607,6 +708,355 @@ fn seeks_and_steps_cross_cuts_and_a_play_at_the_end_starts_again() {
     for name in ["a/upload", "b/upload"] {
         assert!(report.joined.iter().any(|j| j == name), "{report:?}");
     }
+}
+
+/// Review finding 1: a player that showed a run and was left by a seek
+/// elsewhere is somewhere in that run, not at its first frame, so it
+/// is sought back there before the run's cut: here B showed clip 2 from
+/// its middle, then a seek back into clip 1 left it at file 2's frame 45,
+/// and the cut to clip 2 must show frame 40.
+#[test]
+fn a_player_a_seek_took_off_its_run_waits_at_the_runs_first_frame_again() {
+    let seq = sequence(&back_to_back(&[(1, 10, 10), (2, 40, 10), (3, 100, 10)]));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    let now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    shows_after_seek(&sp, &plan, now, 0);
+    for k in [15, 5] {
+        sp.seek_at(at(k), SeekMode::Exact, now);
+        shows_after_seek(&sp, &plan, now, k);
+    }
+    play_on(&sp, &clock, &plan, 5, now).unwrap();
+    join(sp);
+}
+
+/// Review finding 3: a keyframe seek whose keyframe is before its clip's
+/// run (file 2's frame 44 in clip 3, its keyframe 40 before the clip's
+/// first frame 43) is sought again exactly, and never shows the clip
+/// before or moves the playhead into it; one whose keyframe is in the
+/// run shows the keyframe's frame, as a file's player does.
+#[test]
+fn a_keyframe_seek_never_lands_outside_its_clips_run() {
+    let seq = sequence(&back_to_back(&[(2, 100, 5), (1, 10, 5), (2, 43, 10)]));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    let now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    shows_after_seek(&sp, &plan, now, 0);
+    let mut seen = Vec::new();
+    sp.seek_at(at(11), SeekMode::Keyframe, now);
+    until(WAIT, || {
+        let p = sp.present(now)?;
+        if let SequenceShown::Clip { clip, .. } = &p.shown {
+            seen.push((p.frame, *clip));
+        }
+        (check(&plan, Some(&p), 11).is_ok() && sp.settled()).then_some(())
+    })
+    .unwrap_or_else(|| panic!("frame 11 never came up: {:?}", seen.last()));
+    // Clip 1's frame stays up until the seek's is.
+    assert!(
+        seen.iter()
+            .all(|&(k, c)| (10..20).contains(&k) && c != ClipId(2)),
+        "{seen:?}"
+    );
+    assert_eq!(sp.time_at(now), at(11));
+    // Frame 19 is file 2's 52, whose keyframe 48 is frame 15's: it shows
+    // a frame from the keyframe to the one asked for, as a file's
+    // player's keyframe seek does, and plays on from there.
+    sp.seek_at(at(19), SeekMode::Keyframe, now);
+    let k = until(WAIT, || {
+        let p = sp.present(now)?;
+        (sp.settled() && check(&plan, Some(&p), p.frame).is_ok()).then_some(p.frame)
+    })
+    .expect("the keyframe seek never landed");
+    assert!((15..=19).contains(&k), "{k}");
+    play_on(&sp, &clock, &plan, k, now).unwrap();
+    join(sp);
+}
+
+/// Review finding 4: a file slower than the sequence (24 fps in a 30 fps
+/// sequence) whose clip starts a thirtieth of a second into it: the
+/// clip's first frame is the file's frame 0, which began a sequence
+/// frame before the clip did, and is the clip's, not the clip before's;
+/// every present shows the file's frame that holds the media time the
+/// plan says.
+#[test]
+fn a_file_slower_than_the_sequence_shows_the_frames_the_plan_says() {
+    let rates = [RATE, FrameRate::FPS_24, RATE];
+    let seq = sequence(&[
+        Cut {
+            media: 1,
+            at: 0,
+            start: 0,
+            len: 10,
+        },
+        Cut {
+            media: 2,
+            at: 10,
+            start: 1,
+            len: 10,
+        },
+        Cut {
+            media: 3,
+            at: 20,
+            start: 0,
+            len: 5,
+        },
+    ]);
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let w = Want {
+        plan: &plan,
+        look: Look {
+            rates,
+            missing: None,
+        },
+    };
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player_of(Files::with(rates, false), opens(), clock.clone());
+    let now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    shows_after_seek(&sp, w, now, 0);
+    for k in [10, 5] {
+        sp.seek_at(at(k), SeekMode::Exact, now);
+        shows_after_seek(&sp, w, now, k);
+    }
+    play_on(&sp, &clock, w, 5, now).unwrap();
+    join(sp);
+}
+
+/// Review finding 5: a clip whose file can't open shows as offline while
+/// the sequence's clock runs on over it, and the clip after it comes on
+/// time, whether the file failed as the next run's or as the one a seek
+/// went to while playing; the sequence says so once, and the player's
+/// failure comes said of the media. Given the file, the clip shows it.
+#[test]
+fn a_clip_whose_file_cant_open_plays_as_offline_and_playback_goes_on() {
+    let seq = sequence(&back_to_back(&[(1, 10, 5), (2, 40, 5), (3, 100, 5)]));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let w = Want {
+        plan: &plan,
+        look: Look {
+            rates: [RATE; 3],
+            missing: Some(MediaId(2)),
+        },
+    };
+    let mut missing = opens();
+    missing.insert(MediaId(2), MediaOpen::plain("/clips/missing.synthetic"));
+    let new_player =
+        |clock: &Arc<ManualClock>| sequence_player_of(Files::new(), missing.clone(), clock.clone());
+    // Played into.
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = new_player(&clock);
+    let now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    shows_after_seek(&sp, w, now, 0);
+    let now = play_on(&sp, &clock, w, 0, now).unwrap();
+    let events = sp.events();
+    let offline = events
+        .iter()
+        .filter(|e| matches!(e, SequenceEvent::Offline { media } if *media == MediaId(2)))
+        .count();
+    assert_eq!(offline, 1, "{events:?}");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            SequenceEvent::Player {
+                media: Some(MediaId(2)),
+                event: PlayerEvent::OpenFailed { .. },
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    // Once offline, a seek into it shows it at once; with its file
+    // found, it shows the file's frames.
+    sp.seek_at(at(6), SeekMode::Exact, now);
+    shows_after_seek(&sp, w, now, 6);
+    sp.set_opens(opens(), now);
+    shows_after_seek(&sp, &plan, now, 6);
+    join(sp);
+    // Sought into while playing, before the file was known to fail.
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = new_player(&clock);
+    let now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    sp.seek_at(at(7), SeekMode::Exact, now);
+    sp.play_at(now);
+    until(WAIT, || {
+        let p = sp.present(now)?;
+        (check(w, Some(&p), 7).is_ok() && sp.snapshot().playing).then_some(())
+    })
+    .expect("the offline clip never played");
+    play_on(&sp, &clock, w, 7, now).unwrap();
+    join(sp);
+}
+
+/// Review finding 6: a clip that runs past its file's end (frames 290 to
+/// 310 of a 300-frame file) shows the file's last frame over the rest
+/// while the sequence's clock runs on, and the next clip comes on time;
+/// the sequence says so once.
+#[test]
+fn a_clip_past_its_files_end_shows_the_last_frame_and_the_clock_runs_on() {
+    let seq = sequence(&back_to_back(&[(1, 290, 20), (2, 40, 10)]));
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    play_through(&sp, &clock, &seq);
+    let events = sp.events();
+    let short: Vec<_> = events
+        .iter()
+        .filter(|e| matches!(e, SequenceEvent::ClipShort { .. }))
+        .collect();
+    assert!(
+        matches!(
+            short[..],
+            [SequenceEvent::ClipShort {
+                clip: ClipId(1),
+                media: MediaId(1)
+            }]
+        ),
+        "{events:?}"
+    );
+    join(sp);
+}
+
+/// Review finding 7: a sequence that can't play (a media with no open,
+/// or no frames) drops the one before: nothing shows or plays until a
+/// sequence that can is given, which then plays as a first would.
+#[test]
+fn a_sequence_that_cant_play_drops_the_one_before() {
+    let good = sequence(&back_to_back(&[(1, 10, 5), (2, 40, 5)]));
+    let plan = SequencePlan::new(&good, None, &|_| None).unwrap();
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    let now = Instant::now();
+    for (bad, code) in [
+        (
+            sequence(&back_to_back(&[(1, 10, 5), (9, 40, 5)])),
+            "media_missing",
+        ),
+        (sequence(&[]), "sequence_empty"),
+    ] {
+        sp.set_sequence(&good, now).unwrap();
+        shows_after_seek(&sp, &plan, now, 0);
+        sp.play_at(now);
+        let e = sp.set_sequence(&bad, now).unwrap_err();
+        assert_eq!(e.code, code);
+        assert!(sp.present(now).is_none(), "{code}: still shown");
+        let s = sp.snapshot();
+        assert!(
+            !s.playing && !s.want_play && s.frame.is_none(),
+            "{code}: {s:?}"
+        );
+    }
+    sp.set_sequence(&good, now).unwrap();
+    shows_after_seek(&sp, &plan, now, 0);
+    join(sp);
+}
+
+/// Review finding 8d: an edit that leaves the run under the playhead as
+/// it was, and the next run too, plays on with no seek, the waiting
+/// player still waiting; one that changes the run under the playhead
+/// seeks there.
+#[test]
+fn an_edit_that_leaves_the_playheads_run_alone_plays_on_with_no_seek() {
+    let cuts = [(1, 10, 10), (2, 40, 10), (3, 100, 10)];
+    let seq = sequence(&back_to_back(&cuts));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    let mut now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    shows_after_seek(&sp, &plan, now, 0);
+    sp.play_at(now);
+    for k in 1..=3 {
+        hold(&sp, &plan, now, k - 1, "the frame", || {
+            sp.settled() && sp.frame_ready(at(k))
+        })
+        .unwrap();
+        clock.set(at(k), now);
+        now += INTERVAL;
+        check(&plan, sp.present(now).as_ref(), k).unwrap();
+    }
+    // Clip 3 slips: the runs of clips 1 and 2 stay.
+    let mut edited = cuts;
+    edited[2].1 = 150;
+    let seq = sequence(&back_to_back(&edited));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let before = opens_and_seeks(&sp);
+    sp.set_sequence(&seq, now).unwrap();
+    now += INTERVAL;
+    check(&plan, sp.present(now).as_ref(), 3).unwrap();
+    assert!(sp.snapshot().playing);
+    assert_eq!(opens_and_seeks(&sp), before);
+    let now = play_on(&sp, &clock, &plan, 3, now).unwrap();
+    // Clip 1 slips under the playhead: a seek.
+    sp.seek_at(at(3), SeekMode::Exact, now);
+    shows_after_seek(&sp, &plan, now, 3);
+    edited[0].1 = 12;
+    let seq = sequence(&back_to_back(&edited));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let before = opens_and_seeks(&sp);
+    sp.set_sequence(&seq, now).unwrap();
+    shows_after_seek(&sp, &plan, now, 3);
+    assert!(opens_and_seeks(&sp) > before);
+    join(sp);
+}
+
+/// A cut whose next file isn't up holds: the clock stops at the cut, the
+/// frame before it stays up, and once the file is up it shows the cut's
+/// frame and plays on (the gate's control shows the hold; this, that it
+/// ends).
+#[test]
+fn a_late_cut_holds_on_the_frame_before_then_plays_on() {
+    let seq = sequence(&back_to_back(&[(1, 0, 5), (2, 40, 5)]));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    sp.prepare_at_the_cut(true);
+    let mut now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    shows_after_seek(&sp, &plan, now, 0);
+    sp.play_at(now);
+    for k in 1..=4 {
+        hold(&sp, &plan, now, k - 1, "the frame", || {
+            sp.frame_ready(at(k))
+        })
+        .unwrap();
+        clock.set(at(k), now);
+        now += INTERVAL;
+        check(&plan, sp.present(now).as_ref(), k).unwrap();
+    }
+    clock.set(at(5), now);
+    now += INTERVAL;
+    let p = sp.present(now).unwrap();
+    let s = sp.snapshot();
+    assert!(
+        p.frame == 5
+            && matches!(p.shown, SequenceShown::Clip { clip: ClipId(1), time, .. } if time == at(4))
+            && !s.playing
+            && s.want_play
+            && s.time == at(5),
+        "{p:?} {s:?}"
+    );
+    drop(p);
+    until(WAIT, || {
+        now += INTERVAL;
+        let p = sp.present(now)?;
+        (check(&plan, Some(&p), 5).is_ok() && sp.snapshot().playing).then_some(())
+    })
+    .expect("the cut never played on");
+    clock.set(at(6), now);
+    now += INTERVAL;
+    let p = sp.present(now).unwrap();
+    check(&plan, Some(&p), 6).unwrap();
+    let SequenceShown::Clip { side, .. } = p.shown else {
+        panic!("{p:?}");
+    };
+    assert_eq!(Some(side), sp.snapshot().active);
+    join(sp);
 }
 
 /// The audio test's display and device.
@@ -746,7 +1196,10 @@ fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
     // Each callback's first sample and its buffer's first channel.
     let mut heard: Vec<(u64, i64, Vec<f32>)> = Vec::new();
     let mut presents = 0;
+    // Two presents a frame, with room to spare.
+    let cap = 8 * plan.count();
     while !sp.snapshot().at_end {
+        assert!(presents < cap, "never ended: {:?}", sp.snapshot());
         until(WAIT, || {
             let _ = sp.present(t);
             sp.settled().then_some(())
@@ -818,4 +1271,93 @@ fn every_sample_heard_is_the_exports_and_the_video_follows_it_across_cuts() {
         "the sound's test took {:?}: {n} samples, {presents} presents",
         started.elapsed()
     );
+}
+
+/// Review finding 2: an edit while paused that changes the sound under
+/// the playhead (clip 1 slipped from file 1's frame 10 to its 200) drops
+/// the sound queued for the sequence before it: from the first sample
+/// played, what is heard is the new clip's.
+#[test]
+fn an_edit_while_paused_plays_the_new_sound_from_the_first_sample() {
+    let clip = |start: u64| {
+        sequence(&[Cut {
+            media: 1,
+            at: 0,
+            start,
+            len: 30,
+        }])
+    };
+    let (before, after) = (clip(10), clip(200));
+    let plan = SequencePlan::new(&before, None, &|_| None).unwrap();
+    let t0 = Instant::now() + Duration::from_secs(3600);
+    let start = t0 + REFRESH * WARM_UP;
+    let cfg = FakeConfig {
+        rate: AUDIO_RATE,
+        channels: 2,
+        period: 1024,
+        latency: Duration::from_millis(20),
+    };
+    let (out, sink, mut dev) = FakeAudioDevice::new(cfg, start);
+    dev.set_wait(WAIT);
+    let sp = SequencePlayer::with_audio(
+        PlayerParts::new(
+            Arc::new(Files::at(RATE, true)),
+            gpu().clone(),
+            Arc::new(SystemClock::new()),
+        ),
+        config(),
+        opens(),
+        AudioDevice::Given(Mutex::new(Some((out, sink)))),
+    )
+    .unwrap();
+    sp.set_sequence(&before, t0).unwrap();
+    let mut opened = false;
+    until(WAIT, || {
+        opened |= sp
+            .events()
+            .iter()
+            .any(|e| matches!(e, SequenceEvent::AudioOpened { .. }));
+        let p = sp.present(t0)?;
+        // The ring full of the sound before the edit.
+        let full = sp.sound_queued(Duration::from_millis(400));
+        (opened && full && sp.settled() && check(&plan, Some(&p), 0).is_ok()).then_some(())
+    })
+    .expect("the first frame and the sound never came");
+    let mut t = t0;
+    while t < start {
+        t += REFRESH;
+        let _ = sp.present(t);
+    }
+    sp.set_sequence(&after, t).unwrap();
+    let plan = SequencePlan::new(&after, None, &|_| None).unwrap();
+    until(WAIT, || {
+        let p = sp.present(t)?;
+        (sp.settled() && check(&plan, Some(&p), 0).is_ok()).then_some(())
+    })
+    .expect("the edit's frame never came");
+    sp.play_at(t);
+    // Half a second of sound heard: every sample the new clip's.
+    let source = i64::try_from(200 * u64::from(AUDIO_RATE) / 30).unwrap();
+    let mut heard = 0;
+    for _ in 0..200 {
+        if heard >= AUDIO_RATE / 2 {
+            break;
+        }
+        t += REFRESH;
+        let _ = sp.present(t);
+        while dev.next_callback().is_some_and(|c| c <= t) {
+            let played = dev.tick().unwrap();
+            let Some(from) = played.rendered.from else {
+                continue;
+            };
+            for (j, v) in dev.buffer().iter().step_by(2).enumerate() {
+                let s = from + i64::try_from(j).unwrap();
+                let want = audio_sample(source + s);
+                assert_eq!(*v, want, "sample {s}: {v}, not {want}");
+                heard += 1;
+            }
+        }
+    }
+    assert!(heard >= AUDIO_RATE / 2, "{heard} samples heard");
+    join(sp);
 }

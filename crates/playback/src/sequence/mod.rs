@@ -11,22 +11,39 @@
 //! next run's file open, paused at its first frame (an open lands there
 //! as an exact seek does); at the cut the sequence hands the playhead to
 //! it in the same [`present`](SequencePlayer::present), and the player
-//! that finished opens (or seeks, for the same file) the run after. Every cut that is not a razor's is a switch of players,
-//! a slip of the same file too: a seek in the player that shows the
-//! file would pause the clock and hold the frame until the seek's frame
-//! were up. When the waiting player has not landed by the cut, the
-//! sequence holds there, on the last frame shown, until it has.
+//! that finished opens (or seeks, for the same file) the run after.
+//! Every cut that is not a razor's is a switch of players, a slip of the
+//! same file too: a seek in the player that shows the file would pause
+//! the clock and hold the frame until the seek's frame were up. When the
+//! waiting player has not landed by the cut, the sequence holds there,
+//! on the last frame shown, until it has. A player that leaves its run's
+//! first frame (a seek elsewhere) no longer waits for the run.
 //!
 //! **One clock.** The sequence's time is its own clock's: the clock a
-//! silent file plays on ([`PlayerParts::clock`]). Each
-//! player's clock is a view of it, `start + (t − at)` for the clip it
-//! shows, so a seek within a run, the preroll that follows and the
-//! latency work as they do for one file; the waiting player's clock is
-//! its own, and its seeks never touch the sequence's. The sequence works
-//! out the time for each present once, and gives it, held to the
-//! sequence's frame there as the export shows it, to the player it
-//! shows, so that the clip it says is under the playhead is the one
-//! whose frame is on screen.
+//! silent file plays on ([`PlayerParts::clock`]). Each player's clock is
+//! a view of it, `start + (t − at)` for the clip it shows, so a seek
+//! within a run, the preroll that follows and the latency work as they
+//! do for one file; the waiting player's clock is its own, and its seeks
+//! never touch the sequence's. The sequence works out the time for each
+//! present once, and gives it, held to the sequence's frame there as the
+//! export shows it, to the player it shows, so that the clip it says is
+//! under the playhead is the one whose frame is on screen. The sequence
+//! owns its time: a keyframe seek that lands outside its clip's run is
+//! sought again exactly, a frame that starts before its run (a file
+//! slower than the sequence) is the run's, and a file that ends before
+//! its clip does shows its last frame over the rest of the clip while
+//! the sequence's clock runs on.
+//!
+//! **A file that can't open** (or none of whose streams decode) is
+//! offline: its clips show as [`SequenceShown::Offline`] (the viewer
+//! draws black) on the sequence's own clock, as a gap plays, and
+//! playback goes on past them; [`SequenceEvent::Offline`] says so once.
+//! They stay offline until the opens are given again
+//! ([`SequencePlayer::set_opens`]). Playing on over them, rather than
+//! pausing there, keeps the rest of the sequence watchable with a file
+//! missing.
+//!
+//! **Not yet:** a play span or a loop over part of the sequence (M5.5).
 //!
 //! No UI type is in here, and every method but [`join`](SequencePlayer::join)
 //! returns at once, as the [`Player`]'s do.
@@ -36,7 +53,7 @@ mod clock;
 mod runs;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -57,6 +74,11 @@ use crate::player::{
 use audio::{MixClip, MixNews, MixPlan, SequenceAudio};
 use clock::{ClipClock, Master};
 use runs::{Run, RunShot, run_of, runs};
+
+/// How far ahead of the playhead an edit's change to the sound restarts
+/// it: past the ring `audio-mix` fills (about half a second), so that no
+/// sound queued before the edit plays after it.
+const SOUND_AHEAD: Time = Time(Rational::from_integer(2));
 
 /// How a media's file opens in a sequence's player: as the viewer opens
 /// it when it plays the file alone.
@@ -93,13 +115,20 @@ impl MediaOpen {
 pub enum SequenceShown {
     /// No video clip: the viewer draws black.
     Gap,
-    /// `clip`, of `media`, whose frames at media time `time` are on screen.
+    /// `clip`, of `media`, whose frames at media time `time` are on
+    /// screen, from player `side` (0 for A, 1 for B), whose
+    /// [`SequenceEvent::Player`] events (its `Opened` stream infos among
+    /// them) are about the file shown.
     Clip {
+        side: usize,
         clip: ClipId,
         media: MediaId,
         time: Time,
         presented: Presented,
     },
+    /// `clip`, whose media's file can't open: the viewer draws black (and
+    /// may say the media is offline).
+    Offline { clip: ClipId, media: MediaId },
 }
 
 /// What [`SequencePlayer::present`] picked. Drop it once it is drawn, as
@@ -118,10 +147,21 @@ pub struct SequencePresented {
 /// What happened, oldest first from [`SequencePlayer::events`].
 #[derive(Debug, Clone)]
 pub enum SequenceEvent {
-    /// Player `side` (0 for A, 1 for B) said so of the file it had open.
-    Player { side: usize, event: PlayerEvent },
+    /// Player `side` (0 for A, 1 for B) said so of the file of `media` it
+    /// had open.
+    Player {
+        side: usize,
+        media: Option<MediaId>,
+        event: PlayerEvent,
+    },
     /// Playback reached the sequence's end, and paused on its last frame.
     Ended,
+    /// `media`'s file can't open: its clips show as
+    /// [`SequenceShown::Offline`], and playback goes on past them.
+    Offline { media: MediaId },
+    /// `clip`'s file ended before the clip does (a truncated file, or a
+    /// locked pair's shorter lens): its last frame shows over the rest.
+    ClipShort { clip: ClipId, media: MediaId },
     /// The sequence's sound plays on this output, whose clock the
     /// sequence follows from now on.
     AudioOpened { output: Box<OutputStats> },
@@ -153,26 +193,43 @@ pub struct SequenceSnapshot {
     pub fresh: bool,
 }
 
+/// The run whose frames a side shows, as it was when they landed: its
+/// media and offset, and its frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShownRun {
+    media: MediaId,
+    offset: Time,
+    first: u64,
+    end: u64,
+}
+
 /// One player's part in the sequence.
 #[derive(Debug, Clone, Copy, Default)]
 struct Side {
     /// The media whose file it has open.
     media: Option<MediaId>,
-    /// The run it shows or was seeked to the first frame of.
+    /// The run it shows, as the active side, or waits at the first frame
+    /// of: never a run it has left.
     run: Option<usize>,
-    /// The media and offset of the frames it shows: its run's, once its
-    /// seek to it has landed.
-    shown: Option<(MediaId, Time)>,
+    /// The frames it shows: its run's, once its seek to it has landed.
+    shown: Option<ShownRun>,
     /// The time it was last given, in its media.
     last_pick: Option<Time>,
+    /// Its file ended before its run did, said once a run.
+    short: bool,
 }
 
 /// Where the frames last presented came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Out {
     Gap,
+    Offline(ClipId),
     Side(usize, Time),
 }
+
+/// What to show at a present: where it comes from, what it is, the
+/// sequence's frame it is, and its clip.
+type Choice = (Out, SequenceShown, u64, Option<ClipId>);
 
 /// The UI thread's own state.
 struct SeqUi {
@@ -189,6 +246,9 @@ struct SeqUi {
     at_end: bool,
     /// The frame a seek or a step on its way goes to.
     aim: Option<u64>,
+    /// The active side's seek on its way is a keyframe seek, whose
+    /// landing may be outside the run.
+    loose: bool,
     /// What was last presented, its frame and its clip.
     out: Option<Out>,
     shown_frame: Option<u64>,
@@ -198,11 +258,37 @@ struct SeqUi {
     /// The clock's time at the last present's instant and ahead of it,
     /// while playing.
     ahead: Option<(Time, Time)>,
+    /// Media whose files can't open.
+    offline: BTreeSet<MediaId>,
+    /// What `audio-mix` was last given.
+    mix: Option<MixPlan>,
     /// A test's switch: the next run's file is opened only at the cut.
     prepare_at_the_cut: bool,
     events: Vec<SequenceEvent>,
     /// The sound's output, once `audio-mix` has opened it.
     output: Option<Arc<Output>>,
+}
+
+impl SeqUi {
+    fn shot(&self, r: usize) -> Option<RunShot> {
+        self.runs.get(r).map(|r| r.shot)
+    }
+
+    /// Whether run `r` shows a clip whose file can open.
+    fn playable(&self, r: usize) -> bool {
+        matches!(self.shot(r), Some(RunShot::Clip { media, .. }) if !self.offline.contains(&media))
+    }
+
+    /// Run `r`'s first frame's time.
+    fn from(&self, r: usize) -> Option<Time> {
+        let first = self.runs.get(r)?.first;
+        self.plan.as_ref()?.sequence_time(first).ok()
+    }
+
+    /// The run of the sequence's frame at `t`.
+    fn run_at(&self, t: Time) -> Option<usize> {
+        Some(run_of(&self.runs, self.plan.as_ref()?.frame_at(t)))
+    }
 }
 
 /// Plays a sequence (see the module docs). Make it, give it the
@@ -240,6 +326,38 @@ fn plan_error(e: &PlanError) -> PlayerError {
         PlanError::Time(_) => "sequence_invalid",
     };
     PlayerError::new(code, e.to_string())
+}
+
+/// What `plan` sounds over `[from, to)`: its clips heard there, without
+/// their ids, and its end if it falls there.
+fn sound_over(plan: &MixPlan, from: Time, to: Time) -> (Vec<MixClip>, Option<Time>) {
+    let mut clips: Vec<MixClip> = plan
+        .clips
+        .iter()
+        .filter(|c| c.at < to && c.end > from)
+        .map(|c| MixClip {
+            clip: ClipId(0),
+            ..c.clone()
+        })
+        .collect();
+    clips.sort_by_key(|c| (c.at, c.media, c.start));
+    (
+        clips,
+        (plan.end >= from && plan.end < to).then_some(plan.end),
+    )
+}
+
+/// The time `pick` in `player`'s file, held to its last frame when the
+/// file ends before it, so that the player never reaches its own end
+/// and pauses the sequence's clock; and whether it was held.
+fn held_pick(player: &Player, pick: Time) -> (Time, bool) {
+    match player.ends_at() {
+        Some((end, last)) if pick >= end => {
+            let tick = Time(Rational::new(1, 1_000_000).unwrap_or(Rational::ZERO));
+            (last.unwrap_or_else(|| minus(end, tick)), true)
+        }
+        _ => (pick, false),
+    }
 }
 
 impl SequencePlayer {
@@ -289,12 +407,15 @@ impl SequencePlayer {
                 want_play: false,
                 at_end: false,
                 aim: None,
+                loose: false,
                 out: None,
                 shown_frame: None,
                 shown_clip: None,
                 last_present: None,
                 intervals: VecDeque::with_capacity(INTERVALS),
                 ahead: None,
+                offline: BTreeSet::new(),
+                mix: None,
                 prepare_at_the_cut: false,
                 events: Vec::new(),
                 output: None,
@@ -321,51 +442,100 @@ impl SequencePlayer {
     }
 
     /// Play `sequence` from now on, from the time the playhead is at (held
-    /// to the sequence), playing if it played. Every media a clip of it
-    /// shows or sounds needs an open: `media_missing` otherwise, and
-    /// `sequence_empty` for a sequence with no frames, when nothing is
-    /// shown until the next. Files a player has open stay open. Never
-    /// waits.
+    /// to the sequence), playing if it played. When the run under the
+    /// playhead is one of the last sequence's (the same media at the same
+    /// offset from the same time, at the same rate), it plays on with no
+    /// seek, and a player waiting at the next run's first frame keeps
+    /// waiting if that run is one of the last sequence's too; otherwise
+    /// it is a seek to the playhead. The sound starts again from the
+    /// playhead only if it changed within a couple of seconds of it.
+    /// Files a player has open stay open.
+    ///
+    /// Every media a clip of it shows or sounds needs an open:
+    /// `media_missing` otherwise, `sequence_empty` for a sequence with no
+    /// frames, and `sequence_invalid` for times that overflow. On any of
+    /// these, nothing plays or shows (the last sequence is dropped, and
+    /// [`present`](Self::present) returns `None`) until a sequence is
+    /// given that can. Never waits.
     pub fn set_sequence(&self, sequence: &Sequence, now: Instant) -> Result<(), PlayerError> {
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
             return Err(PlayerError::new("busy", "the sequence player is in use"));
         };
         let ui = &mut *ui;
-        let plan = match SequencePlan::new(sequence, None, &|_| None) {
+        let planned = SequencePlan::new(sequence, None, &|_| None)
+            .map_err(|e| plan_error(&e))
+            .and_then(|plan| {
+                let shown = plan.segments().iter().filter_map(|s| s.shot.media());
+                let sounded = heard(sequence).map(|c| c.media);
+                if let Some(m) = shown.chain(sounded).find(|m| !ui.opens.contains_key(m)) {
+                    return Err(PlayerError::new(
+                        "media_missing",
+                        format!("media {} has no file to open", m.0),
+                    ));
+                }
+                let runs =
+                    runs(&plan).map_err(|e| PlayerError::new("sequence_invalid", e.to_string()))?;
+                Ok((plan, runs))
+            });
+        let (plan, runs) = match planned {
             Ok(p) => p,
             Err(e) => {
                 self.clear(ui, now);
-                return Err(plan_error(&e));
+                return Err(e);
             }
         };
-        let shown = plan.segments().iter().filter_map(|s| s.shot.media());
-        let sounded = heard(sequence).map(|c| c.media);
-        if let Some(m) = shown.chain(sounded).find(|m| !ui.opens.contains_key(m)) {
-            return Err(PlayerError::new(
-                "media_missing",
-                format!("media {} has no file to open", m.0),
-            ));
-        }
-        let runs = runs(&plan).map_err(|e| PlayerError::new("sequence_invalid", e.to_string()))?;
-        if let Some(audio) = &self.audio {
-            audio.plan(Self::mix_plan(sequence, &plan, &ui.opens));
-        }
-        let t = if ui.plan.is_some() {
+        let was = if ui.plan.is_some() {
             self.master.time_at(now)
         } else {
             plan.span().start
         };
-        let t = Self::held(&plan, t);
+        let t = Self::held(&plan, was);
         let n = plan.frame_at(t);
         let run = run_of(&runs, n);
+        let mix = Self::mix_plan(sequence, &plan, &ui.opens);
+        let sound_changed = ui.mix.as_ref().is_none_or(|old| {
+            let to = plus(t, SOUND_AHEAD);
+            sound_over(old, t, to) != sound_over(&mix, t, to)
+        });
+        if let Some(audio) = &self.audio {
+            audio.plan(mix.clone());
+        }
+        // A run of the new plan that is one of the old: the same shot
+        // from the same time.
+        let key = |plan: &SequencePlan, r: &Run| (r.shot, plan.sequence_time(r.first).ok());
+        let same = |r: usize| -> Option<usize> {
+            let old = ui.plan.as_ref().filter(|old| old.rate() == plan.rate())?;
+            let k = key(old, ui.runs.get(r)?);
+            runs.iter().position(|nr| key(&plan, nr) == k)
+        };
+        let keep = t == was
+            && same(ui.cur) == Some(run)
+            && match runs.get(run).map(|r| r.shot) {
+                Some(RunShot::Clip { media, .. }) if !ui.offline.contains(&media) => {
+                    ui.active.is_some_and(|a| ui.sides[a].run == Some(ui.cur))
+                }
+                _ => ui.active.is_none(),
+            };
+        let remapped = ui.sides.map(|s| s.run.and_then(same));
+        ui.at_end = ui.at_end && keep && n + 1 == plan.count();
         ui.plan = Some(plan);
         ui.runs = runs;
-        for s in &mut ui.sides {
-            s.run = None;
+        ui.mix = Some(mix);
+        if keep {
+            for (s, r) in ui.sides.iter_mut().zip(remapped) {
+                s.run = r;
+            }
+            ui.cur = run;
+        } else {
+            for s in &mut ui.sides {
+                s.run = None;
+            }
+            ui.aim = Some(n);
+            self.go_to(ui, run, t, SeekMode::Exact, now);
         }
-        ui.at_end = false;
-        ui.aim = Some(n);
-        self.go_to(ui, run, t, SeekMode::Exact, now);
+        if sound_changed {
+            self.master.restart(now);
+        }
         Ok(())
     }
 
@@ -401,11 +571,23 @@ impl SequencePlayer {
         }
     }
 
-    /// Replace the opens: for media added to the project. Files open stay
-    /// open.
-    pub fn set_opens(&self, opens: BTreeMap<MediaId, MediaOpen>) {
-        if let Ok(mut ui) = self.ui.try_borrow_mut() {
-            ui.opens = opens;
+    /// Replace the opens: for media added to the project, or files found
+    /// again. Files open stay open; media offline are tried again, the
+    /// one under the playhead by a seek there now. Never waits.
+    pub fn set_opens(&self, opens: BTreeMap<MediaId, MediaOpen>, now: Instant) {
+        let Ok(mut ui) = self.ui.try_borrow_mut() else {
+            return;
+        };
+        let ui = &mut *ui;
+        ui.opens = opens;
+        let here = match ui.shot(ui.cur) {
+            Some(RunShot::Clip { media, .. }) => ui.offline.contains(&media),
+            _ => false,
+        };
+        ui.offline.clear();
+        if here {
+            let t = self.master.time_at(now);
+            self.go_to(ui, ui.cur, t, SeekMode::Exact, now);
         }
     }
 
@@ -417,23 +599,38 @@ impl SequencePlayer {
         t.max(plan.span().start).min(last)
     }
 
-    /// Nothing to play: both players detached and paused.
+    /// Nothing to play: both players detached and paused, and no sound.
     fn clear(&self, ui: &mut SeqUi, now: Instant) {
         self.detach_active(ui, now);
         self.master.pause(now);
         ui.plan = None;
         ui.runs.clear();
+        ui.cur = 0;
         ui.want_play = false;
         ui.at_end = false;
         ui.aim = None;
+        ui.loose = false;
+        ui.out = None;
+        ui.shown_frame = None;
+        ui.shown_clip = None;
         for s in &mut ui.sides {
             s.run = None;
         }
+        let silence = MixPlan {
+            clips: Vec::new(),
+            end: Time::ZERO,
+        };
+        if let Some(audio) = &self.audio {
+            audio.plan(silence.clone());
+        }
+        ui.mix = Some(silence);
+        self.master.restart(now);
     }
 
     /// The side showing the run under the playhead hands the sequence's
     /// clock back: detached at the time it was last given, so that it
-    /// keeps its frame, and paused.
+    /// keeps its frame, and paused. It no longer holds its run: it is
+    /// somewhere in it, not at its first frame.
     fn detach_active(&self, ui: &mut SeqUi, now: Instant) {
         if let Some(a) = ui.active.take() {
             let own = ui.sides[a]
@@ -441,7 +638,23 @@ impl SequencePlayer {
                 .unwrap_or_else(|| self.clocks[a].time_at(now));
             self.clocks[a].detach(own);
             self.players[a].pause_at(now);
+            ui.sides[a].run = None;
         }
+    }
+
+    /// Side `s`'s player's events so far, said of the media it has open.
+    fn take_events(&self, ui: &mut SeqUi, s: usize) {
+        let media = ui.sides[s].media;
+        ui.events.extend(
+            self.players[s]
+                .events()
+                .into_iter()
+                .map(|event| SequenceEvent::Player {
+                    side: s,
+                    media,
+                    event,
+                }),
+        );
     }
 
     /// Open `media`'s file in side `s`, detached, at the frame shown at
@@ -450,13 +663,15 @@ impl SequencePlayer {
         let Some(open) = ui.opens.get(&media) else {
             return;
         };
-        self.clocks[s].detach(at);
         let path = open.path.clone();
         let (streams, lock) = match &open.how {
             OpenHow::Plain => (vec![None], None),
             OpenHow::Streams(streams) => (streams.clone(), None),
             OpenHow::Locked { streams, lock } => (streams.map(Some).to_vec(), Some(*lock)),
         };
+        // The events of the file it had open are that file's.
+        self.take_events(ui, s);
+        self.clocks[s].detach(at);
         self.players[s].open_at(path, streams, lock, at);
         ui.sides[s] = Side {
             media: Some(media),
@@ -464,9 +679,9 @@ impl SequencePlayer {
         };
     }
 
-    /// The side to show `run` of `media` in: one seeked to it already,
-    /// else the active side if it has the file open, else one that has
-    /// it, else one that is not active.
+    /// The side to show `run` of `media` in: one waiting at its first
+    /// frame already, else the active side if it has the file open, else
+    /// one that has it, else one that is not active.
     fn side_for(ui: &SeqUi, run: usize, media: MediaId) -> usize {
         let has = |i: usize| ui.sides[i].media == Some(media);
         if let Some(i) = (0..2).find(|&i| ui.sides[i].run == Some(run)) {
@@ -484,25 +699,21 @@ impl SequencePlayer {
         }
     }
 
-    /// Show run `run` from sequence time `t`, found as `mode` finds it:
-    /// a seek. A gap shows at once; a clip's run seeks the side it goes
-    /// to, which holds the sequence's clock at `t` until it lands, and
-    /// plays on then if playback is wanted.
+    /// Show run `run` from sequence time `t`, found as `mode` finds it
+    /// (exactly while playback is wanted): a seek. A gap, or an offline
+    /// clip, shows at once on the sequence's own clock; a clip's run
+    /// seeks the side it goes to, which holds the sequence's clock at `t`
+    /// until it lands, and plays on then if playback is wanted.
     fn go_to(&self, ui: &mut SeqUi, run: usize, t: Time, mode: SeekMode, now: Instant) {
-        let Some(shot) = ui.runs.get(run).map(|r| r.shot) else {
+        let Some(shot) = ui.shot(run) else {
             return;
         };
         ui.cur = run;
+        ui.loose = false;
+        let playable = ui.playable(run);
         match shot {
-            RunShot::Gap => {
-                self.detach_active(ui, now);
-                self.master.pause(now);
-                self.master.set(t, now);
-                if ui.want_play {
-                    self.master.play(now);
-                }
-            }
-            RunShot::Clip { media, offset } => {
+            RunShot::Clip { media, offset } if playable => {
+                let mode = if ui.want_play { SeekMode::Exact } else { mode };
                 let s = Self::side_for(ui, run, media);
                 if ui.active != Some(s) {
                     self.detach_active(ui, now);
@@ -511,6 +722,7 @@ impl SequencePlayer {
                 if ui.sides[s].media == Some(media) {
                     self.clocks[s].attach(offset);
                     self.players[s].seek_at(at, mode, now);
+                    ui.loose = mode == SeekMode::Keyframe;
                 } else {
                     // The open holds the sequence's clock at `t`, as the
                     // seek does, until it lands.
@@ -520,56 +732,66 @@ impl SequencePlayer {
                     self.master.set(t, now);
                 }
                 ui.active = Some(s);
+                if ui.sides[s].run != Some(run) {
+                    ui.sides[s].short = false;
+                }
                 ui.sides[s].run = Some(run);
                 ui.sides[s].last_pick = None;
                 if ui.want_play {
                     self.players[s].play_at(now);
                 }
             }
+            _ => {
+                self.detach_active(ui, now);
+                self.master.pause(now);
+                self.master.set(t, now);
+                if ui.want_play {
+                    self.master.play(now);
+                }
+            }
         }
     }
 
-    /// The playhead moved, playing, into run `run`: the side seeked to
+    /// The playhead moved, playing, into run `run`: the side waiting at
     /// its first frame takes the sequence's clock, at once if it has
     /// landed, else holding the clock at the run's first frame until it
-    /// does; with none, the run is seeked to.
+    /// does; with none, the run is seeked to. A gap or an offline clip
+    /// plays on the sequence's own clock.
     fn cross(&self, ui: &mut SeqUi, run: usize, now: Instant) {
-        let Some((shot, first)) = ui.runs.get(run).map(|r| (r.shot, r.first)) else {
+        let Some(from) = ui.from(run) else {
             return;
         };
-        let Some(from) = ui.plan.as_ref().and_then(|p| p.sequence_time(first).ok()) else {
-            return;
-        };
-        match shot {
-            RunShot::Gap => {
+        let offset = match ui.shot(run) {
+            Some(RunShot::Clip { offset, .. }) if ui.playable(run) => offset,
+            _ => {
                 self.detach_active(ui, now);
                 ui.cur = run;
+                return;
             }
-            RunShot::Clip { offset, .. } => {
-                let Some(s) = (0..2).find(|&i| ui.sides[i].run == Some(run)) else {
-                    self.go_to(ui, run, from, SeekMode::Exact, now);
-                    return;
-                };
-                if ui.active != Some(s) {
-                    self.detach_active(ui, now);
-                }
-                self.clocks[s].attach(offset);
-                ui.active = Some(s);
-                ui.cur = run;
-                if !self.players[s].landed() {
-                    self.master.pause(now);
-                    self.master.set(from, now);
-                }
-                if ui.want_play {
-                    self.players[s].play_at(now);
-                }
-            }
+        };
+        let Some(s) = (0..2).find(|&i| ui.sides[i].run == Some(run)) else {
+            self.go_to(ui, run, from, SeekMode::Exact, now);
+            return;
+        };
+        if ui.active != Some(s) {
+            self.detach_active(ui, now);
+        }
+        self.clocks[s].attach(offset);
+        ui.active = Some(s);
+        ui.cur = run;
+        if !self.players[s].landed() {
+            self.master.pause(now);
+            self.master.set(from, now);
+        }
+        if ui.want_play {
+            self.players[s].play_at(now);
         }
     }
 
-    /// The first run after the one under the playhead that shows a clip.
+    /// The first run after the one under the playhead that shows a clip
+    /// whose file can open.
     fn next_clip_run(ui: &SeqUi) -> Option<usize> {
-        (ui.cur + 1..ui.runs.len()).find(|&r| ui.runs[r].shot != RunShot::Gap)
+        (ui.cur + 1..ui.runs.len()).find(|&r| ui.playable(r))
     }
 
     /// Seek a side that is not active to the first frame of the next run
@@ -589,12 +811,8 @@ impl SequencePlayer {
         if ui.active.is_some_and(|a| !self.players[a].landed()) {
             return;
         }
-        let Some((RunShot::Clip { media, offset }, first)) =
-            ui.runs.get(next).map(|r| (r.shot, r.first))
+        let (Some(RunShot::Clip { media, offset }), Some(from)) = (ui.shot(next), ui.from(next))
         else {
-            return;
-        };
-        let Some(from) = ui.plan.as_ref().and_then(|p| p.sequence_time(first).ok()) else {
             return;
         };
         let free: Vec<usize> = (0..2).filter(|&i| Some(i) != ui.active).collect();
@@ -614,6 +832,7 @@ impl SequencePlayer {
         }
         ui.sides[s].run = Some(next);
         ui.sides[s].last_pick = None;
+        ui.sides[s].short = false;
     }
 
     /// The median UI frame interval, at most [`MAX_LATENCY`]: how long
@@ -649,7 +868,9 @@ impl SequencePlayer {
         plus(ahead, offset)
     }
 
-    /// Playback reached the end: paused on the last frame.
+    /// Playback reached the end: paused on the last frame, the last run's
+    /// (sought to, if the run under the playhead was another: one shorter
+    /// than a UI frame).
     fn end(&self, ui: &mut SeqUi, last: Time, now: Instant) {
         if let Some(a) = ui.active {
             self.players[a].pause_at(now);
@@ -660,21 +881,31 @@ impl SequencePlayer {
         ui.at_end = true;
         ui.ahead = None;
         ui.events.push(SequenceEvent::Ended);
+        if let Some(run) = ui.run_at(last)
+            && run != ui.cur
+        {
+            ui.aim = ui.plan.as_ref().map(|p| p.frame_at(last));
+            self.go_to(ui, run, last, SeekMode::Exact, now);
+        }
     }
 
-    /// The clip whose frames side `i` shows in `p`, and their media time:
-    /// the clip of the first sequence frame that shows them.
+    /// The clip whose frames side `i` shows in `p`, and their media time
+    /// and sequence frame: the first sequence frame of the side's run
+    /// that shows them, held to the run, so that a frame that starts
+    /// before the run (of a file slower than the sequence, or a keyframe
+    /// seek's landing) is the run's first clip's.
     fn clip_of(ui: &SeqUi, i: usize, p: &Presented) -> Option<(ClipId, MediaId, Time, u64)> {
         let plan = ui.plan.as_ref()?;
-        let (media, offset) = ui.sides[i].shown?;
+        let run = ui.sides[i].shown?;
         let time = p.frames.first()?.frame.time;
-        let t = minus(time, offset);
+        let t = minus(time, run.offset);
         let mut n = plan.frame_at(t);
         if plan.sequence_time(n).is_ok_and(|s| s < t) && n + 1 < plan.count() {
             n += 1;
         }
+        let n = n.clamp(run.first, run.end.saturating_sub(1).max(run.first));
         match plan.shot(n)? {
-            Shot::Clip { clip, media: m, .. } if m == media => Some((clip, media, time, n)),
+            Shot::Clip { clip, media, .. } if media == run.media => Some((clip, media, time, n)),
             _ => None,
         }
     }
@@ -701,9 +932,55 @@ impl SequencePlayer {
         }
     }
 
+    /// A side whose file can't open takes its media offline: its clips
+    /// play as offline ones from now on, on the sequence's clock, playing
+    /// if playback is wanted (the failed player may have paused it).
+    fn find_offline(&self, ui: &mut SeqUi, now: Instant) {
+        for i in 0..2 {
+            let Some(media) = ui.sides[i].media else {
+                continue;
+            };
+            if !self.players[i].failed() {
+                continue;
+            }
+            self.take_events(ui, i);
+            if ui.offline.insert(media) {
+                ui.events.push(SequenceEvent::Offline { media });
+            }
+            if ui.active == Some(i) {
+                self.detach_active(ui, now);
+                ui.loose = false;
+                if ui.want_play {
+                    self.master.play(now);
+                }
+            }
+            ui.sides[i] = Side::default();
+        }
+    }
+
+    /// The time the active side `a` is given for sequence frame `n` at
+    /// `frame_time`: held to its file's last frame when the file ends
+    /// before the run does ([`SequenceEvent::ClipShort`], once a run).
+    fn pick_for(&self, ui: &mut SeqUi, a: usize, n: u64, frame_time: Time) -> Time {
+        let pick = plus(frame_time, self.clocks[a].offset().unwrap_or(Time::ZERO));
+        let (pick, short) = held_pick(&self.players[a], pick);
+        if short
+            && !ui.sides[a].short
+            && let Some(Shot::Clip { clip, media, .. }) = ui.plan.as_ref().and_then(|p| p.shot(n))
+        {
+            ui.sides[a].short = true;
+            ui.events.push(SequenceEvent::ClipShort { clip, media });
+        }
+        pick
+    }
+
     /// The frames to draw now, picked for the sequence's time when they
     /// will be on screen: `now` plus one UI frame. Call it once a UI
-    /// frame; `None` before there is anything to show. Never waits.
+    /// frame. `None` before there is anything to show, after a sequence
+    /// that can't play, and mid-sequence while nothing shown can stand
+    /// for the frame under the playhead (a file just opened with no frame
+    /// up yet, and nothing shown before it): the viewer keeps what it drew
+    /// last. Never waits.
     pub fn present(&self, now: Instant) -> Option<SequencePresented> {
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
             return None;
@@ -733,9 +1010,9 @@ impl SequencePlayer {
         let t = t.max(start);
         let n = ui.plan.as_ref()?.frame_at(t);
         let run = run_of(&ui.runs, n);
-        let (t, n) = if run == ui.cur {
-            (t, n)
-        } else {
+        // Playing on into a later run is a cut. A frame outside the run
+        // otherwise (a keyframe seek's landing) is put right below.
+        let (t, n) = if run > ui.cur && self.master.is_running() {
             self.cross(ui, run, now);
             if self.master.is_running() {
                 (t, n)
@@ -744,12 +1021,18 @@ impl SequencePlayer {
                 let t = self.master.time_at(now);
                 (t, ui.plan.as_ref()?.frame_at(t))
             }
+        } else {
+            (t, n)
+        };
+        let n = match ui.runs.get(ui.cur) {
+            Some(r) if ui.active.is_some() => n.clamp(r.first, r.end.saturating_sub(1)),
+            _ => n,
         };
         let frame_time = ui.plan.as_ref()?.sequence_time(n).ok()?;
         let mut presented: [Option<Presented>; 2] = [None, None];
         for (i, out) in presented.iter_mut().enumerate() {
             *out = if ui.active == Some(i) {
-                let pick = plus(frame_time, self.clocks[i].offset().unwrap_or(Time::ZERO));
+                let pick = self.pick_for(ui, i, n, frame_time);
                 ui.sides[i].last_pick = Some(pick);
                 self.players[i].present_for(now, pick)
             } else {
@@ -757,45 +1040,44 @@ impl SequencePlayer {
             };
             if let Some(r) = ui.sides[i].run
                 && self.players[i].landed()
-                && let Some(RunShot::Clip { media, offset }) = ui.runs.get(r).map(|r| r.shot)
+                && let Some(run) = ui.runs.get(r)
+                && let RunShot::Clip { media, offset } = run.shot
             {
-                ui.sides[i].shown = Some((media, offset));
+                ui.sides[i].shown = Some(ShownRun {
+                    media,
+                    offset,
+                    first: run.first,
+                    end: run.end,
+                });
+            }
+        }
+        self.find_offline(ui, now);
+        // A keyframe seek that landed outside the run under the playhead
+        // is sought again, exactly, at the frame asked for.
+        if ui.loose
+            && let Some(a) = ui.active
+            && self.players[a].landed()
+        {
+            ui.loose = false;
+            let cur = ui.cur;
+            if ui.run_at(self.master.time_at(now)) != Some(cur)
+                && let Some(r) = ui.runs.get(cur)
+            {
+                let k = ui
+                    .aim
+                    .filter(|k| (r.first..r.end).contains(k))
+                    .unwrap_or(r.first);
+                if let Some(at) = ui.plan.as_ref().and_then(|p| p.sequence_time(k).ok()) {
+                    ui.aim = Some(k);
+                    self.go_to(ui, cur, at, SeekMode::Exact, now);
+                }
             }
         }
         if ui.active.is_none_or(|a| self.players[a].landed()) {
             ui.aim = None;
         }
         self.prepare(ui, now);
-        // The active side's frames once it has landed, or while it was
-        // the one shown; else what was shown before stays up.
-        let gap = ui.runs.get(ui.cur).is_some_and(|r| r.shot == RunShot::Gap);
-        let mut pick = |i: usize| -> Option<(Out, SequenceShown, u64, Option<ClipId>)> {
-            let p = presented[i].take()?;
-            let (clip, media, time, k) = Self::clip_of(ui, i, &p)?;
-            let shown = SequenceShown::Clip {
-                clip,
-                media,
-                time,
-                presented: p,
-            };
-            Some((Out::Side(i, time), shown, k, Some(clip)))
-        };
-        let chosen = if gap {
-            Some((Out::Gap, SequenceShown::Gap, n, None))
-        } else {
-            let active = ui.active.filter(|&a| {
-                self.players[a].landed() || matches!(ui.out, Some(Out::Side(j, _)) if j == a)
-            });
-            match active.and_then(&mut pick) {
-                Some(c) => Some(c),
-                None => match ui.out {
-                    Some(Out::Gap) => Some((Out::Gap, SequenceShown::Gap, n, None)),
-                    Some(Out::Side(j, _)) => pick(j),
-                    None => None,
-                },
-            }
-        };
-        let (out, shown, k, clip) = chosen?;
+        let (out, shown, k, clip) = self.choose(ui, &mut presented, n)?;
         let changed = ui.out != Some(out)
             || matches!(&shown, SequenceShown::Clip { presented, .. } if presented.changed);
         ui.out = Some(out);
@@ -809,8 +1091,55 @@ impl SequencePlayer {
         })
     }
 
+    /// What to show for frame `n`: black for a gap or an offline clip;
+    /// the active side's frames once it has landed, or while it was the
+    /// one shown; else what was shown before stays up.
+    fn choose(&self, ui: &SeqUi, presented: &mut [Option<Presented>; 2], n: u64) -> Option<Choice> {
+        let offline = |ui: &SeqUi| -> Option<Choice> {
+            match ui.plan.as_ref()?.shot(n)? {
+                Shot::Clip { clip, media, .. } if ui.offline.contains(&media) => Some((
+                    Out::Offline(clip),
+                    SequenceShown::Offline { clip, media },
+                    n,
+                    Some(clip),
+                )),
+                _ => None,
+            }
+        };
+        match ui.shot(ui.cur)? {
+            RunShot::Gap => return Some((Out::Gap, SequenceShown::Gap, n, None)),
+            RunShot::Clip { media, .. } if ui.offline.contains(&media) => return offline(ui),
+            RunShot::Clip { .. } => {}
+        }
+        let mut pick = |i: usize| -> Option<Choice> {
+            let p = presented[i].take()?;
+            let (clip, media, time, k) = Self::clip_of(ui, i, &p)?;
+            let shown = SequenceShown::Clip {
+                side: i,
+                clip,
+                media,
+                time,
+                presented: p,
+            };
+            Some((Out::Side(i, time), shown, k, Some(clip)))
+        };
+        let active = ui.active.filter(|&a| {
+            self.players[a].landed() || matches!(ui.out, Some(Out::Side(j, _)) if j == a)
+        });
+        if let Some(c) = active.and_then(&mut pick) {
+            return Some(c);
+        }
+        match ui.out {
+            Some(Out::Gap) => Some((Out::Gap, SequenceShown::Gap, n, None)),
+            Some(Out::Offline(_)) => offline(ui),
+            Some(Out::Side(j, _)) => pick(j),
+            None => None,
+        }
+    }
+
     /// Play, from the start when at the end. A seek or a cut on its way
-    /// plays once it lands. Never waits.
+    /// plays once it lands (a keyframe seek is sought again exactly).
+    /// Never waits.
     pub fn play_at(&self, now: Instant) {
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
             return;
@@ -829,6 +1158,13 @@ impl SequencePlayer {
         match ui.active {
             Some(a) if self.players[a].at_end() => {
                 let t = self.master.time_at(now);
+                self.go_to(ui, ui.cur, t, SeekMode::Exact, now);
+            }
+            Some(a) if ui.loose && !self.players[a].landed() => {
+                let t = ui
+                    .aim
+                    .and_then(|k| ui.plan.as_ref()?.sequence_time(k).ok())
+                    .unwrap_or_else(|| self.master.time_at(now));
                 self.go_to(ui, ui.cur, t, SeekMode::Exact, now);
             }
             Some(a) => self.players[a].play_at(now),
@@ -862,7 +1198,9 @@ impl SequencePlayer {
 
     /// Show the sequence's frame at `t`, held to its frames, found as
     /// `mode` finds it; playback, if it runs, goes on from there once it
-    /// is up. Never waits.
+    /// is up (found exactly). A keyframe seek (for scrubbing, paused)
+    /// whose keyframe is outside the clip's run is sought again exactly.
+    /// Never waits.
     pub fn seek_at(&self, t: Time, mode: SeekMode, now: Instant) {
         let Ok(mut ui) = self.ui.try_borrow_mut() else {
             return;
@@ -959,23 +1297,24 @@ impl SequencePlayer {
     }
 
     /// What happened since the last call, oldest first: the sequence's
-    /// own, then each player's.
+    /// own, and each player's said of the media whose file it had open
+    /// (a player's events are taken as it opens another file, so an
+    /// event is said of the file that raised it, but for one that file's
+    /// threads raise after the next open).
     pub fn events(&self) -> Vec<SequenceEvent> {
-        let mut out = match self.ui.try_borrow_mut() {
-            Ok(mut ui) => std::mem::take(&mut ui.events),
-            Err(_) => Vec::new(),
+        let Ok(mut ui) = self.ui.try_borrow_mut() else {
+            return Vec::new();
         };
-        for (side, p) in self.players.iter().enumerate() {
-            out.extend(
-                p.events()
-                    .into_iter()
-                    .map(|event| SequenceEvent::Player { side, event }),
-            );
+        for s in 0..2 {
+            self.take_events(&mut ui, s);
         }
-        out
+        std::mem::take(&mut ui.events)
     }
 
-    /// The two players, A and B: for the overlay's numbers and the tests.
+    /// The two players, A and B, for the tests' numbers. Opening,
+    /// playing, seeking or presenting either behind the sequence's back
+    /// breaks its hold on them: read them only.
+    #[doc(hidden)]
     pub fn players(&self) -> [&Player; 2] {
         [&self.players[0], &self.players[1]]
     }
@@ -983,8 +1322,9 @@ impl SequencePlayer {
     /// Whether every side has landed on what it was seeked to, the
     /// active one on the run under the playhead and the other on the
     /// next run that shows a clip (unless
-    /// [`prepare_at_the_cut`](Self::prepare_at_the_cut) says not to):
-    /// for the tests, which wait for it before a cut. Never waits.
+    /// [`prepare_at_the_cut`](Self::prepare_at_the_cut) says not to),
+    /// and none of their files has failed unseen: for the tests, which
+    /// wait for it before a cut. Never waits.
     #[doc(hidden)]
     pub fn settled(&self) -> bool {
         let Ok(ui) = self.ui.try_borrow() else {
@@ -993,21 +1333,20 @@ impl SequencePlayer {
         if ui.plan.is_none() {
             return true;
         }
-        let landed = (0..2).all(|i| ui.sides[i].run.is_none() || self.players[i].landed());
-        let on_cur = match ui.runs.get(ui.cur).map(|r| r.shot) {
-            Some(RunShot::Clip { .. }) => {
-                ui.active.is_some_and(|a| ui.sides[a].run == Some(ui.cur))
-            }
-            _ => true,
-        };
+        let landed = (0..2).all(|i| {
+            ui.sides[i].run.is_none() || (self.players[i].landed() && !self.players[i].failed())
+        });
+        let on_cur =
+            !ui.playable(ui.cur) || ui.active.is_some_and(|a| ui.sides[a].run == Some(ui.cur));
         let next = ui.prepare_at_the_cut
             || Self::next_clip_run(&ui).is_none_or(|r| ui.sides.iter().any(|s| s.run == Some(r)));
         landed && on_cur && next
     }
 
     /// Whether the frame the sequence shows at `t` is in a slot of the
-    /// side seeked to its run (always, in a gap): for the tests, which
-    /// wait for it before moving the clock there. Never waits.
+    /// side seeked to its run (always, in a gap or an offline clip): for
+    /// the tests, which wait for it before moving the clock there. Never
+    /// waits.
     #[doc(hidden)]
     pub fn frame_ready(&self, t: Time) -> bool {
         let Ok(ui) = self.ui.try_borrow() else {
@@ -1018,13 +1357,28 @@ impl SequencePlayer {
         };
         let n = plan.frame_at(t);
         let run = run_of(&ui.runs, n);
-        let Some(RunShot::Clip { offset, .. }) = ui.runs.get(run).map(|r| r.shot) else {
+        let Some(RunShot::Clip { offset, .. }) = ui.shot(run).filter(|_| ui.playable(run)) else {
             return true;
         };
         let Ok(at) = plan.sequence_time(n) else {
             return false;
         };
-        (0..2).any(|i| ui.sides[i].run == Some(run) && self.players[i].has_frame(plus(at, offset)))
+        (0..2).any(|i| {
+            ui.sides[i].run == Some(run) && {
+                let (pick, _) = held_pick(&self.players[i], plus(at, offset));
+                self.players[i].has_frame(pick)
+            }
+        })
+    }
+
+    /// Whether the sound's output has `ahead` of sound queued from the
+    /// clock's time (or the sound ends first): for the tests. Never
+    /// waits.
+    #[doc(hidden)]
+    pub fn sound_queued(&self, ahead: Duration) -> bool {
+        self.ui
+            .try_borrow()
+            .is_ok_and(|ui| ui.output.as_ref().is_some_and(|o| o.ready(ahead)))
     }
 
     /// A test's switch: open (or seek) the next run's file only at its

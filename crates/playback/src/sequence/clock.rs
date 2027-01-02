@@ -24,6 +24,7 @@ use std::fmt;
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
+use spherecut_audio::AudioClock;
 use spherecut_core::clock::SeqLock;
 use spherecut_core::{Clock, Rational, Time};
 
@@ -36,7 +37,7 @@ pub(crate) struct Master {
     /// The clock a silent file plays on.
     base: Arc<dyn Clock>,
     /// The sequence's sound's output's clock, once it has one.
-    audio: OnceLock<Arc<dyn Clock>>,
+    audio: OnceLock<Arc<AudioClock>>,
 }
 
 impl Master {
@@ -54,10 +55,20 @@ impl Master {
         }
     }
 
+    /// Start the sound again from the time shown at `at`: a new epoch of
+    /// the output's clock even when it is paused there already, so that
+    /// the sound queued for a sequence that has since changed is dropped
+    /// ([`AudioClock::restart`]). Nothing with no output.
+    pub fn restart(&self, at: Instant) {
+        if let Some(a) = self.audio.get() {
+            a.restart(at);
+        }
+    }
+
     /// Follow `audio` from now on, from the time shown at `at`, playing
     /// if the clock played: the time moves over, as a file's player moves
     /// it to its audio's clock. Only the first call counts.
-    pub fn adopt(&self, audio: Arc<dyn Clock>, at: Instant) {
+    pub fn adopt(&self, audio: Arc<AudioClock>, at: Instant) {
         if self.audio.get().is_some() {
             return;
         }
@@ -239,22 +250,34 @@ mod tests {
 
     #[test]
     fn the_master_moves_its_time_over_to_the_audio_once() {
-        let base = Arc::new(ManualClock::new(t(1, 30)));
-        let audio = Arc::new(ManualClock::new(t(1, 30)));
-        let master = Master::new(base.clone());
         let now = Instant::now();
+        let output = |_| {
+            let (out, sink, dev) =
+                spherecut_audio::FakeAudioDevice::new(spherecut_audio::FakeConfig::default(), now);
+            (out.clock(), sink, dev)
+        };
+        let base = Arc::new(ManualClock::new(t(1, 30)));
+        let (audio, sink, _dev) = output(0);
+        let master = Master::new(base.clone());
         master.set(t(9, 4), now);
         master.play(now);
         master.adopt(audio.clone(), now);
-        assert_eq!(audio.now(), t(9, 4));
+        // The output's clock holds at the time moved over until its
+        // epoch's sound plays.
+        assert_eq!(audio.time_at(now), t(9, 4));
         assert!(audio.is_running() && !base.is_running());
         master.pause(now);
         assert!(!audio.is_running());
+        // A restart is a new epoch, paused where it was.
+        let epoch = sink.want().epoch;
+        master.restart(now);
+        assert_eq!((sink.want().epoch, sink.want().at), (epoch + 1, t(9, 4)));
         // A second output is not taken.
-        let other = Arc::new(ManualClock::new(t(1, 30)));
+        let (other, other_sink, _other_dev) = output(1);
+        let before = other_sink.want().epoch;
         master.adopt(other.clone(), now);
         master.set(t(1, 1), now);
-        assert_eq!(audio.now(), t(1, 1));
-        assert_eq!(other.now(), Time::ZERO);
+        assert_eq!(audio.time_at(now), t(1, 1));
+        assert_eq!(other_sink.want().epoch, before);
     }
 }

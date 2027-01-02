@@ -1521,6 +1521,26 @@ impl Player {
         self.ui.try_borrow().is_ok_and(|ui| ui.at_end)
     }
 
+    /// Whether every stream of the open has failed, as far as is known
+    /// now ([`PlayState::Failed`]): a file that can't open, or none of
+    /// whose streams decode. Never waits.
+    pub(crate) fn failed(&self) -> bool {
+        self.ui
+            .try_borrow()
+            .is_ok_and(|ui| ui.path.is_some() && self.all_failed(&ui) == Some(true))
+    }
+
+    /// Where playback of the open ends, as [`check_end`](Self::check_end)
+    /// reads it, and its last frame's time once decoding reached it:
+    /// `None` until the status has said. Never waits.
+    pub(crate) fn ends_at(&self) -> Option<(Time, Option<Time>)> {
+        let ui = self.ui.try_borrow().ok()?;
+        if ui.view_epoch != ui.epoch {
+            return None;
+        }
+        Self::end_of(&ui).map(|(_, end, last)| (end, last))
+    }
+
     /// Whether the open's first stream has the frame shown at `t` in a
     /// slot, Ready or Shown: the frame whose span holds `t`. Never waits.
     pub(crate) fn has_frame(&self, t: Time) -> bool {
