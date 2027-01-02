@@ -1917,9 +1917,15 @@ impl AppState {
                     "For a 360 output: set it in the Inspector or the export window",
                 );
                 let label = self.with_keys("Loop in to out", Action::ToggleLoop);
+                // The source view's own loop while it shows (M5.7).
+                let looping = if crate::source_view::showing(self) {
+                    &mut self.source.looping
+                } else {
+                    &mut self.reframe.looping
+                };
                 ui.add_enabled(
                     self.reframe.doc.is_some(),
-                    egui::Checkbox::new(&mut self.reframe.looping, label),
+                    egui::Checkbox::new(looping, label),
                 );
             });
             ui.menu_button("Help", |ui| {
@@ -2214,6 +2220,10 @@ impl AppState {
                 if self.sphere_output() {
                     self.reframe.equirect_preview = !self.reframe.equirect_preview;
                 }
+            }
+            // In the source view, its own loop (M5.7).
+            Action::ToggleLoop if crate::source_view::showing(self) => {
+                self.source.looping = !self.source.looping;
             }
             Action::ToggleLoop => self.toggle_loop(),
             Action::Anisotropic => {

@@ -288,6 +288,34 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     step(&mut h);
     assert_eq!(wanted(&h), (Rational::ONE, false));
 
+    // Ctrl+L loops In (frame 10) to Out (after frame 14), across the cut.
+    let mark = |h: &mut H, k: i64, key: egui::Key| {
+        h.state_mut().state.seek_sequence(at(k), SeekMode::Exact);
+        until(h, "the mark's frame", |h| {
+            h.state().state.sequence_time() == Some(at(k))
+        });
+        h.key_press(key);
+        step(h);
+    };
+    mark(&mut h, 10, egui::Key::I);
+    mark(&mut h, 14, egui::Key::O);
+    assert_eq!(h.state().state.timeline.marks, [Some(at(10)), Some(at(15))]);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    step(&mut h);
+    assert!(h.state().state.reframe.looping);
+    h.key_press(egui::Key::Space);
+    step(&mut h);
+    until(&mut h, "past frame 13", |h| {
+        h.state().state.sequence_time().is_some_and(|t| t >= at(13))
+    });
+    until(&mut h, "round to In", |h| {
+        h.state().state.sequence_time().is_some_and(|t| t < at(12))
+    });
+    assert!(h.state().state.play_wanted(), "the loop stopped");
+    assert!(h.state().state.sequence_time().unwrap() >= at(10));
+    h.key_press(egui::Key::K);
+    step(&mut h);
+
     // The source view: its own player takes the keys.
     let seam = h
         .state()
@@ -320,4 +348,39 @@ fn jkl_plays_a_sequence_back_across_its_cut_and_drives_the_source_view() {
     h.key_press(egui::Key::K);
     step(&mut h);
     assert_eq!(wanted(&h), (Rational::ONE, false));
+
+    // Its own loop over its own In (frame 3) to Out (after frame 6).
+    let source_frame = |h: &H| {
+        let s = &h.state().state;
+        let t = spherecut_app::source_view::at(s)?;
+        RATE.time_to_frame(t, Rounding::Floor).ok()
+    };
+    let mark = |h: &mut H, k: i64, key: egui::Key| {
+        spherecut_app::source_view::seek(&mut h.state_mut().state, at(k), SeekMode::Exact);
+        until(h, "the source mark's frame", |h| source_frame(h) == Some(k));
+        h.key_press(key);
+        step(h);
+    };
+    mark(&mut h, 3, egui::Key::I);
+    mark(&mut h, 6, egui::Key::O);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    step(&mut h);
+    assert!(h.state().state.source.looping);
+    assert!(
+        h.state().state.reframe.looping,
+        "the source's Ctrl+L changed the project's loop"
+    );
+    let _ = h.get_by_label("Loop");
+    h.key_press(egui::Key::Space);
+    step(&mut h);
+    until(&mut h, "the source past frame 5", |h| {
+        source_frame(h).is_some_and(|k| k >= 5)
+    });
+    until(&mut h, "the source round to its In", |h| {
+        source_frame(h).is_some_and(|k| k < 5)
+    });
+    assert!(h.state().state.play_wanted(), "the source's loop stopped");
+    assert!(source_frame(&h).unwrap() >= 3);
+    h.key_press(egui::Key::K);
+    step(&mut h);
 }

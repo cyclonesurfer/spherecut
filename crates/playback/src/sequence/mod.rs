@@ -51,8 +51,11 @@
 //! into it as it crosses forward into the next; playback stops at the
 //! sequence's first frame.
 //!
-//! **Not yet:** a play span or a loop over part of the sequence; the
-//! window (M5.5) keeps its loop for a project of one clip.
+//! **The loop** (M5.7, D124): with [`set_loop`](SequencePlayer::set_loop)
+//! given a span (the window's In to Out), playback that crosses its end
+//! goes to its start and plays on, as a file's looping span does (a
+//! seek); backwards, crossing its start goes to its last frame. Played
+//! from outside the span, it plays on as without one.
 //!
 //! No UI type is in here, and every method but [`join`](SequencePlayer::join)
 //! returns at once, as the [`Player`]'s do.
@@ -286,6 +289,12 @@ struct SeqUi {
     rate: Rational,
     /// Where the last scrub grain was asked ([`crate::scrub`]).
     scrubbed: crate::scrub::Scrubbed,
+    /// The loop's span, `[start, end)`, if it loops.
+    looping: Option<(Time, Time)>,
+    /// The time the last present was for (stopped or held, the time it
+    /// will play from): the loop goes round when the clock crosses its
+    /// end from before it. None after a seek.
+    loop_prev: Option<Time>,
 }
 
 impl SeqUi {
@@ -473,6 +482,8 @@ impl SequencePlayer {
                 output: None,
                 rate: Rational::ONE,
                 scrubbed: crate::scrub::Scrubbed::default(),
+                looping: None,
+                loop_prev: None,
             }),
         })
     }
@@ -837,6 +848,7 @@ impl SequencePlayer {
     /// seeks the side it goes to, which holds the sequence's clock at `t`
     /// until it lands, and plays on then if playback is wanted.
     fn go_to(&self, ui: &mut SeqUi, run: usize, t: Time, mode: SeekMode, now: Instant) {
+        ui.loop_prev = None;
         let Some(shot) = ui.shot(run) else {
             return;
         };
@@ -880,6 +892,49 @@ impl SequencePlayer {
                 if ui.want_play {
                     self.master.play(now);
                 }
+            }
+        }
+    }
+
+    /// Playing across the loop's end (backwards, its start) since the
+    /// last present: the playhead goes to its start (backwards, its last
+    /// frame) and plays on. The time to present then.
+    fn round_the_loop(&self, ui: &mut SeqUi, t: Time, back: bool, now: Instant) -> Option<Time> {
+        if !self.master.is_running() {
+            // Stopped or held, the time it will play from: a play from
+            // just before the end crosses it even if its first present
+            // comes late.
+            ui.loop_prev = Some(t);
+            return None;
+        }
+        let prev = ui.loop_prev.replace(t)?;
+        let (a, b) = ui.looping?;
+        let plan = ui.plan.as_ref()?;
+        let to = if !back && prev < b && t >= b {
+            a
+        } else if back && prev >= a && t < a {
+            let last = plan.frame_at(b).saturating_sub(1);
+            plan.sequence_time(last).ok()?
+        } else {
+            return None;
+        };
+        let to = Self::held(plan, to);
+        let n = plan.frame_at(to);
+        let run = run_of(&ui.runs, n);
+        ui.at_end = false;
+        ui.aim = Some(n);
+        self.go_to(ui, run, to, SeekMode::Exact, now);
+        Some(to)
+    }
+
+    /// Loop over `span`, `[start, end)` of the sequence's time, or not
+    /// (`None`); a span that holds no frame is none. Never waits.
+    pub fn set_loop(&self, span: Option<(Time, Time)>) {
+        if let Ok(mut ui) = self.ui.try_borrow_mut() {
+            let span = span.filter(|(a, b)| b > a);
+            if ui.looping != span {
+                ui.looping = span;
+                ui.loop_prev = None;
             }
         }
     }
@@ -1159,6 +1214,9 @@ impl SequencePlayer {
         };
         let mut t = self.present_time(ui, now);
         let back = ui.backwards();
+        if let Some(to) = self.round_the_loop(ui, t, back, now) {
+            t = to;
+        }
         if self.master.is_running() && !back && t >= end {
             self.end(ui, last, now);
             t = last;

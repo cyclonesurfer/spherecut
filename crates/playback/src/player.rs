@@ -2166,7 +2166,10 @@ impl Player {
             let first = ui.clock.time_at(now).min(t);
             Some(ui.span_prev.replace(t).unwrap_or(first))
         } else {
-            ui.span_prev = None;
+            // Stopped, the time it will play from: a play that starts just
+            // before the end crosses it even if its first present comes
+            // late.
+            ui.span_prev = Some(t);
             None
         };
         let (Some(span), Some(prev)) = (ui.span, prev) else {

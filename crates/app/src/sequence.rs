@@ -118,6 +118,8 @@ pub struct SeqPlay {
     told: BTreeSet<MediaId>,
     /// The media whose files can't open, as the player said.
     pub offline: BTreeSet<MediaId>,
+    /// The loop last given (M5.7): In to Out while Ctrl+L loops.
+    looped: Option<(Time, Time)>,
 }
 
 /// Whether `project` plays as a sequence: anything but M2's one clip.
@@ -326,7 +328,28 @@ pub(crate) fn tick(s: &mut AppState) {
     } else {
         PlayState::Paused
     };
+    sync_loop(s);
     sync_rigs(s);
+}
+
+/// The loop the sequence player keeps to (M5.7): while Ctrl+L loops, the
+/// sequence's In to Out, or its start and end where either isn't set.
+fn sync_loop(s: &mut AppState) {
+    let end = s.sequence_duration();
+    let [mark_in, mark_out] = s.timeline.marks;
+    let want = end.filter(|_| s.reframe.looping).map(|end| {
+        (
+            mark_in.unwrap_or(Time::ZERO),
+            mark_out.unwrap_or(end).min(end),
+        )
+    });
+    let Some(q) = &mut s.seq else {
+        return;
+    };
+    if q.looped != want {
+        q.player.set_loop(want);
+        q.looped = want;
+    }
 }
 
 /// The window's one player closed and the sequence given, at the one
@@ -369,6 +392,7 @@ fn switch_in(s: &mut AppState, now: Instant) {
                     rig_given: 0,
                     told: BTreeSet::new(),
                     offline: BTreeSet::new(),
+                    looped: None,
                 });
             }
             Err(e) => {

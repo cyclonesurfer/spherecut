@@ -619,6 +619,67 @@ fn a_sequence_plays_backwards_across_its_cuts_and_stops_at_the_start() {
     assert_eq!((opens_and_seeks, superseded, passed_over), (18, 0, 0));
 }
 
+/// The loop over part of a sequence (M5.7): from In to Out (5 to 25,
+/// across the cut at 15), playback that crosses Out goes on from In,
+/// still playing; backwards, crossing In goes on from the last frame
+/// before Out. With the loop off it plays on past Out.
+#[test]
+fn a_loop_over_part_of_a_sequence_goes_round_both_ways() {
+    let seq = sequence(&back_to_back(&[(1, 10, 15), (2, 40, 15)]));
+    let plan = SequencePlan::new(&seq, None, &|_| None).unwrap();
+    let clock = Arc::new(ManualClock::new(RATE.frame_duration()));
+    let sp = sequence_player(clock.clone());
+    let mut now = Instant::now();
+    sp.set_sequence(&seq, now).unwrap();
+    let mut run = || -> Result<(), String> {
+        shows_after_seek(&sp, &plan, now, 0);
+        sp.set_loop(Some((at(5), at(25))));
+        sp.seek_at(at(22), SeekMode::Exact, now);
+        shows_after_seek(&sp, &plan, now, 22);
+        sp.play_at(now);
+        let to = |k: u64, from: u64, now: &mut Instant| -> Result<(), String> {
+            hold(&sp, &plan, *now, from, "the frame", || {
+                sp.frame_ready(at(k))
+            })?;
+            clock.set(at(k), *now);
+            *now += INTERVAL;
+            check(&plan, sp.present(*now).as_ref(), k)
+        };
+        to(23, 22, &mut now)?;
+        to(24, 23, &mut now)?;
+        // Across Out: round to In, playing on.
+        clock.set(at(25), now);
+        now += INTERVAL;
+        let _ = sp.present(now);
+        shows_after_seek(&sp, &plan, now, 5);
+        if !sp.want_play() {
+            return Err("the loop stopped playing".into());
+        }
+        to(6, 5, &mut now)?;
+        to(7, 6, &mut now)?;
+        // Backwards across In: round to 24.
+        sp.set_rate_at(Rational::from_integer(-1), now);
+        to(6, 7, &mut now)?;
+        to(5, 6, &mut now)?;
+        clock.set(at(5).checked_sub(RATE.frame_duration()).unwrap(), now);
+        now += INTERVAL;
+        let _ = sp.present(now);
+        shows_after_seek(&sp, &plan, now, 24);
+        if !sp.want_play() {
+            return Err("the loop stopped playing backwards".into());
+        }
+        // The loop off: forward past Out.
+        sp.set_rate_at(Rational::ONE, now);
+        sp.set_loop(None);
+        to(25, 24, &mut now)?;
+        to(26, 25, &mut now)?;
+        Ok(())
+    };
+    let outcome = run();
+    join(sp);
+    outcome.unwrap();
+}
+
 /// Play on from frame `k0`, which shows, to the end at a 60 Hz
 /// display's cadence, as the gate does, checking every present against
 /// `w`, and that the clock runs through gaps, offline clips and files

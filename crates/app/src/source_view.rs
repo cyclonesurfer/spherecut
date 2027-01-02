@@ -34,7 +34,7 @@ use spherecut_core::project::{DualFisheye, INITIAL_VIEW, Media, MediaId, Range, 
 use spherecut_core::{Rational, Time};
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_playback::{
-    LockSpec, PlayState, Player, PlayerEvent, PlayerParts, PlayerSnapshot, Presented,
+    LockSpec, PlaySpan, PlayState, Player, PlayerEvent, PlayerParts, PlayerSnapshot, Presented,
 };
 use spherecut_render::{DebugMode, Filter, SlotGeom, ViewParams};
 use spherecut_sphere::rig::Rig;
@@ -113,6 +113,10 @@ pub struct SourceView {
     rigs_built: u64,
     /// A drag of the source's scrub bar.
     pub scrub: Scrub,
+    /// Ctrl+L in the source view: it loops over its own In to Out (M5.7).
+    pub looping: bool,
+    /// The span last given to the player.
+    span: Option<PlaySpan>,
     /// The joins of the players closed, each on a job of its own.
     threads: Threads,
 }
@@ -332,6 +336,8 @@ pub fn open(s: &mut AppState, media: MediaId) {
         p.seek(kept.at.min(last_frame(&m)), SeekMode::Exact);
     }
     let snapshot = p.snapshot();
+    // The open cleared the player's span: the next pass gives it again.
+    s.source.span = None;
     if s.source.showing.is_none() {
         s.source.project_view = Some(s.view.clone());
     }
@@ -381,6 +387,8 @@ pub fn close(s: &mut AppState) {
         s.source.threads.keep(job);
     }
     s.source.showing = None;
+    // A player's open clears its span: given again with the next.
+    s.source.span = None;
     s.shown = None;
     let filter = s.view.filter;
     match s.source.project_view.take() {
@@ -440,6 +448,21 @@ pub(crate) fn tick(s: &mut AppState) {
         return;
     };
     s.source.scrub.settle(Some(p), Instant::now());
+    // The loop over the source's In to Out, or its start and end where
+    // either isn't set; none while it doesn't loop.
+    let marks = marks(s);
+    let want = s.source.looping.then(|| {
+        let end = o.media.video.duration;
+        PlaySpan {
+            start: marks[0].unwrap_or(Time::ZERO),
+            end: marks[1].unwrap_or(end).min(end),
+            looping: true,
+        }
+    });
+    if want != s.source.span {
+        p.set_span(want);
+        s.source.span = want;
+    }
     let events = p.events();
     let snapshot = p.snapshot();
     let built = &mut s.source.rigs_built;
@@ -790,6 +813,9 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
             ui.monospace(format!("#{n}"));
         }
         crate::shuttle::rate_ui(ui, rate, behind);
+        if s.source.looping {
+            ui.monospace("Loop");
+        }
         ui.separator();
         let mark = |t: Option<Time>| t.map_or_else(|| "--:--:--.---".to_owned(), format_time);
         ui.monospace(format!("In {}  Out {}", mark(mark_in), mark(mark_out)));
