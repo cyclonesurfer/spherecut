@@ -413,6 +413,16 @@ is pointed at it again without losing a clip.
   tests pass (111). `relinks_apply_undo_and_save` at 100,000 cases
   passes. Clippy on the workspace with `-D warnings`, rustdoc of core,
   app and agent with `-D warnings`, and rustfmt clean.
+- **The two sequence renders, by their pictures.** The render failure
+  above is D86's second part: libx264 under the export's rate cap with
+  frame threads chooses rates by its threads' timing, so two encodes of
+  one project match only while nothing else runs. M5.2's and M5.3's
+  sequence tests asked for equal bytes; they now hold the agent's file
+  to the library's within `SEQUENCE_FLOORS` (45 dB of luma PSNR and SSIM
+  0.99 at the worst frame). Run whole, render's binary passed (14 of
+  14, 54 s), both files equal this time; the late controls still fail
+  (the late frames 23.6 to 27 dB; the frames before them, the same
+  pictures encoded apart, 52.5 dB).
 
 ### M5.7: the shortcut map, JKL shuttle and audio scrub
 

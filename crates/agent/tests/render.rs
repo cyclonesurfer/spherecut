@@ -1034,6 +1034,15 @@ fn sequence_project(dir: &TempDir, name: &str, b_from: i64) -> (PathBuf, Project
     (path, loaded)
 }
 
+/// The floors an agent's render of a sequence meets against the
+/// library's export of the same project: luma PSNR, then SSIM, of the
+/// worst frame. Not equal bytes: libx264 under the export's rate cap
+/// with frame threads makes rate choices that hang on its threads'
+/// timing (D86, part 2), and with this binary's tests running side by
+/// side one frame of the two files read 60.1 dB (M5.8). A clip a frame
+/// late in its file reads about 23.6 dB, far under.
+const SEQUENCE_FLOORS: (f64, f64) = (45.0, 0.99);
+
 /// The floors a range's frames meet against the same frames of the
 /// whole render, each encoded apart at the high preset: luma PSNR, then
 /// SSIM, of the worst frame.
@@ -1042,7 +1051,7 @@ const RANGE_FLOORS: (f64, f64) = (40.0, 0.98);
 /// An agent's render of a sequence (M5.2): three clips of two files and
 /// a gap, added through `edit` and saved, rendered through `render` and
 /// `job` to 17 frames, its check passed, the library's export of the same
-/// project luma for luma, byte for byte ([`matches_library`]); a range
+/// project within [`SEQUENCE_FLOORS`] ([`matches_library`]); a range
 /// is the sequence's frames, across the gap, and one past the
 /// sequence's end is refused.
 ///
@@ -1075,7 +1084,7 @@ fn an_agents_render_of_a_sequence_is_the_librarys_export() {
     assert_eq!(done["report"]["frames"], 17, "{done}");
     let library = dir.path("seq-library.mp4");
     library_export(&project, &library);
-    matches_library("the agent's sequence", &out, &library, (f64::INFINITY, 1.0)).unwrap();
+    matches_library("the agent's sequence", &out, &library, SEQUENCE_FLOORS).unwrap();
 
     // A range is the sequence's: frames 8 to 14, the gap's among them.
     let r = ok(
@@ -1123,7 +1132,7 @@ fn an_agents_render_of_a_sequence_is_the_librarys_export() {
             "the agent's sequence against the late project's",
             &out,
             &late_library,
-            (f64::INFINITY, 1.0),
+            SEQUENCE_FLOORS,
         ),
     );
     eprintln!("the late control: {why}");
@@ -1228,8 +1237,8 @@ fn cut_by_core(
 /// at frame 5, each naming the clips the razors' ids gave: three clips
 /// of two files and a gap of 3 frames, 17 frames. The saved project is
 /// core's timeline functions' of the same operations, and the agent's
-/// `render` of it is the library's export of that project luma for luma,
-/// byte for byte ([`matches_library`]).
+/// `render` of it is the library's export of that project within
+/// [`SEQUENCE_FLOORS`] ([`matches_library`]).
 ///
 /// Control: the file given to the same check against the library's
 /// export of the project with `b.mp4` laid a frame later in its file
@@ -1324,7 +1333,7 @@ fn an_agents_cut_renders_as_the_library_exports_it() {
     assert_eq!(done["report"]["frames"], 17, "{done}");
     let library = dir.path("cut-library.mp4");
     library_export(&library_project, &library);
-    matches_library("the agent's cut", &out, &library, (f64::INFINITY, 1.0)).unwrap();
+    matches_library("the agent's cut", &out, &library, SEQUENCE_FLOORS).unwrap();
 
     // Control: b.mp4 a frame later in its file.
     let (_, late) = cut_by_core(
@@ -1342,7 +1351,7 @@ fn an_agents_cut_renders_as_the_library_exports_it() {
             "the agent's cut against the late project's",
             &out,
             &late_library,
-            (f64::INFINITY, 1.0),
+            SEQUENCE_FLOORS,
         ),
     );
     eprintln!("the late control: {why}");
