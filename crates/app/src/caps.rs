@@ -39,7 +39,6 @@ use spherecut_render::Gpu;
 use spherecut_render::caps::{CapsSpec, MediaCaps, Pole, load_patch};
 
 use crate::app::AppState;
-use crate::doc::Doc;
 use crate::jobs::{Job, Poll};
 use crate::notices::{Notice, NoticeKind};
 
@@ -220,7 +219,8 @@ pub(crate) fn of_media(s: &AppState, media: Option<MediaId>) -> (Option<Arc<Medi
 /// whose source is equirect. A camera's media draws its caps through the
 /// stitched pair alone, never over a lens shown flat.
 pub(crate) fn equirect_media(s: &AppState) -> Option<MediaId> {
-    let media = s.reframe.doc.as_ref().and_then(Doc::media)?;
+    // In a sequence, the media of the clip on screen (review finding 1).
+    let media = s.picture_media()?;
     matches!(media.source, Source::Equirect {}).then_some(media.id)
 }
 
@@ -233,9 +233,16 @@ pub(crate) fn tick(s: &mut AppState) {
     let generation = s.reframe.generation();
     // The caps with a number being changed in the Inspector stand in for
     // the stored ones while it is held.
+    // The media on screen's: in a sequence the clip on screen's, whose
+    // caps load when a cut brings it (review finding 1); the Inspector's
+    // preview is of the focused clip's media.
     let now = s.reframe.doc.as_ref().and_then(|d| {
-        let m = d.media()?;
-        Some((m.id, d.caps_preview.as_ref().unwrap_or(&m.caps).clone()))
+        let m = s.picture_media()?;
+        let preview = d
+            .caps_preview
+            .as_ref()
+            .filter(|_| d.media().map(|f| f.id) == Some(m.id));
+        Some((m.id, preview.unwrap_or(&m.caps).clone()))
     });
     poll(s, generation, now.as_ref());
     let Some((media, caps)) = now else {
@@ -554,6 +561,8 @@ pub(crate) mod tests {
     use std::sync::mpsc;
     use std::sync::{Arc, OnceLock};
     use std::time::Instant;
+
+    use crate::doc::Doc;
 
     use spherecut_core::project::file::{HEAD_BYTES, fnv1a64};
     use spherecut_core::project::{Edit, Fingerprint, Media, MediaVideo, Stabilize};

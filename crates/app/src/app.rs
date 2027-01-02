@@ -170,8 +170,13 @@ fn viewer_column(tiles: &mut Tiles<Pane>, viewer: TileId, timeline: TileId) -> T
 
 /// A saved layout without the timeline gets it under the viewer: the
 /// viewer's tile is replaced where it is by a column of the two
-/// ([`viewer_column`]), taking its share or tab. A viewer in a grid, or
-/// none, leaves the timeline to join Info's tabs as a side pane does.
+/// ([`viewer_column`]), taking its share or tab. A viewer already in a
+/// column gets the timeline after it in that column, at half the
+/// viewer's share, the viewer's share kept: egui_tiles would fold a
+/// column of the two into it, and the viewer of a project with one clip,
+/// whose timeline is hidden, would lose a third of its height to the
+/// panes beside it (review finding 9). A viewer in a grid, or none,
+/// leaves the timeline to join Info's tabs as a side pane does.
 fn with_timeline(tree: &mut Tree<Pane>) -> bool {
     if tree.tiles.find_pane(&Pane::Timeline).is_some() {
         return true;
@@ -189,6 +194,19 @@ fn with_timeline(tree: &mut Tree<Pane>) -> bool {
         return false;
     }
     let timeline = tree.tiles.insert_pane(Pane::Timeline);
+    if let Some(Tile::Container(Container::Linear(l))) = parent.and_then(|p| tree.tiles.get_mut(p))
+        && l.dir == egui_tiles::LinearDir::Vertical
+    {
+        let share = l.shares[viewer];
+        let at = l
+            .children
+            .iter()
+            .position(|c| *c == viewer)
+            .map_or(0, |i| i + 1);
+        l.children.insert(at, timeline);
+        l.shares.set_share(timeline, share / 2.0);
+        return true;
+    }
     let column = viewer_column(&mut tree.tiles, viewer, timeline);
     match parent.and_then(|p| tree.tiles.get_mut(p)) {
         Some(Tile::Container(Container::Linear(l))) => {
@@ -209,6 +227,25 @@ fn with_timeline(tree: &mut Tree<Pane>) -> bool {
         _ => tree.root = Some(column),
     }
     true
+}
+
+/// The title of `tile`'s tab: its pane's, or for a container (the
+/// viewer's column, put in tabs) that of the first pane in it, not
+/// egui_tiles' "Vertical" (review finding 9).
+fn tile_title(tiles: &Tiles<Pane>, tile: TileId) -> &'static str {
+    let mut at = tile;
+    // Each step goes down a level; the bound only guards a malformed tree.
+    for _ in 0..tiles.len() + 1 {
+        match tiles.get(at) {
+            Some(Tile::Pane(p)) => return p.title(),
+            Some(Tile::Container(c)) => match c.children().next() {
+                Some(child) => at = *child,
+                None => break,
+            },
+            None => break,
+        }
+    }
+    ""
 }
 
 /// A saved layout with every pane: one from before a pane was added gets
@@ -864,6 +901,10 @@ impl SpherecutApp {
                 self.tree.tiles.set_visible(t, shown);
             }
         }
+        // The pane's rect is this pass's once it draws; behind another tab
+        // it has none, so that `+` and `-` go to the viewer (review
+        // finding 10).
+        self.state.timeline.rect = None;
         egui::CentralPanel::default().show(ui, |ui| {
             let mut behavior = Behavior {
                 state: &mut self.state,
@@ -1073,6 +1114,16 @@ impl AppState {
         }
         self.reframe_tick();
         crate::sequence::tick(self);
+        // The timeline's selection kept to the clips there, whether or not
+        // its tile is drawn, and its pictures and peaks asked for and taken
+        // in (review findings 10 and 6).
+        crate::timeline_pane::prune(self);
+        if crate::timeline_pane::shown(self)
+            && let Some(doc) = &self.reframe.doc
+        {
+            let asked = (self.reframe.generation(), doc.project.revision());
+            self.peeks.poll(&doc.project, asked);
+        }
         crate::stabilize::stab_tick(self);
         if let Some((path, lenses, report, found)) = self.info.take_lenses()
             && self.snapshot.path.as_ref() == Some(&path)
@@ -1587,6 +1638,7 @@ impl AppState {
             || crate::exposure::pending(self)
             || crate::caps::pending(self)
             || crate::cap_controls::pending(self)
+            || self.peeks.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -1908,18 +1960,10 @@ impl AppState {
         }
         // In a sequence, I and O mark the sequence's In and Out (M5.5).
         if pressed(ui, Modifiers::NONE, Key::I) {
-            if self.sequence_mode() {
-                crate::timeline_pane::set_mark(self, false);
-            } else {
-                self.set_in();
-            }
+            self.set_in();
         }
         if pressed(ui, Modifiers::NONE, Key::O) {
-            if self.sequence_mode() {
-                crate::timeline_pane::set_mark(self, true);
-            } else {
-                self.set_out();
-            }
+            self.set_out();
         }
         if pressed(ui, Modifiers::NONE, Key::Backslash) {
             self.timeline.view = None;
@@ -2092,11 +2136,19 @@ impl AppState {
     /// into the sequence.
     pub fn seek(&mut self, at: Time, mode: SeekMode) {
         if self.sequence_mode() {
-            let t = self
-                .reframe
-                .doc
-                .as_ref()
-                .map_or(at, |d| crate::sequence::sequence_of(d.clip(), at));
+            // The focused clip's source time, held to its trim so that a
+            // click in the strip past it stays on the clip (review
+            // finding 2), into the sequence's time.
+            let t = self.reframe.doc.as_ref().map_or(at, |d| {
+                let clip = d.clip();
+                let last = clip
+                    .source
+                    .end
+                    .checked_sub(d.rate().frame_duration())
+                    .unwrap_or(clip.source.start)
+                    .max(clip.source.start);
+                crate::sequence::sequence_of(clip, at.clamp(clip.source.start, last))
+            });
             self.seek_sequence(t, mode);
             return;
         }
@@ -2298,15 +2350,20 @@ impl AppState {
         }
         drop(presented);
         self.picture_notes(ui, &response, rect, framing.filter(|_| flat));
-        // A sequence's offline clip, black, named (M5.5).
-        if let Some(name) = crate::sequence::offline_name(self) {
+        // A sequence's offline clip, black, named (M5.5), and a clip no
+        // surface draws, with why (review finding 13).
+        let words = crate::sequence::offline_name(self)
+            .map(|name| format!("Offline: {name}"))
+            .or_else(|| {
+                crate::sequence::unshowable(self)
+                    .map(|(name, why)| format!("Not shown: {name}: {why}"))
+            });
+        if let Some(words) = words {
             let line = egui::Rect::from_center_size(rect.center(), egui::vec2(rect.width(), 24.0));
             ui.put(
                 line,
-                egui::Label::new(
-                    egui::RichText::new(format!("Offline: {name}"))
-                        .color(egui::Color32::LIGHT_GRAY),
-                ),
+                egui::Label::new(egui::RichText::new(words).color(egui::Color32::LIGHT_GRAY))
+                    .wrap(),
             );
         }
     }
@@ -2582,6 +2639,10 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         pane.title().into()
     }
 
+    fn tab_title_for_tile(&mut self, tiles: &Tiles<Pane>, tile_id: TileId) -> egui::WidgetText {
+        tile_title(tiles, tile_id).into()
+    }
+
     fn simplification_options(&self) -> egui_tiles::SimplificationOptions {
         egui_tiles::SimplificationOptions {
             all_panes_must_have_tabs: false,
@@ -2770,5 +2831,172 @@ mod tests {
             "a538778's rule on a tree split by hand",
             joins_the_first_of_its_row(old_with_every_pane),
         );
+    }
+
+    /// The first M5.5's rule, kept for the control: the viewer's tile
+    /// always replaced by a column of the viewer and the timeline.
+    fn old_with_timeline(tree: &mut Tree<Pane>) {
+        let viewer = tree.tiles.find_pane(&Pane::Viewer).unwrap();
+        let parent = tree.tiles.parent_of(viewer).unwrap();
+        let timeline = tree.tiles.insert_pane(Pane::Timeline);
+        let column = viewer_column(&mut tree.tiles, viewer, timeline);
+        if let Some(Tile::Container(Container::Linear(l))) = tree.tiles.get_mut(parent) {
+            let share = l.shares[viewer];
+            for c in &mut l.children {
+                if *c == viewer {
+                    *c = column;
+                }
+            }
+            l.shares.set_share(column, share);
+        }
+    }
+
+    /// The window's simplification, as egui_tiles runs it each frame.
+    fn simplified(mut tree: Tree<Pane>) -> Tree<Pane> {
+        tree.simplify(&egui_tiles::SimplificationOptions {
+            all_panes_must_have_tabs: false,
+            ..Default::default()
+        });
+        tree
+    }
+
+    /// The shares of `a` and `b` in the linear container that holds both.
+    fn shares(tree: &Tree<Pane>, a: TileId, b: TileId) -> Option<(f32, f32)> {
+        let parent = tree.tiles.parent_of(a)?;
+        let Some(Tile::Container(Container::Linear(l))) = tree.tiles.get(parent) else {
+            return None;
+        };
+        l.children.contains(&b).then(|| (l.shares[a], l.shares[b]))
+    }
+
+    /// A viewer in a column: the timeline joins the column after it, and
+    /// once simplified the viewer keeps its share against the pane under
+    /// it (3 : 1), which a hidden timeline leaves it.
+    fn keeps_the_viewers_share(with: fn(&mut Tree<Pane>)) -> Result<(), String> {
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let curves = tiles.insert_pane(Pane::Curves);
+        let curves = tiles.insert_tab_tile(vec![curves]);
+        let column = tiles.insert_vertical_tile(vec![viewer, curves]);
+        if let Some(Tile::Container(Container::Linear(l))) = tiles.get_mut(column) {
+            l.shares.set_share(viewer, 3.0);
+            l.shares.set_share(curves, 1.0);
+        }
+        let info = tiles.insert_pane(Pane::Info);
+        let info = tiles.insert_tab_tile(vec![info]);
+        let root = tiles.insert_horizontal_tile(vec![column, info]);
+        let mut tree = Tree::new(egui::Id::unique("column"), root, tiles);
+        with(&mut tree);
+        let tree = simplified(tree);
+        let timeline = tree.tiles.find_pane(&Pane::Timeline).ok_or("no timeline")?;
+        let kept = shares(&tree, viewer, curves);
+        let under = shares(&tree, viewer, timeline);
+        match (kept, under) {
+            (Some((v, c)), Some((v2, t))) if v / c == 3.0 && v2 / t == 2.0 => Ok(()),
+            _ => Err(format!(
+                "viewer : curves {kept:?}, viewer : timeline {under:?}"
+            )),
+        }
+    }
+
+    /// A saved layout without the timeline gets it under the viewer
+    /// (review finding 9): in a row, a column of the viewer over the
+    /// timeline (2 : 1) takes the viewer's share; in a column, the
+    /// timeline joins it after the viewer, the viewer's share against
+    /// the others kept; in tabs, the column takes the viewer's tab, and
+    /// its tab is titled as the viewer's, not "Vertical"; in a grid, the
+    /// timeline joins Info's tabs. Controls: the first rule in a column
+    /// costs the viewer a third of its share; egui_tiles' own title is
+    /// "Vertical".
+    #[test]
+    fn a_saved_layout_gains_the_timeline_under_the_viewer() {
+        let side = |tiles: &mut Tiles<Pane>| {
+            let panes = [Pane::Info, Pane::Doctor].map(|p| tiles.insert_pane(p));
+            tiles.insert_tab_tile(panes.to_vec())
+        };
+
+        // A row.
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let info = side(&mut tiles);
+        let root = tiles.insert_horizontal_tile(vec![viewer, info]);
+        if let Some(Tile::Container(Container::Linear(l))) = tiles.get_mut(root) {
+            l.shares.set_share(viewer, 3.0);
+            l.shares.set_share(info, 1.0);
+        }
+        let tree = simplified(with_every_pane(Tree::new(
+            egui::Id::unique("row"),
+            root,
+            tiles,
+        )));
+        let timeline = tree.tiles.find_pane(&Pane::Timeline).unwrap();
+        let column = tree.tiles.parent_of(viewer).unwrap();
+        assert_eq!(shares(&tree, viewer, timeline), Some((2.0, 1.0)), "row");
+        assert_eq!(shares(&tree, column, info), Some((3.0, 1.0)), "row");
+
+        // A column.
+        keeps_the_viewers_share(|t| assert!(with_timeline(t))).unwrap();
+
+        // Tabs.
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let info = tiles.insert_pane(Pane::Info);
+        let tabs = tiles.insert_tab_tile(vec![viewer, info]);
+        let curves = tiles.insert_pane(Pane::Curves);
+        let root = tiles.insert_horizontal_tile(vec![tabs, curves]);
+        let tree = simplified(with_every_pane(Tree::new(
+            egui::Id::unique("tabs"),
+            root,
+            tiles,
+        )));
+        let column = tree.tiles.parent_of(viewer).unwrap();
+        let Some(Tile::Container(Container::Tabs(t))) = tree.tiles.get(tabs) else {
+            panic!("the tabs went");
+        };
+        assert_eq!(
+            (t.children.first(), t.active),
+            (Some(&column), Some(column))
+        );
+        assert_eq!(tile_title(&tree.tiles, column), "Viewer");
+        assert_eq!(tile_title(&tree.tiles, info), "Info");
+        let (tabs_tree, tabs_column) = (tree, column);
+
+        // A grid.
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let info = side(&mut tiles);
+        let root = tiles.insert_grid_tile(vec![viewer, info]);
+        let tree = with_every_pane(Tree::new(egui::Id::unique("grid"), root, tiles));
+        assert_eq!(
+            (
+                count(&tree, Pane::Timeline),
+                place(&tree, Pane::Timeline).map(|(p, _)| p)
+            ),
+            (1, Some(info)),
+            "grid"
+        );
+
+        // Controls.
+        let why = must_fail(
+            "the first rule in a column",
+            keeps_the_viewers_share(old_with_timeline),
+        );
+        assert!(why.contains("viewer : curves Some((2.0, 1.0))"), "{why}");
+        let plain =
+            egui_tiles::Behavior::tab_title_for_tile(&mut Plain, &tabs_tree.tiles, tabs_column);
+        must_fail("egui_tiles' own title", plain.text() == "Viewer");
+    }
+
+    /// A behaviour with egui_tiles' own tab titles, for the control.
+    struct Plain;
+
+    impl egui_tiles::Behavior<Pane> for Plain {
+        fn pane_ui(&mut self, _: &mut egui::Ui, _: TileId, _: &mut Pane) -> egui_tiles::UiResponse {
+            egui_tiles::UiResponse::None
+        }
+
+        fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
+            pane.title().into()
+        }
     }
 }

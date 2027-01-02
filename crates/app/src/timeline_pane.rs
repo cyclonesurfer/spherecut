@@ -279,8 +279,10 @@ pub struct Gesture {
     /// The sequence's frame under the press.
     from: Time,
     /// The edges that move with the pointer, where they were at the
-    /// press: what snaps.
-    moving: Vec<Time>,
+    /// press, each with whether it moves against the pointer (a ripple
+    /// trim of a head holds the head and moves the tail the other way):
+    /// what snaps.
+    moving: Vec<(Time, bool)>,
     /// The clips whose edges are no snap target: those the gesture moves.
     except: Vec<ClipId>,
     /// The last ask and its plan, with the project it makes.
@@ -318,6 +320,9 @@ pub struct TimelinePane {
     rename: Option<(TrackId, String)>,
     /// The tracks' area at the last draw, in points.
     pub rect: Option<Rect>,
+    /// How far the rows are scrolled up under the ruler, in points: the
+    /// wheel over the tracks' headers (review finding 11).
+    pub scroll: f32,
     /// The project generation the selection is of.
     generation: u64,
 }
@@ -337,6 +342,7 @@ impl Default for TimelinePane {
             scrub: None,
             rename: None,
             rect: None,
+            scroll: 0.0,
             generation: 0,
         }
     }
@@ -396,7 +402,7 @@ fn seek_to(s: &mut AppState, t: Time, mode: SeekMode) {
 
 /// The selection kept to clips still there, and dropped with another
 /// project.
-fn prune(s: &mut AppState) {
+pub(crate) fn prune(s: &mut AppState) {
     let generation = s.reframe.generation();
     let Some(doc) = &s.reframe.doc else {
         s.timeline.selection.clear();
@@ -446,12 +452,16 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let project = doc.project.clone();
-    s.peeks.poll(&project);
     let sequence = project.the_sequence();
     let header = Rect::from_min_max(area.min, pos2(area.left() + HEADER_PT, area.bottom()));
     let tracks = Rect::from_min_max(pos2(header.right(), area.top()), area.max);
     let ruler = Rect::from_min_max(tracks.min, pos2(tracks.right(), tracks.top() + RULER_PT));
-    let lanes = Rect::from_min_max(pos2(tracks.left(), ruler.bottom()), tracks.max);
+    // What of the rows shows, under the ruler, and the rows themselves,
+    // scrolled up by the wheel over the headers; the ruler stays.
+    let viewport = Rect::from_min_max(pos2(tracks.left(), ruler.bottom()), tracks.max);
+    let rows = rows(sequence);
+    scroll_rows(s, ui, header, &rows, viewport.height());
+    let lanes = scrolled(viewport, s.timeline.scroll, rows.len());
     s.timeline.rect = Some(tracks);
     let end = sequence.end().to_secs_f64();
     let width = tracks.width();
@@ -460,11 +470,10 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
     navigate(s, ui, tracks, &mut view, end);
     s.timeline.view = Some(view);
 
-    let rows = rows(sequence);
     headers_ui(s, ui, header, &project, &rows);
     ruler_ui(s, ui, ruler, view);
     let response = ui.interact(
-        lanes,
+        viewport,
         egui::Id::unique("timeline-lanes"),
         egui::Sense::click_and_drag(),
     );
@@ -480,26 +489,29 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
         .map(|(_, p)| p.clone());
     let snapped = s.timeline.gesture.as_ref().and_then(|g| g.snapped);
     let shown_project = preview.as_ref().unwrap_or(&project);
-    let p = ui.painter_at(tracks);
-    p.rect_filled(lanes, 0.0, Color32::from_gray(24));
+    let p = ui.painter_at(viewport);
+    p.rect_filled(viewport, 0.0, Color32::from_gray(24));
     for (row, id) in rows.iter().enumerate() {
         let Some((_, track)) = shown_project.track(*id) else {
             continue;
         };
         let r = row_rect(lanes, row);
+        if !r.intersects(viewport) {
+            continue;
+        }
         if row % 2 == 1 {
             p.rect_filled(r, 0.0, Color32::from_gray(28));
         }
         for clip in &track.clips {
             let cr = clip_rect(lanes, view, row, clip.at, clip.end());
-            if cr.right() < lanes.left() || cr.left() > lanes.right() {
+            if !cr.intersects(viewport) {
                 continue;
             }
             let label = clip_label(shown_project, clip);
             // A hover-only widget per clip, for its label: the lanes'
             // own response takes the pointer.
             let w = ui.interact(
-                cr.intersect(lanes),
+                cr.intersect(viewport),
                 egui::Id::unique(("timeline-clip", clip.id)),
                 egui::Sense::hover(),
             );
@@ -516,7 +528,7 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
             if let Some(media) = shown_project.media_by_id(clip.media)
                 && let Some((peek, texture)) = s.peeks.get(ui.ctx(), media)
             {
-                let inside = p.with_clip_rect(cr.shrink(1.0).intersect(lanes));
+                let inside = p.with_clip_rect(cr.shrink(1.0).intersect(viewport));
                 match track.kind {
                     TrackKind::Video => paint_thumbs(&inside, cr, clip, &peek, &texture),
                     TrackKind::Audio => paint_wave(&inside, cr, clip, &peek, view),
@@ -524,6 +536,7 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
             }
         }
     }
+    let p = ui.painter_at(tracks);
     if let Some(t) = snapped {
         let x = lanes.left() + view.x_of(t);
         p.vline(
@@ -681,6 +694,7 @@ fn press(
             ripple: false,
         },
         (Tool::Select, None) => {
+            unselect_keys(s);
             if !s.timeline.selection.contains(&clip.id) {
                 s.timeline.selection.clear();
                 s.timeline.selection.insert(clip.id);
@@ -707,29 +721,37 @@ fn press(
     let partner = |id: ClipId| project.clip(id).and_then(|c| c.link);
     let (moving, except) = match &kind {
         Kind::Move { clips, .. } => (
-            vec![clip.at, clip.end()],
+            vec![(clip.at, false), (clip.end(), false)],
             clips
                 .iter()
                 .flat_map(|c| [Some(*c), partner(*c)])
                 .flatten()
                 .collect(),
         ),
-        Kind::Trim { clip: id, edge, .. } => (
-            vec![match edge {
-                Edge::Head => clip.at,
-                Edge::Tail => clip.end(),
+        // Core's ripple trim of a head holds the head where it is and
+        // moves the tail by the opposite of the pointer's change (review
+        // nit): that tail is what snaps.
+        Kind::Trim {
+            clip: id,
+            edge,
+            ripple,
+        } => (
+            vec![match (edge, ripple) {
+                (Edge::Head, false) => (clip.at, false),
+                (Edge::Head, true) => (clip.end(), true),
+                (Edge::Tail, _) => (clip.end(), false),
             }],
             vec![*id],
         ),
         // The cut itself; both its clips' edges there move.
         Kind::Roll { .. } => (
             vec![match edge {
-                Some(Edge::Head) => clip.at,
-                _ => clip.end(),
+                Some(Edge::Head) => (clip.at, false),
+                _ => (clip.end(), false),
             }],
             Vec::new(),
         ),
-        Kind::Slide { clip: id } => (vec![clip.at, clip.end()], vec![*id]),
+        Kind::Slide { clip: id } => (vec![(clip.at, false), (clip.end(), false)], vec![*id]),
         // A slip moves no edge.
         Kind::Slip { .. } => (Vec::new(), Vec::new()),
     };
@@ -768,11 +790,18 @@ fn gestures(
         s.timeline.cancelled = true;
     }
     if response.drag_started() && !s.timeline.cancelled {
+        // A change of the view still settling is kept first, as its own
+        // step, and the gesture is planned on the project after it (review
+        // finding 3): planned on the one drawn, its release would find the
+        // project changed and keep nothing.
         s.end_look();
         let origin = ui
             .input(|i| i.pointer.press_origin())
             .or_else(|| response.interact_pointer_pos());
-        s.timeline.gesture = origin.and_then(|o| press(s, project, rows, lanes, view, o));
+        let fresh = s.reframe.doc.as_ref().map(|d| d.project.clone());
+        s.timeline.gesture = origin
+            .zip(fresh)
+            .and_then(|(o, p)| press(s, &p, rows, lanes, view, o));
     }
     if response.dragged()
         && let Some(pos) = response.interact_pointer_pos()
@@ -783,7 +812,8 @@ fn gestures(
         let mut by = at.checked_sub(g.from).unwrap_or(Time::ZERO);
         g.snapped = None;
         if s.timeline.snapping {
-            let targets = targets(s, &g.base, &g.except, &g.moving);
+            let from: Vec<Time> = g.moving.iter().map(|(t, _)| *t).collect();
+            let targets = targets(&g.base, &g.except, &from, playhead(s), &s.timeline.marks);
             if let Some((snapped, line)) = nearest(&g.moving, by, &targets, view) {
                 by = snapped;
                 g.snapped = Some(line);
@@ -843,8 +873,13 @@ fn gestures(
             .as_ref()
             .is_some_and(|d| d.project.revision() == g.base.revision());
         if !same {
-            // Something else edited the project during the drag: its plan
-            // is of a project that is no longer there.
+            // Something else edited the project during the drag (an agent,
+            // say): its plan is of a project that is no longer there.
+            refused(
+                s,
+                g.kind.label(),
+                "the project changed during the drag; drag again",
+            );
             return;
         }
         if !planned.edits.is_empty() && s.edit(g.kind.label(), &planned.edits) {
@@ -864,10 +899,7 @@ fn gestures(
                 let sequence = project.the_sequence();
                 let mut at = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
                 if s.timeline.snapping {
-                    let targets = targets(s, project, &[], &[]);
-                    if let Some((by, _)) = nearest(&[at], Time::ZERO, &targets, view) {
-                        at = at.checked_add(by).unwrap_or(at);
-                    }
+                    at = razor_snap(project, track, at, (playhead(s), &s.timeline.marks), view);
                 }
                 razor(s, at, track);
             }
@@ -889,8 +921,47 @@ pub fn razor(s: &mut AppState, at: Time, track: TrackId) {
         Ok(planned) if !planned.edits.is_empty() => {
             s.edit("Razor", &planned.edits);
         }
-        Ok(_) => {}
+        // A razor on a cut, a clip's end or a gap: said, not silent
+        // (review finding 8).
+        Ok(_) => s.notices.push(
+            Notice::new(NoticeKind::Edit, Severity::Info, "Razor: nothing cut")
+                .impact("there is no clip under the razor there, only a cut, an end or a gap"),
+        ),
         Err(e) => refused(s, "Razor", &e.message),
+    }
+}
+
+/// The strip's trim handle let go at source time `t`: in a sequence,
+/// core's trim of the focused clip's head or tail there, not rippling,
+/// with its linked partner, so that its frames stay where they were and
+/// its sound keeps with it (review finding 2); for one clip, M2's
+/// `set_trim`.
+pub fn trim_focused(s: &mut AppState, out: bool, t: Time) {
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let label = if out { "Move out" } else { "Move in" };
+    if !s.sequence_mode() {
+        let edits = if out { doc.set_out(t) } else { doc.set_in(t) };
+        s.edit(label, &edits);
+        return;
+    }
+    let clip = doc.clip();
+    let (edge, from) = if out {
+        (Edge::Tail, clip.source.end)
+    } else {
+        (Edge::Head, clip.source.start)
+    };
+    let by = t.checked_sub(from).unwrap_or(Time::ZERO);
+    if by == Time::ZERO {
+        return;
+    }
+    match ops::trim(&doc.project, clip.id, edge, by, false, true) {
+        Ok(planned) if !planned.edits.is_empty() => {
+            s.edit(label, &planned.edits);
+        }
+        Ok(_) => {}
+        Err(e) => refused(s, label, &e.message),
     }
 }
 
@@ -978,6 +1049,33 @@ pub fn hovered(s: &AppState, pointer: Option<Pos2>) -> bool {
     shown(s) && matches!((s.timeline.rect, pointer), (Some(r), Some(p)) if r.contains(p))
 }
 
+/// The wheel over the headers scrolls the rows, kept within them.
+fn scroll_rows(s: &mut AppState, ui: &egui::Ui, header: Rect, rows: &[TrackId], height: f32) {
+    let over = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| header.contains(p));
+    let mut scroll = s.timeline.scroll;
+    if over && s.timeline.rename.is_none() {
+        scroll -= ui.input(|i| i.smooth_scroll_delta.y);
+    }
+    s.timeline.scroll = clamp_scroll(scroll, rows.len(), height);
+}
+
+/// `scroll` within the rows: from none to the last row's bottom at the
+/// viewport's, or none when they fit.
+pub fn clamp_scroll(scroll: f32, rows: usize, height: f32) -> f32 {
+    let most = (rows as f32 * TRACK_PT - height).max(0.0);
+    scroll.clamp(0.0, most)
+}
+
+/// The rows' rect: the `viewport`'s top moved up by `scroll`, down to the
+/// last row's bottom or the viewport's, whichever is lower.
+pub fn scrolled(viewport: Rect, scroll: f32, rows: usize) -> Rect {
+    let top = viewport.top() - scroll;
+    let bottom = (top + rows as f32 * TRACK_PT).max(viewport.bottom());
+    Rect::from_min_max(pos2(viewport.left(), top), pos2(viewport.right(), bottom))
+}
+
 fn row_rect(lanes: Rect, row: usize) -> Rect {
     let top = lanes.top() + row as f32 * TRACK_PT;
     Rect::from_min_max(pos2(lanes.left(), top), pos2(lanes.right(), top + TRACK_PT))
@@ -1016,8 +1114,13 @@ fn clip_under(
 }
 
 /// A click of the select tool: `hit` alone selected, or with Shift added
-/// to the selection or taken from it; a click on no clip clears it.
+/// to the selection or taken from it; a click on no clip clears it. A
+/// clip selected takes Delete from the strip's keys: the selection made
+/// last wins (review finding 7).
 fn select(s: &mut AppState, hit: Option<ClipId>, shift: bool) {
+    if hit.is_some() {
+        unselect_keys(s);
+    }
     let sel = &mut s.timeline.selection;
     match (hit, shift) {
         (Some(c), true) => {
@@ -1031,6 +1134,13 @@ fn select(s: &mut AppState, hit: Option<ClipId>, shift: bool) {
         }
         (None, false) => sel.clear(),
         (None, true) => {}
+    }
+}
+
+/// The strip's keys unselected, as a clip is selected.
+fn unselect_keys(s: &mut AppState) {
+    if let Some(doc) = &mut s.reframe.doc {
+        doc.selection.clear();
     }
 }
 
@@ -1154,17 +1264,23 @@ fn headers_ui(
 ) {
     let sequence = project.the_sequence();
     let mut edits: Vec<(&'static str, Edit)> = Vec::new();
+    // The headers scroll with their rows, under the ruler's corner.
+    let shown = Rect::from_min_max(pos2(header.left(), header.top() + RULER_PT), header.max);
     for (row, id) in rows.iter().enumerate() {
         let Some(track) = sequence.tracks.iter().find(|t| t.id == *id) else {
             continue;
         };
-        let top = header.top() + RULER_PT + row as f32 * TRACK_PT;
+        let top = shown.top() - s.timeline.scroll + row as f32 * TRACK_PT;
         let r = Rect::from_min_size(pos2(header.left(), top), vec2(header.width(), TRACK_PT));
+        if !r.intersects(shown) {
+            continue;
+        }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(r.shrink2(vec2(4.0, 6.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
+        child.set_clip_rect(child.clip_rect().intersect(shown));
         let label = sequence.track_label(track);
         match &mut s.timeline.rename {
             Some((t, name)) if *t == track.id => {
@@ -1356,11 +1472,17 @@ pub fn set_mark(s: &mut AppState, out: bool) {
 
 /// The times a snap lands on: each clip's head and tail, but those of
 /// `except` and those where a `moving` edge started (the clips at a cut
-/// a roll moves, a moved clip's linked partner), the playhead, and the
-/// sequence's In and Out.
-fn targets(s: &AppState, project: &Project, except: &[ClipId], moving: &[Time]) -> Vec<Time> {
-    let mut out: Vec<Time> = project
-        .the_sequence()
+/// a roll moves, a moved clip's linked partner), the `playhead` on its
+/// frame, and the sequence's In and Out, `marks`.
+fn targets(
+    project: &Project,
+    except: &[ClipId],
+    moving: &[Time],
+    playhead: Time,
+    marks: &[Option<Time>; 2],
+) -> Vec<Time> {
+    let sequence = project.the_sequence();
+    let mut out: Vec<Time> = sequence
         .tracks
         .iter()
         .flat_map(|t| &t.clips)
@@ -1368,19 +1490,59 @@ fn targets(s: &AppState, project: &Project, except: &[ClipId], moving: &[Time]) 
         .flat_map(|c| [c.at, c.end()])
         .filter(|t| !moving.contains(t))
         .collect();
-    out.push(playhead(s));
-    out.extend(s.timeline.marks.iter().flatten());
+    // The playhead on the frame it shows: while playing it is between
+    // frames, and an edge snapped there would be off the grid (review
+    // finding 8).
+    out.push(on_grid(sequence, playhead));
+    out.extend(marks.iter().flatten());
     out
+}
+
+/// Where the razor clicked at `at` on `track` cuts, snapped: to a target
+/// within reach, but none of the track's own heads and tails, where
+/// core's razor cuts nothing (review finding 8). `(playhead, marks)` as
+/// [`targets`] takes them.
+fn razor_snap(
+    project: &Project,
+    track: TrackId,
+    at: Time,
+    (playhead, marks): (Time, &[Option<Time>; 2]),
+    view: View,
+) -> Time {
+    let edges = track_edges(project, track);
+    let mut targets = targets(project, &[], &[], playhead, marks);
+    targets.retain(|t| !edges.contains(t));
+    match nearest(&[(at, false)], Time::ZERO, &targets, view) {
+        Some((by, _)) => at.checked_add(by).unwrap_or(at),
+        None => at,
+    }
+}
+
+/// The times of `track`'s clips' heads and tails.
+fn track_edges(project: &Project, track: TrackId) -> Vec<Time> {
+    project.track(track).map_or_else(Vec::new, |(_, t)| {
+        t.clips.iter().flat_map(|c| [c.at, c.end()]).collect()
+    })
 }
 
 /// `by` changed so that the `moving` edge nearest a target, moved by it,
 /// lands on that target, when one is within [`SNAP_PT`] on screen; with
 /// the target, for its line.
-fn nearest(moving: &[Time], by: Time, targets: &[Time], view: View) -> Option<(Time, Time)> {
+fn nearest(
+    moving: &[(Time, bool)],
+    by: Time,
+    targets: &[Time],
+    view: View,
+) -> Option<(Time, Time)> {
     let reach = f64::from(SNAP_PT) / view.pt_per_s;
     let mut best: Option<(f64, Time, Time)> = None;
-    for m in moving {
-        let Ok(at) = m.checked_add(by) else {
+    for &(m, against) in moving {
+        let at = if against {
+            m.checked_sub(by)
+        } else {
+            m.checked_add(by)
+        };
+        let Ok(at) = at else {
             continue;
         };
         for t in targets {
@@ -1388,8 +1550,13 @@ fn nearest(moving: &[Time], by: Time, targets: &[Time], view: View) -> Option<(T
                 continue;
             };
             let far = d.to_secs_f64().abs();
+            let snapped = if against {
+                by.checked_sub(d)
+            } else {
+                by.checked_add(d)
+            };
             if far <= reach && best.is_none_or(|(b, _, _)| far < b) {
-                best = Some((far, by.checked_add(d).unwrap_or(by), *t));
+                best = Some((far, snapped.unwrap_or(by), *t));
             }
         }
     }

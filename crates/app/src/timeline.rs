@@ -78,9 +78,14 @@ enum Action {
     Seek(Time),
     Select(KeyId, bool),
     Deselect,
+    /// A marker clicked or dragged: the timeline's clips unselected, so
+    /// that Delete doesn't lift one the strip's user no longer means.
+    Unselect,
     Drag(Option<Drag>),
     Rename(Option<(MarkerId, String)>),
     Edit(&'static str, Vec<Edit>),
+    /// A trim handle let go at a source time: out or in.
+    Trim(bool, Time),
     Refused(&'static str, &'static str),
 }
 
@@ -277,9 +282,11 @@ fn markers_row(
         if r.double_clicked() {
             actions.push(Action::Rename(Some((m.id, m.name.clone()))));
         } else if r.clicked() {
+            actions.push(Action::Unselect);
             actions.push(Action::Seek(m.at));
         }
         if r.drag_started() {
+            actions.push(Action::Unselect);
             actions.push(Action::Drag(Some(Drag::Marker { id: m.id, at: m.at })));
         }
         if r.dragged()
@@ -503,8 +510,8 @@ fn handles(
         if r.drag_stopped() {
             match drag {
                 _ if escaped(ui) => {}
-                Some(Drag::In(t)) if !out => actions.push(Action::Edit("Move in", doc.set_in(t))),
-                Some(Drag::Out(t)) if out => actions.push(Action::Edit("Move out", doc.set_out(t))),
+                Some(Drag::In(t)) if !out => actions.push(Action::Trim(false, t)),
+                Some(Drag::Out(t)) if out => actions.push(Action::Trim(true, t)),
                 _ => {}
             }
             actions.push(Action::Drag(None));
@@ -517,6 +524,8 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
         match a {
             Action::Seek(t) => s.seek(t, SeekMode::Exact),
             Action::Select(id, toggle) => {
+                // The keys selected last take Delete (review finding 7).
+                s.timeline.selection.clear();
                 if let Some(doc) = &mut s.reframe.doc {
                     if !toggle {
                         doc.selection.clear();
@@ -531,11 +540,13 @@ fn apply(s: &mut AppState, actions: Vec<Action>) {
                     doc.selection.clear();
                 }
             }
+            Action::Unselect => s.timeline.selection.clear(),
             Action::Drag(d) => s.reframe.strip.drag = d,
             Action::Rename(r) => s.reframe.strip.rename = r,
             Action::Edit(label, edits) => {
                 s.edit(label, &edits);
             }
+            Action::Trim(out, t) => crate::timeline_pane::trim_focused(s, out, t),
             Action::Refused(label, why) => s.notices.push(
                 Notice::new(
                     NoticeKind::Edit,

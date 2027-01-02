@@ -377,7 +377,11 @@ fn a_sequence_of_two_files_plays_through_its_cuts_and_a_gap_draws_black() {
         {
             let want = planned(&project, p.time).unwrap();
             assert_eq!((*clip, *time), want, "at {:?}", p.time);
-            seen.push(*clip);
+            // Only what play presented: frame 3, held from the seek,
+            // would pass the check below with no frame played.
+            if p.time > at(3) {
+                seen.push(*clip);
+            }
         }
         if seen.last() == Some(&clips[1].id) {
             break;
@@ -389,7 +393,10 @@ fn a_sequence_of_two_files_plays_through_its_cuts_and_a_gap_draws_black() {
         common::pace(Duration::from_millis(10));
     }
     h.state_mut().state.toggle_play();
-    assert!(seen.contains(&clips[0].id), "clip 1 showed before the cut");
+    assert!(
+        seen.contains(&clips[0].id),
+        "clip 1 played past frame 3 before the cut: {seen:?}"
+    );
 
     // The gap, black; a clip's frame isn't.
     let image = h.render().unwrap();

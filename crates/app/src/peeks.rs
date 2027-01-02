@@ -23,9 +23,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use spherecut_core::StopToken;
 use spherecut_core::project::{Media, Project};
 use spherecut_core::video::{ColorFamily, Range, VideoPlanes};
+use spherecut_core::{StopToken, Time};
+use spherecut_media::MediaError;
 use spherecut_media::backend::{
     AudioOutFormat, AudioRequest, MediaBackend, NextAudio, SeekMode, SeekOutcome, VideoRequest,
 };
@@ -162,6 +163,8 @@ pub struct Peeks {
     /// The cache's folder; none keeps nothing.
     pub root: Option<PathBuf>,
     entries: HashMap<Key, Entry>,
+    /// What the files were last asked for at ([`Peeks::poll`]).
+    asked: Option<(u64, u64)>,
     /// Set at shutdown: the jobs stop between frames.
     stop: Arc<AtomicBool>,
     threads: Threads,
@@ -173,21 +176,26 @@ impl Peeks {
             backend,
             root: None,
             entries: HashMap::new(),
+            asked: None,
             stop: Arc::new(AtomicBool::new(false)),
             threads: Threads::default(),
         }
     }
 
     /// Queue a job for each file of `project`'s sequence not yet asked
-    /// for, start queued jobs while fewer than [`RUNNING`] run, and take
-    /// in those done. Never waits.
-    pub fn poll(&mut self, project: &Project) {
-        let sequence = project.the_sequence();
-        for clip in sequence.tracks.iter().flat_map(|t| &t.clips) {
-            if let Some(m) = project.media_by_id(clip.media) {
-                self.entries
-                    .entry(Key::of(m))
-                    .or_insert_with(|| Entry::Queued(m.clone()));
+    /// for, when `asked` (the project's generation and revision, say) is
+    /// new, start queued jobs while fewer than [`RUNNING`] run, and take
+    /// in those done. Called every pass; never waits.
+    pub fn poll(&mut self, project: &Project, asked: (u64, u64)) {
+        if self.asked != Some(asked) {
+            self.asked = Some(asked);
+            let sequence = project.the_sequence();
+            for clip in sequence.tracks.iter().flat_map(|t| &t.clips) {
+                if let Some(m) = project.media_by_id(clip.media) {
+                    self.entries
+                        .entry(Key::of(m))
+                        .or_insert_with(|| Entry::Queued(m.clone()));
+                }
             }
         }
         let mut running = 0;
@@ -242,6 +250,15 @@ impl Peeks {
         Some((peek.clone(), texture.clone()))
     }
 
+    /// Whether a job runs or waits to: the window repaints meanwhile, so
+    /// that its answer and the queued jobs after it come in an idle
+    /// window too (review finding 6).
+    pub fn pending(&self) -> bool {
+        self.entries
+            .values()
+            .any(|e| matches!(e, Entry::Queued(_) | Entry::Loading(_)))
+    }
+
     /// Whether every file asked for has its answer, or failed.
     pub fn settled(&self) -> bool {
         self.entries
@@ -273,7 +290,9 @@ impl Peeks {
     }
 }
 
-/// The cached peek of `key`, else one made and cached.
+/// The cached peek of `key`, else one made and cached. A peek made
+/// while the window closed is a failure and is never cached (review
+/// finding 4): its job may have been cut short.
 fn load_or_make(
     backend: &dyn MediaBackend,
     root: Option<&Path>,
@@ -286,6 +305,9 @@ fn load_or_make(
         return Ok(peek);
     }
     let peek = make(backend, media, stop)?;
+    if stop.load(Ordering::SeqCst) {
+        return Err(CLOSED.into());
+    }
     if let (Some(root), Some(file)) = (root, &file) {
         // A cache that can't be written costs only the next open's time.
         if let Err(e) = std::fs::create_dir_all(root).and_then(|()| write(file, &peek)) {
@@ -295,21 +317,25 @@ fn load_or_make(
     Ok(peek)
 }
 
-/// `media`'s pictures and peaks, decoded.
+/// Why a peek's job gave up at the window's close.
+const CLOSED: &str = "the window closed";
+
+/// `media`'s pictures and peaks, decoded. A file without audio has no
+/// peaks; audio that can't be read fails the peek, as a stop does.
 pub fn make(backend: &dyn MediaBackend, media: &Media, stop: &AtomicBool) -> Result<Peek, String> {
-    let thumbs = thumbs(backend, media, stop)?;
-    // A file without audio, or whose audio can't be read, has no peaks.
-    let wave = wave(backend, media, stop).unwrap_or_default();
+    let (thumbs, origin) = thumbs(backend, media, stop)?;
+    let wave = wave(backend, media, Some(origin), stop)?;
     Ok(Peek { thumbs, wave })
 }
 
 /// The pictures: at [`THUMBS`] times spread over the file, or one a
-/// frame for a shorter one.
+/// frame for a shorter one; with clip time 0 in the file's time, its
+/// first presented frame's, which the audio counts from.
 fn thumbs(
     backend: &dyn MediaBackend,
     media: &Media,
     stop: &AtomicBool,
-) -> Result<Vec<(f64, Vec<u8>)>, String> {
+) -> Result<(Vec<(f64, Vec<u8>)>, Time), String> {
     let request = VideoRequest {
         stream: Some(media.video.stream as usize),
         interrupt: Arc::new(AtomicBool::new(false)),
@@ -318,6 +344,7 @@ fn thumbs(
     let mut decoder = backend
         .open_video(&media.path, &request)
         .map_err(|e| e.to_string())?;
+    let origin = decoder.info().origin().map_err(|e| e.to_string())?;
     let rate = media.video.rate;
     let frames = rate
         .time_to_frame(media.video.duration, spherecut_core::Rounding::Floor)
@@ -336,7 +363,7 @@ fn thumbs(
     let mut out: Vec<(f64, Vec<u8>)> = Vec::with_capacity(count);
     for k in 0..count {
         if stop.load(Ordering::SeqCst) {
-            return Err("the window closed".into());
+            return Err(CLOSED.into());
         }
         // Frame k × (frames - 1) / (count - 1), the last a whole frame in.
         let n = if count == 1 {
@@ -360,52 +387,66 @@ fn thumbs(
             }
         }
     }
-    Ok(out)
+    Ok((out, origin))
 }
 
-/// The peaks of the file's first audio stream, mixed to one channel.
-fn wave(backend: &dyn MediaBackend, media: &Media, stop: &AtomicBool) -> Result<Vec<u8>, String> {
+/// The peaks of the file's first audio stream, mixed to one channel,
+/// from clip time 0 at `origin` in the file's time (the video's first
+/// frame, as playback and the export count the sound from; review
+/// finding 5), or from the audio's first sample with `None`. Empty for a
+/// file without audio; a stream that can't be read, or the window's
+/// close, fails.
+fn wave(
+    backend: &dyn MediaBackend,
+    media: &Media,
+    origin: Option<Time>,
+    stop: &AtomicBool,
+) -> Result<Vec<u8>, String> {
     let request = AudioRequest {
         stream: None,
         out: AudioOutFormat {
             rate: AUDIO_RATE,
             channels: 1,
         },
-        origin: None,
+        origin,
         interrupt: Arc::new(AtomicBool::new(false)),
     };
-    let mut decoder = backend
-        .open_audio(&media.path, &request)
-        .map_err(|e| e.to_string())?;
-    let per = (AUDIO_RATE / WAVE_RATE) as usize;
-    // Silence before the audio's first sample, to the nearest peak.
-    let skip = (decoder.info().start.to_secs_f64().max(0.0) * f64::from(WAVE_RATE)).round();
-    let mut peaks: Vec<u8> = vec![0; skip as usize];
-    let mut at = 0usize;
-    let mut peak = 0.0f32;
+    let mut decoder = match backend.open_audio(&media.path, &request) {
+        Ok(d) => d,
+        Err(MediaError::NoStream { .. }) => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let per = i64::from(AUDIO_RATE / WAVE_RATE);
+    let mut peaks: Vec<u8> = Vec::new();
     loop {
         if stop.load(Ordering::SeqCst) {
-            return Err("the window closed".into());
+            return Err(CLOSED.into());
         }
         match decoder
             .next_chunk(&StopToken::never())
             .map_err(|e| e.to_string())?
         {
             NextAudio::Chunk(chunk) => {
-                for s in chunk.data {
-                    peak = peak.max(s.abs());
-                    at += 1;
-                    if at.is_multiple_of(per) {
-                        peaks.push((peak.min(1.0) * 255.0).round() as u8);
-                        peak = 0.0;
+                let channels = usize::from(chunk.channels.max(1));
+                for (k, frame) in chunk.data.chunks(channels).enumerate() {
+                    // Sound before clip time 0 is before the pictures.
+                    let i = chunk.start + k as i64;
+                    if i < 0 {
+                        continue;
                     }
+                    let Ok(b) = usize::try_from(i / per) else {
+                        continue;
+                    };
+                    if b >= peaks.len() {
+                        peaks.resize(b + 1, 0);
+                    }
+                    let v = frame.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+                    peaks[b] = peaks[b].max((v.min(1.0) * 255.0).round() as u8);
                 }
             }
-            NextAudio::End | NextAudio::Stopped => break,
+            NextAudio::End => break,
+            NextAudio::Stopped => return Err("the audio stopped".into()),
         }
-    }
-    if !at.is_multiple_of(per) {
-        peaks.push((peak.min(1.0) * 255.0).round() as u8);
     }
     Ok(peaks)
 }

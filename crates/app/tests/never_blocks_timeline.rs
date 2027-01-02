@@ -306,7 +306,7 @@ fn the_timeline_loads_plays_and_drags_without_holding_the_ui_thread() {
         peeks.root = Some(cache.clone());
         let began = Instant::now();
         loop {
-            peeks.poll(&p);
+            peeks.poll(&p, (0, 0));
             if peeks.settled() {
                 break;
             }
@@ -321,7 +321,7 @@ fn the_timeline_loads_plays_and_drags_without_holding_the_ui_thread() {
         let mut fresh = Peeks::new(Arc::new(FfmpegBackend::new()));
         let began = Instant::now();
         loop {
-            fresh.poll(&p);
+            fresh.poll(&p, (0, 0));
             if fresh.settled() {
                 break;
             }

@@ -55,7 +55,7 @@ use spherecut_sphere::rig::Rig;
 
 use crate::app::AppState;
 use crate::doc::Doc;
-use crate::notices::{Notice, NoticeKind};
+use crate::notices::{LENSES_EAC_PAIR, Notice, NoticeKind};
 use crate::viewer::{DrawKey, ViewerSource};
 
 /// What a sequence player is made of: the one player's parts, kept when
@@ -112,6 +112,8 @@ pub struct SeqPlay {
     infos: HashMap<MediaId, Vec<Option<VideoStreamInfo>>>,
     rigs: HashMap<MediaId, SeqRig>,
     rig_given: u64,
+    /// The EAC pairs whose clips' black was said, once each.
+    told: BTreeSet<MediaId>,
     /// The media whose files can't open, as the player said.
     pub offline: BTreeSet<MediaId>,
 }
@@ -179,6 +181,36 @@ impl AppState {
         let doc = self.reframe.doc.as_ref()?;
         self.sequence_mode()
             .then(|| doc.project.the_sequence().end())
+    }
+
+    /// Runs `f` with the doc's focus on the clip on screen, whose keys
+    /// give the picture's view and take its changes and Alt+K, and puts
+    /// the panes' focus (the clip selected, else the one on screen) back
+    /// after: the M5.5 review's finding 1. A project of one clip runs `f`
+    /// as it is. `None`, without running `f`, while a sequence shows no
+    /// clip: a gap, an offline clip, or nothing yet.
+    pub(crate) fn on_picture<R>(&mut self, f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+        if !self.sequence_mode() {
+            return Some(f(self));
+        }
+        let shown = shown_clip(self)?;
+        let was = std::mem::replace(&mut self.reframe.doc.as_mut()?.focus, Some(shown));
+        let out = f(self);
+        if let Some(doc) = &mut self.reframe.doc {
+            doc.focus = was;
+        }
+        Some(out)
+    }
+
+    /// The media of the clip on screen in a sequence, else the doc's: the
+    /// media whose caps the picture draws.
+    pub(crate) fn picture_media(&self) -> Option<&spherecut_core::project::Media> {
+        let doc = self.reframe.doc.as_ref()?;
+        if !self.sequence_mode() {
+            return doc.media();
+        }
+        let clip = doc.project.clip(shown_clip(self)?)?;
+        doc.project.media_by_id(clip.media)
     }
 
     /// The source time of the focused clip at the sequence's playhead:
@@ -323,6 +355,7 @@ fn switch_in(s: &mut AppState, now: Instant) {
                     infos: HashMap::new(),
                     rigs: HashMap::new(),
                     rig_given: 0,
+                    told: BTreeSet::new(),
                     offline: BTreeSet::new(),
                 });
             }
@@ -382,6 +415,7 @@ fn switch_out(s: &mut AppState, now: Instant) {
         q.given = None;
         q.presented = None;
         q.rigs.clear();
+        q.told.clear();
         q.infos.clear();
         q.offline.clear();
     }
@@ -518,6 +552,22 @@ fn sync_rigs(s: &mut AppState) {
         return;
     };
     for m in doc.project.media() {
+        // An EAC pair's clips draw black, said once (review finding 13).
+        if let Source::EacPair(_) = &m.source
+            && q.told.insert(m.id)
+        {
+            s.notices.push(
+                Notice::new(
+                    NoticeKind::Lenses,
+                    Severity::Warning,
+                    "A clip's video can't be drawn",
+                )
+                .impact(format!(
+                    "{}: {LENSES_EAC_PAIR}; its clips show black",
+                    crate::proxy::file_name(&m.path)
+                )),
+            );
+        }
         let Source::DualFisheye(d) = &m.source else {
             continue;
         };
@@ -540,7 +590,17 @@ fn sync_rigs(s: &mut AppState) {
         let rig = match d.rig(sides) {
             Ok(rig) => Some(rig),
             Err(e) => {
-                s.notices.push(Notice::rig(&e.to_string()));
+                s.notices.push(
+                    Notice::new(
+                        NoticeKind::Rig,
+                        Severity::Warning,
+                        "A clip's camera lenses can't be stitched",
+                    )
+                    .impact(format!(
+                        "{}: {e}; its clips show black",
+                        crate::proxy::file_name(&m.path)
+                    )),
+                );
                 None
             }
         };
@@ -571,19 +631,31 @@ pub(crate) fn present(s: &mut AppState, now: Instant) {
         Some(SequenceShown::Clip { clip, .. } | SequenceShown::Offline { clip, .. }) => Some(*clip),
         _ => None,
     };
+    // The panes' focus: the clip selected, else the one on screen. It
+    // moves without ending anything (review finding 14): the picture's
+    // view and its edits follow the clip on screen (`on_picture`), and
+    // while a pane has a number, a curve, a drag or a seam drag under way
+    // the focus waits, so that a cut while playing lets go of nothing.
     let focus = s.timeline.focus().or(on_screen);
     if let Some(focus) = focus
-        && s.reframe
-            .doc
-            .as_ref()
-            .is_some_and(|d| d.focus != Some(focus))
+        && !panes_busy(s)
+        && let Some(doc) = &mut s.reframe.doc
+        && doc.focus != Some(focus)
     {
-        // A change of the view under way is kept on the clip it began on.
-        s.end_look();
-        if let Some(doc) = &mut s.reframe.doc {
-            doc.focus = Some(focus);
-        }
+        doc.focus = Some(focus);
     }
+}
+
+/// Whether a pane that shows the focused clip has something under way:
+/// a number being changed in the Inspector or the Stitch pane, a drag
+/// of the curves or of the strip, or a seam drag.
+pub(crate) fn panes_busy(s: &AppState) -> bool {
+    let r = &s.reframe;
+    r.inspector.editing.is_some()
+        || r.stitch.editing.is_some()
+        || r.curves.dragging()
+        || r.strip.dragging()
+        || s.view_held()
 }
 
 /// The offline clip on screen's media file's name, for the picture.
@@ -600,14 +672,36 @@ pub(crate) fn offline_name(s: &AppState) -> Option<String> {
     ))
 }
 
-/// Whether the sequence shows black now: a gap or an offline clip.
+/// Whether the sequence shows black now: a gap, an offline clip, or a
+/// clip no surface draws ([`unshowable`]).
 pub fn black(s: &AppState) -> bool {
-    s.seq.as_ref().filter(|q| q.live).is_some_and(|q| {
+    let gap = s.seq.as_ref().filter(|q| q.live).is_some_and(|q| {
         matches!(
             q.presented.as_ref().map(|p| &p.shown),
             Some(SequenceShown::Gap | SequenceShown::Offline { .. })
         )
-    })
+    });
+    gap || unshowable(s).is_some()
+}
+
+/// The clip on screen's media file's name and why the window draws it
+/// black, when no surface draws it: an EAC pair, or a camera's pair whose
+/// rig was refused (review finding 13). A pair whose sides aren't known
+/// yet is still opening, and isn't.
+pub fn unshowable(s: &AppState) -> Option<(String, &'static str)> {
+    let q = s.seq.as_ref().filter(|q| q.live)?;
+    let SequenceShown::Clip { media, .. } = &q.presented.as_ref()?.shown else {
+        return None;
+    };
+    let m = s.reframe.doc.as_ref()?.project.media_by_id(*media)?;
+    let why = match &m.source {
+        Source::EacPair(_) => "a camera's two EAC tracks, which the window doesn't draw",
+        Source::DualFisheye(_) if q.rigs.get(media).is_some_and(|r| r.rig.is_none()) => {
+            "the rig its lenses would be stitched through can't be built"
+        }
+        _ => return None,
+    };
+    Some((crate::proxy::file_name(&m.path), why))
 }
 
 /// The sequence's picture through `view`: the frame on screen with its

@@ -1326,12 +1326,32 @@ impl AppState {
         // pass (`crate::sequence::tick`), not the one clip's file here.
         let one = !crate::sequence::wants(&doc.project);
         let media = doc.media().cloned().filter(|_| one);
+        // A sequence's media, each checked as the one clip's is (review
+        // finding 12): those changed since they were added.
+        let changed: Vec<(String, String)> = if one {
+            Vec::new()
+        } else {
+            doc.project
+                .media()
+                .iter()
+                .zip(&status)
+                .filter_map(|(m, st)| match st {
+                    MediaStatus::Changed(why) => {
+                        Some((crate::proxy::file_name(&m.path), why.clone()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
         let status = media
             .as_ref()
             .and_then(|m| doc.project.media().iter().position(|x| x.id == m.id))
             .and_then(|i| status.get(i).cloned());
         self.set_doc(doc);
         crate::exposure::loaded(self);
+        if let Some(notice) = sequence_changed(&changed) {
+            self.notices.push(notice);
+        }
         let Some(m) = media else {
             return;
         };
@@ -1527,6 +1547,23 @@ impl AppState {
     /// view shows no view, so a change there is none of the project's:
     /// the keys set it again.
     pub(crate) fn watch_view(&mut self, now: Instant) {
+        if self.on_picture(|s| s.watch_view_here(now)).is_none() {
+            // No clip on screen (a gap in a sequence): a change of the
+            // view keys nothing, a look-around until the next seek or play.
+            self.reframe.released = false;
+            let vals = ViewValues::of(self.view.q, &self.view.lens);
+            if self
+                .reframe
+                .seen
+                .is_some_and(|s| !s.changed(&vals).is_empty())
+            {
+                self.reframe.look = Look::Around;
+            }
+            self.reframe.seen = Some(vals);
+        }
+    }
+
+    fn watch_view_here(&mut self, now: Instant) {
         let released = std::mem::take(&mut self.reframe.released);
         if self.reframe.flat_output().is_none() || self.raw_view() {
             return;
@@ -1587,8 +1624,13 @@ impl AppState {
         self.reframe.follow = doc.follow_look(at, vals, &previous, &spins);
     }
 
-    /// The view the keys give at the frame on screen, while it is keyed.
+    /// The view the keys give at the frame on screen, while it is keyed:
+    /// the keys of the clip on screen, in a sequence (`on_picture`).
     pub(crate) fn apply_keys(&mut self) {
+        self.on_picture(Self::apply_keys_here);
+    }
+
+    fn apply_keys_here(&mut self) {
         if self.reframe.look != Look::Keyed || self.reframe.flat_output().is_none() {
             return;
         }
@@ -1609,8 +1651,11 @@ impl AppState {
     /// that a zoom waiting on [`SETTLE`] is its own step, before the
     /// drag's.
     pub(crate) fn settle_look(&mut self) {
-        if matches!(self.reframe.look, Look::Editing { .. }) {
-            self.commit_look();
+        if matches!(self.reframe.look, Look::Editing { .. })
+            && self.on_picture(Self::commit_look).is_none()
+        {
+            // No clip on screen to key: the change stays a look-around.
+            self.reframe.look = Look::Around;
         }
     }
 
@@ -1676,6 +1721,16 @@ impl AppState {
     /// a change of the view (section 10.2), key edits on a key or a
     /// lane's only key, one step; else, or while playing, a look-around.
     pub fn look_at(&mut self, q: glam::DQuat) {
+        if self.on_picture(|s| s.look_at_here(q)).is_none() {
+            // No clip on screen: a look-around.
+            self.view.cancel_morph();
+            self.view.q = q;
+            self.reframe.seen = Some(ViewValues::of(q, &self.view.lens));
+            self.reframe.look = Look::Around;
+        }
+    }
+
+    fn look_at_here(&mut self, q: glam::DQuat) {
         if self.reframe.flat_output().is_none() {
             return;
         }
@@ -1736,6 +1791,15 @@ impl AppState {
     /// `Alt+K`: the view on screen keyed at the frame on screen, a key
     /// on each lane (amendment 2 items 20 and 36).
     pub fn key_view(&mut self) {
+        if self.on_picture(Self::key_view_here).is_none() {
+            self.notices.push(
+                Notice::new(NoticeKind::Edit, Severity::Info, "Key the view: not done")
+                    .impact("no clip is on screen to key"),
+            );
+        }
+    }
+
+    fn key_view_here(&mut self) {
         if self.reframe.flat_output().is_none() {
             return;
         }
@@ -1763,8 +1827,13 @@ impl AppState {
         }
     }
 
-    /// `I`: in at the frame on screen.
+    /// `I`: in at the frame on screen; in a sequence, the sequence's In
+    /// (`timeline_pane::set_mark`), from the key and the Edit menu alike.
     pub fn set_in(&mut self) {
+        if self.sequence_mode() {
+            crate::timeline_pane::set_mark(self, false);
+            return;
+        }
         let t = self.frame_time();
         if let Some(edits) = self.reframe.doc.as_ref().map(|d| d.set_in(d.snap(t))) {
             self.edit("Set in", &edits);
@@ -1773,6 +1842,10 @@ impl AppState {
 
     /// `O`: out at the end of the frame on screen, so it is the last in.
     pub fn set_out(&mut self) {
+        if self.sequence_mode() {
+            crate::timeline_pane::set_mark(self, true);
+            return;
+        }
         let end = self.frame_end();
         if let Some(edits) = self.reframe.doc.as_ref().map(|d| d.set_out(end)) {
             self.edit("Set out", &edits);
@@ -1977,6 +2050,32 @@ fn replace_window(s: &mut AppState, ctx: &egui::Context) {
         }
         None => {}
     }
+}
+
+/// The Media changed notice of a sequence whose media `changed`, each
+/// with its file's name and why, if any did.
+pub(crate) fn sequence_changed(changed: &[(String, String)]) -> Option<Notice> {
+    let (title, impact) = match changed {
+        [] => return None,
+        [(name, why)] => (
+            format!("The project's video {name} has changed since it was added"),
+            format!("{why}; the keys and trims of its clips may not fit it"),
+        ),
+        many => (
+            format!(
+                "{} of the project's videos have changed since they were added",
+                many.len()
+            ),
+            format!(
+                "{}; the keys and trims of their clips may not fit them",
+                many.iter()
+                    .map(|(name, why)| format!("{name}: {why}"))
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+        ),
+    };
+    Some(Notice::new(NoticeKind::MediaChanged, Severity::Warning, title).impact(impact))
 }
 
 #[cfg(test)]
