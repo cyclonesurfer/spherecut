@@ -245,6 +245,14 @@ impl SequenceAudio {
     }
 }
 
+impl Drop for SequenceAudio {
+    /// `audio-mix` stops with the sequence player, joined or not. Never
+    /// waits.
+    fn drop(&mut self) {
+        self.stop.shutdown();
+    }
+}
+
 /// `audio-mix`.
 struct Mixer {
     backend: Arc<dyn MediaBackend>,
