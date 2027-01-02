@@ -1,12 +1,13 @@
 //! Whether a run blesses: one rule for every variable that turns a
 //! blessing on (the project review's F055). [`UPDATE_GOLDENS`] blesses the
 //! render goldens, the pipeline goldens and the instrument's floors;
-//! [`BLESS_PROJECT`] blesses core's schema 5 fixture, the current schema's.
+//! [`BLESS_PROJECT`] blesses core's schema 5 fixture, the current schema's;
+//! [`BLESS_DOCS`] writes `docs/agents.md`'s list of the window's actions.
 //! Unset, empty and "0" are off, and any other value is on; [`LOWER`] is
 //! on, and also lets a blessing lower a floor by more than its drop.
 //!
 //! `cargo xtask check`, `cargo xtask hw-test` and `cargo xtask compat
-//! --test` refuse to start while either is on ([`on_in`]), since a run of
+//! --test` refuse to start while any is on ([`on_in`]), since a run of
 //! any of them would rewrite what the tests hold the code to; compat's
 //! Tier 1 tests also run with [`VARIABLES`] removed.
 
@@ -20,8 +21,12 @@ pub const UPDATE_GOLDENS: &str = "SPHERECUT_UPDATE_GOLDENS";
 /// schema's; `schema1.spherecut` to `schema4.spherecut` are frozen.
 pub const BLESS_PROJECT: &str = "SPHERECUT_BLESS_PROJECT";
 
+/// Writes `docs/agents.md`'s list of the window's actions from the app's
+/// shortcut map (M5.7).
+pub const BLESS_DOCS: &str = "SPHERECUT_BLESS_DOCS";
+
 /// Every variable that turns a blessing on.
-pub const VARIABLES: [&str; 2] = [UPDATE_GOLDENS, BLESS_PROJECT];
+pub const VARIABLES: [&str; 3] = [UPDATE_GOLDENS, BLESS_PROJECT, BLESS_DOCS];
 
 /// The value that also lets a blessing lower a floor by more than its
 /// drop.
@@ -119,7 +124,11 @@ mod tests {
         );
         assert_eq!(on_in(&env(&[(BLESS_PROJECT, "1")])), [BLESS_PROJECT]);
         assert_eq!(
-            on_in(&env(&[(UPDATE_GOLDENS, LOWER), (BLESS_PROJECT, "1")])),
+            on_in(&env(&[
+                (UPDATE_GOLDENS, LOWER),
+                (BLESS_PROJECT, "1"),
+                (BLESS_DOCS, "1")
+            ])),
             VARIABLES
         );
     }

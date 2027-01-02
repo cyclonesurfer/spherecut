@@ -24,6 +24,7 @@ use spherecut_sphere::grab::{GrabFit, GrabStart};
 use crate::doc::Doc;
 use crate::fine_tune::SeamDragKind;
 use crate::jobs::{Job, Poll};
+use crate::keymap::{Action, Live};
 use crate::notices::{
     LENSES_EAC_PAIR, LENSES_EQUIRECT, LENSES_NO_CAMERA, LENSES_OTHER_TRACKS, Notice, NoticeKind,
     Notices,
@@ -37,6 +38,23 @@ use crate::source::TREAT_AS_EQUIRECT;
 use crate::transport::{self, Scrub};
 use crate::view::{Preset, ViewState, ZOOM_PER_POINT, ZOOM_STEP};
 use crate::viewer::{self, DrawKey, RawDraw, RawKey, ViewerCallback, ViewerSource};
+
+/// A menu item's keys, shown at its right when it has any: an item with
+/// none keeps the label it had before the shortcut map (M5.7), since an
+/// empty shortcut text still joins egui's label of the button.
+trait KeysText {
+    fn keys_text(self, keys: String) -> Self;
+}
+
+impl KeysText for egui::Button<'_> {
+    fn keys_text(self, keys: String) -> Self {
+        if keys.is_empty() {
+            self
+        } else {
+            self.shortcut_text(keys)
+        }
+    }
+}
 
 /// The panes the tiles hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -408,6 +426,9 @@ pub struct AppState {
     pub settings: Settings,
     /// The Settings window is open.
     pub settings_open: bool,
+    /// The Settings window's page, and the Shortcuts page's state (M5.7).
+    pub settings_page: settings::Page,
+    pub shortcuts_page: settings::ShortcutsPage,
     pub cache_override: Option<String>,
     pub snapshot: PlayerSnapshot,
     /// Each stream's info, once it opened.
@@ -467,6 +488,9 @@ pub struct AppState {
     /// one held across another open is dropped
     /// (`AppState::judge_lock_events`).
     lock_events: Vec<(u64, PlayerEvent)>,
+    /// The action a key ran last through the shortcut map, for the tests
+    /// that walk the map.
+    pub last_action: Option<Action>,
     /// The Info pane's report of the open file, with its path: set when
     /// the probe of the file the player holds ends, and dropped with the
     /// file's streams when another file opens or the file closes.
@@ -793,6 +817,8 @@ impl SpherecutApp {
             info: InfoPane::default(),
             settings,
             settings_open: false,
+            settings_page: settings::Page::General,
+            shortcuts_page: settings::ShortcutsPage::default(),
             cache_override,
             snapshot: PlayerSnapshot::default(),
             streams: Vec::new(),
@@ -810,6 +836,7 @@ impl SpherecutApp {
             profile_root: None,
             exposure_on_open: false,
             lock_events: Vec::new(),
+            last_action: None,
             probed: None,
             paired: None,
             stab: crate::stabilize::StabState::default(),
@@ -1735,8 +1762,9 @@ impl AppState {
         egui::MenuBar::new().ui(ui, |ui| {
             let doc = self.reframe.doc.is_some();
             ui.menu_button("File", |ui| {
+                let keys = self.settings.shortcuts.clone();
                 if ui
-                    .add(egui::Button::new("Open…").shortcut_text("Ctrl+O"))
+                    .add(egui::Button::new("Open…").keys_text(keys.text(Action::Open)))
                     .clicked()
                 {
                     self.files.focus = true;
@@ -1749,7 +1777,7 @@ impl AppState {
                 if ui
                     .add_enabled(
                         doc && !saving,
-                        egui::Button::new("Save").shortcut_text("Ctrl+S"),
+                        egui::Button::new("Save").keys_text(keys.text(Action::Save)),
                     )
                     .clicked()
                 {
@@ -1759,7 +1787,7 @@ impl AppState {
                 if ui
                     .add_enabled(
                         doc && !saving,
-                        egui::Button::new("Save as…").shortcut_text("Ctrl+Shift+S"),
+                        egui::Button::new("Save as…").keys_text(keys.text(Action::SaveAs)),
                     )
                     .clicked()
                 {
@@ -1770,22 +1798,37 @@ impl AppState {
                 // followed.
                 let export = doc || self.export.running();
                 if ui
-                    .add_enabled(export, egui::Button::new("Export…").shortcut_text("Ctrl+E"))
+                    .add_enabled(
+                        export,
+                        egui::Button::new("Export…").keys_text(keys.text(Action::Export)),
+                    )
                     .clicked()
                 {
                     self.open_export();
                     ui.close();
                 }
-                if ui.add_enabled(doc, egui::Button::new("Close")).clicked() {
+                if ui
+                    .add_enabled(
+                        doc,
+                        egui::Button::new("Close").keys_text(keys.text(Action::Close)),
+                    )
+                    .clicked()
+                {
                     self.close_project();
                     ui.close();
                 }
                 ui.separator();
-                if ui.button("Settings…").clicked() {
+                if ui
+                    .add(egui::Button::new("Settings…").keys_text(keys.text(Action::Settings)))
+                    .clicked()
+                {
                     self.settings_open = true;
                     ui.close();
                 }
-                if ui.button("Quit").clicked() {
+                if ui
+                    .add(egui::Button::new("Quit").keys_text(keys.text(Action::Quit)))
+                    .clicked()
+                {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -1795,10 +1838,11 @@ impl AppState {
                 // The timeline for one clip too (M5.5); a sequence always
                 // shows it.
                 let mut timeline = self.timeline.shown || self.sequence_mode();
+                let label = self.with_keys("Timeline", Action::ToggleTimeline);
                 if ui
                     .add_enabled(
                         !self.sequence_mode(),
-                        egui::Checkbox::new(&mut timeline, "Timeline"),
+                        egui::Checkbox::new(&mut timeline, label),
                     )
                     .changed()
                 {
@@ -1837,59 +1881,41 @@ impl AppState {
                 ui.separator();
                 let mut aniso = self.view.filter == Filter::Anisotropic;
                 let can = self.gpu.caps.anisotropy;
+                let label = self.with_keys("Anisotropic filtering", Action::Anisotropic);
                 if ui
-                    .add_enabled(
-                        can,
-                        egui::Checkbox::new(&mut aniso, "Anisotropic filtering"),
-                    )
+                    .add_enabled(can, egui::Checkbox::new(&mut aniso, label))
                     .changed()
                 {
-                    self.view.filter = if aniso {
-                        Filter::Anisotropic
-                    } else {
-                        Filter::Isotropic
-                    };
-                    self.settings.anisotropic = aniso;
+                    self.set_anisotropic(aniso);
                 }
-                ui.checkbox(&mut self.settings.overlay, "Overlay (F3)");
+                let label = self.with_keys("Overlay", Action::ToggleOverlay);
+                ui.checkbox(&mut self.settings.overlay, label);
                 // A view of the open pair's lenses, the session's own: no
                 // edit, no notice, and no settings key (M3 plan 13.2).
                 if self.snapshot.lock.is_some() {
-                    ui.checkbox(&mut self.raw_lenses, "Raw lenses");
+                    let label = self.with_keys("Raw lenses", Action::RawLenses);
+                    ui.checkbox(&mut self.raw_lenses, label);
                 }
                 // The proxies setting, whatever the lock (M3 plan 15): the
                 // switch itself is `proxy::tick`'s.
                 let mut proxies = self.settings.proxies == crate::settings::Proxies::WhenPresent;
-                if ui.checkbox(&mut proxies, "Proxies (LRV)").changed() {
-                    self.settings.proxies = if proxies {
-                        crate::settings::Proxies::WhenPresent
-                    } else {
-                        crate::settings::Proxies::Off
-                    };
-                    self.apply_settings();
-                    if proxies {
-                        crate::proxy::ask(self);
-                    }
+                let label = self.with_keys("Proxies (LRV)", Action::Proxies);
+                if ui.checkbox(&mut proxies, label).changed() {
+                    self.toggle_proxies();
                 }
-                let sphere = self.reframe.doc.as_ref().is_some_and(|d| {
-                    matches!(
-                        d.project.the_sequence().output,
-                        spherecut_core::project::Output::Equirect { .. }
-                    )
-                });
+                let sphere = self.sphere_output();
+                let label = self.with_keys("Preview the 360 output", Action::Preview360);
                 ui.add_enabled(
                     sphere,
-                    egui::Checkbox::new(
-                        &mut self.reframe.equirect_preview,
-                        "Preview the 360 output",
-                    ),
+                    egui::Checkbox::new(&mut self.reframe.equirect_preview, label),
                 )
                 .on_disabled_hover_text(
                     "For a 360 output: set it in the Inspector or the export window",
                 );
+                let label = self.with_keys("Loop in to out", Action::ToggleLoop);
                 ui.add_enabled(
                     self.reframe.doc.is_some(),
-                    egui::Checkbox::new(&mut self.reframe.looping, "Loop in to out (Ctrl+L)"),
+                    egui::Checkbox::new(&mut self.reframe.looping, label),
                 );
             });
             ui.menu_button("Help", |ui| {
@@ -1899,7 +1925,10 @@ impl AppState {
                     spherecut_core::brand::VERSION
                 ));
                 ui.separator();
-                ui.label(transport::KEYS_HELP);
+                let help = self.settings.shortcuts.help();
+                egui::ScrollArea::vertical()
+                    .max_height(480.0)
+                    .show(ui, |ui| ui.label(help));
             });
         });
     }
@@ -1917,7 +1946,8 @@ impl AppState {
         if ui
             .add_enabled(
                 undo.is_some(),
-                egui::Button::new(label("Undo", &undo)).shortcut_text("Ctrl+Z"),
+                egui::Button::new(label("Undo", &undo))
+                    .keys_text(self.settings.shortcuts.text(Action::Undo)),
             )
             .clicked()
         {
@@ -1927,7 +1957,8 @@ impl AppState {
         if ui
             .add_enabled(
                 redo.is_some(),
-                egui::Button::new(label("Redo", &redo)).shortcut_text("Ctrl+Shift+Z"),
+                egui::Button::new(label("Redo", &redo))
+                    .keys_text(self.settings.shortcuts.text(Action::Redo)),
             )
             .clicked()
         {
@@ -1943,28 +1974,55 @@ impl AppState {
         let keyed = self.reframe.flat_output().is_some();
         // The source view's cut onto the timeline (M5.6).
         let source = crate::source_view::showing(self);
-        type Item = (&'static str, &'static str, bool, fn(&mut AppState));
-        let items: [Item; 7] = [
+        type Item = (&'static str, Action, bool, fn(&mut AppState));
+        let items: [Item; 8] = [
             (
                 "Key the view",
-                "Alt+K",
+                Action::KeyView,
                 keyed && !source,
                 AppState::key_view,
             ),
-            ("Set in", "I", doc, AppState::set_in),
-            ("Set out", "O", doc, AppState::set_out),
-            ("Insert from the source", ",", source, |s| {
-                crate::insert::put_source(s, true);
-            }),
-            ("Overwrite from the source", ".", source, |s| {
-                crate::insert::put_source(s, false);
-            }),
-            ("Add marker", "M", doc && !source, AppState::add_marker),
-            ("Delete keys", "Delete", selected, AppState::remove_selected),
+            ("Set in", Action::SetIn, doc, AppState::set_in),
+            ("Set out", Action::SetOut, doc, AppState::set_out),
+            (
+                "Insert from the source",
+                Action::InsertFromSource,
+                source,
+                |s| {
+                    crate::insert::put_source(s, true);
+                },
+            ),
+            (
+                "Overwrite from the source",
+                Action::OverwriteFromSource,
+                source,
+                |s| {
+                    crate::insert::put_source(s, false);
+                },
+            ),
+            (
+                "Razor at the playhead",
+                Action::RazorAtPlayhead,
+                doc && !source,
+                crate::timeline_pane::razor_at_playhead,
+            ),
+            (
+                "Add marker",
+                Action::AddMarker,
+                doc && !source,
+                AppState::add_marker,
+            ),
+            (
+                "Delete keys",
+                Action::Delete,
+                selected,
+                AppState::remove_selected,
+            ),
         ];
-        for (text, key, enabled, run) in items {
+        for (text, action, enabled, run) in items {
+            let key = self.settings.shortcuts.text(action);
             if ui
-                .add_enabled(enabled, egui::Button::new(text).shortcut_text(key))
+                .add_enabled(enabled, egui::Button::new(text).keys_text(key))
                 .clicked()
             {
                 run(self);
@@ -1974,15 +2032,10 @@ impl AppState {
         // A camera's pair back to one picture, its lenses shown side by
         // side (M3 plan 18.2), for any media whose source isn't one; and
         // a file shown flat for its metadata alone.
-        let other = self.mistagged()
-            || self
-                .reframe
-                .doc
-                .as_ref()
-                .and_then(Doc::media)
-                .is_some_and(|m| m.source != Source::Equirect {});
+        let other = self.can_treat_as_equirect();
+        let key = self.settings.shortcuts.text(Action::TreatAsEquirect);
         if ui
-            .add_enabled(other, egui::Button::new(TREAT_AS_EQUIRECT))
+            .add_enabled(other, egui::Button::new(TREAT_AS_EQUIRECT).keys_text(key))
             .clicked()
         {
             self.treat_as_equirect();
@@ -2006,178 +2059,274 @@ impl AppState {
         self.reframe.stitch.seam_drag.is_some()
     }
 
-    /// The transport, view and project keys, while no text field has
-    /// focus. egui matches a key without Shift or Alt whether they are
-    /// held or not, so the chords go first. Alt held through a seam drag
-    /// leaves Alt+K, Alt+[ and Alt+] as they are: a key is a key press,
-    /// and a drag presses none.
+    /// The window's keys, while no text field has focus and the
+    /// Shortcuts page isn't taking a chord: each press the shortcut map
+    /// finds an action for where it is live (the source view, the
+    /// timeline shown; M5.7, D124) runs that action. Alt held through a
+    /// seam drag leaves Alt+K, Alt+[ and Alt+] as they are: a key is a key
+    /// press, and a drag presses none.
     fn keys(&mut self, ui: &mut egui::Ui) {
-        if ui.ctx().text_edit_focused() {
+        if ui.ctx().text_edit_focused() || self.shortcuts_page.taking.is_some() {
             return;
         }
-        use egui::{Key, Modifiers};
-        let pressed =
-            |ui: &mut egui::Ui, m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
+        let live = Live {
+            source: crate::source_view::showing(self),
+            timeline: crate::timeline_pane::shown(self),
+            bin: false,
+        };
+        let map = &self.settings.shortcuts;
+        let actions = ui.input_mut(|i| map.take(i, live));
+        for a in actions {
+            self.run(a, ui);
+        }
+    }
+
+    /// Run `action`, as its key or its menu item does. An action of the
+    /// pointer does nothing here.
+    pub(crate) fn run(&mut self, action: Action, ui: &mut egui::Ui) {
+        self.last_action = Some(action);
+        // The view keys do nothing while the view is held (a seam drag).
+        let held = self.view_held();
         let t = ui.input(|i| i.time);
-        let shift = Modifiers::COMMAND | Modifiers::SHIFT;
-        if pressed(ui, shift, Key::Z) || pressed(ui, Modifiers::COMMAND, Key::Y) {
-            self.redo();
-        }
-        if pressed(ui, Modifiers::COMMAND, Key::Z) {
-            self.undo();
-        }
-        if pressed(ui, shift, Key::S) {
-            self.open_save_as();
-        }
-        if pressed(ui, Modifiers::COMMAND, Key::S) {
-            self.save();
-        }
-        if pressed(ui, Modifiers::COMMAND, Key::O) {
-            self.files.focus = true;
-        }
-        if pressed(ui, Modifiers::COMMAND, Key::E) {
-            self.open_export();
-        }
-        if pressed(ui, Modifiers::COMMAND, Key::L) {
-            self.toggle_loop();
-        }
-        if pressed(ui, Modifiers::ALT, Key::K) {
-            self.key_view();
-        }
-        // The source view has no keys or markers: these keys are the
-        // project's (M5.6).
-        let source = crate::source_view::showing(self);
-        if pressed(ui, Modifiers::ALT, Key::OpenBracket) && !source {
-            self.seek_key(false);
-        }
-        if pressed(ui, Modifiers::ALT, Key::CloseBracket) && !source {
-            self.seek_key(true);
-        }
-        // In a sequence, I and O mark the sequence's In and Out (M5.5); in
-        // the source view, the source's (M5.6).
-        if pressed(ui, Modifiers::NONE, Key::I) {
-            self.set_in();
-        }
-        if pressed(ui, Modifiers::NONE, Key::O) {
-            self.set_out();
-        }
-        if pressed(ui, Modifiers::NONE, Key::Backslash) {
-            self.timeline.view = None;
-        }
-        if pressed(ui, Modifiers::NONE, Key::M) && !source {
-            self.add_marker();
-        }
-        // Shift+Delete ripple deletes the timeline's clips selected, Delete
-        // lifts them (M5.5); without clips selected Delete takes the keys.
         let timeline = crate::timeline_pane::shown(self);
         let clips = timeline && !self.timeline.selection.is_empty();
-        if clips
-            && (pressed(ui, Modifiers::SHIFT, Key::Delete)
-                || pressed(ui, Modifiers::SHIFT, Key::Backspace))
-        {
-            crate::timeline_pane::delete(self, true);
-        }
-        if pressed(ui, Modifiers::NONE, Key::Delete) || pressed(ui, Modifiers::NONE, Key::Backspace)
-        {
-            if clips {
-                crate::timeline_pane::delete(self, false);
-            } else {
-                self.remove_selected();
-            }
-        }
-        // Shift+R looks forward, level, before R, the ripple tool, takes
-        // the key (M5.5): egui matches a key without Shift whether it is
-        // held or not.
-        if pressed(ui, Modifiers::SHIFT, Key::R) && !self.view_held() {
-            self.view.reset();
-        }
-        if timeline {
-            for tool in crate::timeline_pane::Tool::ALL {
-                if pressed(ui, Modifiers::NONE, tool.key()) {
-                    self.timeline.tool = tool;
+        match action {
+            Action::PlayPause => self.toggle_play(),
+            Action::ShuttleForward => self.shuttle(crate::shuttle::Press::Forward, ui),
+            Action::ShuttleBack => self.shuttle(crate::shuttle::Press::Back, ui),
+            Action::Stop => self.shuttle(crate::shuttle::Press::Stop, ui),
+            Action::SlowForward => self.shuttle(crate::shuttle::Press::SlowForward, ui),
+            Action::SlowBack => self.shuttle(crate::shuttle::Press::SlowBack, ui),
+            Action::StepForward => self.step(1),
+            Action::StepBack => self.step(-1),
+            Action::JumpForward => self.jump(1),
+            Action::JumpBack => self.jump(-1),
+            Action::GoToStart => {
+                if crate::source_view::showing(self) {
+                    crate::source_view::seek_end(self, false);
+                } else if self.sequence_mode() {
+                    self.seek_sequence(Time::ZERO, SeekMode::Exact);
+                } else {
+                    self.seek(Time::ZERO, SeekMode::Exact);
                 }
             }
-            if pressed(ui, Modifiers::NONE, Key::S) {
-                self.timeline.snapping = !self.timeline.snapping;
+            Action::GoToEnd => self.seek_last(),
+            Action::PrevKey => self.seek_key(false),
+            Action::NextKey => self.seek_key(true),
+            Action::PrevCut => crate::shuttle::seek_cut(self, false),
+            Action::NextCut => crate::shuttle::seek_cut(self, true),
+            Action::ZoomIn | Action::ZoomOut => {
+                // Over the timeline its zoom (M5.5), else the view's.
+                let factor = if action == Action::ZoomIn {
+                    ZOOM_STEP
+                } else {
+                    1.0 / ZOOM_STEP
+                };
+                let pointer = ui.input(|i| i.pointer.hover_pos());
+                if crate::timeline_pane::hovered(self, pointer) {
+                    let step = if action == Action::ZoomIn {
+                        crate::timeline_pane::ZOOM_STEP
+                    } else {
+                        1.0 / crate::timeline_pane::ZOOM_STEP
+                    };
+                    crate::timeline_pane::zoom_keys(self, step, pointer);
+                } else if !held {
+                    self.view.zoom(factor, glam::DVec2::ZERO);
+                }
             }
-        }
-        // R alone no longer resets the view.
-        pressed(ui, Modifiers::NONE, Key::R);
-        if pressed(ui, Modifiers::NONE, Key::Space) || pressed(ui, Modifiers::NONE, Key::K) {
-            self.toggle_play();
-        }
-        if pressed(ui, Modifiers::SHIFT, Key::ArrowRight) {
-            self.jump(1);
-        }
-        if pressed(ui, Modifiers::SHIFT, Key::ArrowLeft) {
-            self.jump(-1);
-        }
-        // In the source view `,` inserts and `.` overwrites its cut at the
-        // timeline's playhead (M5.6); elsewhere they step, as Left and
-        // Right do.
-        if source && pressed(ui, Modifiers::NONE, Key::Comma) {
-            crate::insert::put_source(self, true);
-        }
-        if source && pressed(ui, Modifiers::NONE, Key::Period) {
-            crate::insert::put_source(self, false);
-        }
-        if pressed(ui, Modifiers::NONE, Key::ArrowRight)
-            || pressed(ui, Modifiers::NONE, Key::Period)
-        {
-            self.step(1);
-        }
-        if pressed(ui, Modifiers::NONE, Key::ArrowLeft) || pressed(ui, Modifiers::NONE, Key::Comma)
-        {
-            self.step(-1);
-        }
-        if pressed(ui, Modifiers::NONE, Key::Home) {
-            if source {
-                crate::source_view::seek_end(self, false);
-            } else if self.sequence_mode() {
-                self.seek_sequence(Time::ZERO, SeekMode::Exact);
-            } else {
-                self.seek(Time::ZERO, SeekMode::Exact);
+            Action::PresetRect | Action::PresetFisheye | Action::PresetTinyPlanet => {
+                let preset = match action {
+                    Action::PresetRect => Preset::Rectilinear,
+                    Action::PresetFisheye => Preset::Fisheye,
+                    _ => Preset::TinyPlanet,
+                };
+                if !held {
+                    self.view.switch_to(preset, t);
+                }
             }
-        }
-        if pressed(ui, Modifiers::NONE, Key::End) {
-            self.seek_last();
-        }
-        // The view keys do nothing while the view is held. R (the
-        // timeline's ripple tool since M5.5) was taken above.
-        let held = self.view_held();
-        // + and - zoom the timeline with the pointer over it (M5.5), else
-        // the view.
-        let pointer = ui.input(|i| i.pointer.hover_pos());
-        let over = crate::timeline_pane::hovered(self, pointer);
-        if pressed(ui, Modifiers::NONE, Key::Plus) || pressed(ui, Modifiers::NONE, Key::Equals) {
-            if over {
-                crate::timeline_pane::zoom_keys(self, crate::timeline_pane::ZOOM_STEP, pointer);
-            } else if !held {
-                self.view.zoom(ZOOM_STEP, glam::DVec2::ZERO);
+            Action::ResetView => {
+                if !held {
+                    self.view.reset();
+                }
             }
-        }
-        if pressed(ui, Modifiers::NONE, Key::Minus) {
-            if over {
-                crate::timeline_pane::zoom_keys(
-                    self,
-                    1.0 / crate::timeline_pane::ZOOM_STEP,
-                    pointer,
-                );
-            } else if !held {
-                self.view.zoom(1.0 / ZOOM_STEP, glam::DVec2::ZERO);
+            Action::KeyView => self.key_view(),
+            Action::SetIn => self.set_in(),
+            Action::SetOut => self.set_out(),
+            Action::AddMarker => self.add_marker(),
+            // Delete lifts the timeline's clips selected (M5.5); without
+            // clips selected it takes the keys.
+            Action::Delete => {
+                if clips {
+                    crate::timeline_pane::delete(self, false);
+                } else {
+                    self.remove_selected();
+                }
             }
-        }
-        if pressed(ui, Modifiers::NONE, Key::F3) {
-            self.settings.overlay = !self.settings.overlay;
-        }
-        for (key, preset) in [
-            (Key::Num1, Preset::Rectilinear),
-            (Key::Num2, Preset::Fisheye),
-            (Key::Num3, Preset::TinyPlanet),
-        ] {
-            if pressed(ui, Modifiers::NONE, key) && !held {
-                self.view.switch_to(preset, t);
+            Action::RippleDelete => {
+                if clips {
+                    crate::timeline_pane::delete(self, true);
+                }
             }
+            Action::ToolSelect => self.timeline.tool = crate::timeline_pane::Tool::Select,
+            Action::ToolRazor => self.timeline.tool = crate::timeline_pane::Tool::Razor,
+            Action::ToolRipple => self.timeline.tool = crate::timeline_pane::Tool::Ripple,
+            Action::ToolRoll => self.timeline.tool = crate::timeline_pane::Tool::Roll,
+            Action::ToolSlip => self.timeline.tool = crate::timeline_pane::Tool::Slip,
+            Action::ToolSlide => self.timeline.tool = crate::timeline_pane::Tool::Slide,
+            Action::ToggleSnapping => self.timeline.snapping = !self.timeline.snapping,
+            Action::FitTimeline => self.timeline.view = None,
+            Action::RazorAtPlayhead => crate::timeline_pane::razor_at_playhead(self),
+            Action::InsertFromSource => {
+                crate::insert::put_source(self, true);
+            }
+            Action::OverwriteFromSource => {
+                crate::insert::put_source(self, false);
+            }
+            Action::Open => self.files.focus = true,
+            Action::Save => self.save(),
+            Action::SaveAs => self.open_save_as(),
+            Action::Close => {
+                if self.reframe.doc.is_some() {
+                    self.close_project();
+                }
+            }
+            Action::Export => self.open_export(),
+            Action::Undo => self.undo(),
+            Action::Redo => self.redo(),
+            Action::TreatAsEquirect => {
+                if self.can_treat_as_equirect() {
+                    self.treat_as_equirect();
+                }
+            }
+            Action::Proxies => self.toggle_proxies(),
+            Action::RawLenses => {
+                if self.snapshot.lock.is_some() {
+                    self.raw_lenses = !self.raw_lenses;
+                }
+            }
+            Action::ToggleOverlay => self.settings.overlay = !self.settings.overlay,
+            Action::Settings => self.settings_open = true,
+            Action::Preview360 => {
+                if self.sphere_output() {
+                    self.reframe.equirect_preview = !self.reframe.equirect_preview;
+                }
+            }
+            Action::ToggleLoop => self.toggle_loop(),
+            Action::Anisotropic => {
+                if self.gpu.caps.anisotropy {
+                    self.set_anisotropic(self.view.filter != Filter::Anisotropic);
+                }
+            }
+            Action::ToggleTimeline => {
+                if !self.sequence_mode() {
+                    self.timeline.shown = !self.timeline.shown;
+                }
+            }
+            Action::Quit => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            // The bin takes its own keys where it is drawn; the rest are
+            // the pointer's.
+            Action::BinUnselect
+            | Action::Scrub
+            | Action::LookAround
+            | Action::Morph
+            | Action::CurveHandles
+            | Action::AloneDrag
+            | Action::StripHandles
+            | Action::TrackSwitches
+            | Action::TimelineView
+            | Action::BinAdd
+            | Action::BinRemove
+            | Action::BinSearch
+            | Action::BinCheck
+            | Action::BinSelect
+            | Action::OpenInSource
+            | Action::ViewerSwitch
+            | Action::SourceMarks
+            | Action::DropOnTimeline
+            | Action::TargetTracks
+            | Action::OpenRecent
+            | Action::ForgetMissing
+            | Action::ReplaceFile
+            | Action::InfoFiles
+            | Action::DoctorPane
+            | Action::StitchIt
+            | Action::SwapLenses
+            | Action::TableGeometry
+            | Action::AdvancedSwitches
+            | Action::LensNumbers
+            | Action::SeamWidthDistance
+            | Action::TreatMistagged
+            | Action::SeamTurn
+            | Action::SeamDistance
+            | Action::MeasureSeam
+            | Action::EstimateDistance
+            | Action::ApplyProfile
+            | Action::SaveProfile
+            | Action::UseProfileForCamera
+            | Action::OpenWithDefaultProfile
+            | Action::ExposureMode
+            | Action::ExposureAnalyse
+            | Action::Caps
+            | Action::OpenMaster
+            | Action::SeamView
+            | Action::ProfileNoticeUndo
+            | Action::SphereOverview
+            | Action::Layout
+            | Action::Help => {}
+        }
+    }
+
+    /// `words` with `action`'s chords after them, as a menu's check box
+    /// shows them.
+    pub(crate) fn with_keys(&self, words: &str, action: Action) -> String {
+        self.settings.shortcuts.hint(words, action)
+    }
+
+    /// Whether Edit ▸ Treat as equirect applies: a camera's pair, or a
+    /// file shown flat for its metadata alone.
+    fn can_treat_as_equirect(&self) -> bool {
+        self.mistagged()
+            || self
+                .reframe
+                .doc
+                .as_ref()
+                .and_then(Doc::media)
+                .is_some_and(|m| m.source != Source::Equirect {})
+    }
+
+    /// Whether the project's output is a 360 one, which the equirect
+    /// preview shows.
+    fn sphere_output(&self) -> bool {
+        self.reframe.doc.as_ref().is_some_and(|d| {
+            matches!(
+                d.project.the_sequence().output,
+                spherecut_core::project::Output::Equirect { .. }
+            )
+        })
+    }
+
+    /// The anisotropic filter on or off, and kept in the settings.
+    fn set_anisotropic(&mut self, on: bool) {
+        self.view.filter = if on {
+            Filter::Anisotropic
+        } else {
+            Filter::Isotropic
+        };
+        self.settings.anisotropic = on;
+    }
+
+    /// The proxies setting turned over, as View ▸ Proxies (LRV) turns it:
+    /// turned on, what the lookup found of the file's LRV is said.
+    fn toggle_proxies(&mut self) {
+        let on = self.settings.proxies != crate::settings::Proxies::WhenPresent;
+        self.settings.proxies = if on {
+            crate::settings::Proxies::WhenPresent
+        } else {
+            crate::settings::Proxies::Off
+        };
+        self.apply_settings();
+        if on {
+            crate::proxy::ask(self);
         }
     }
 

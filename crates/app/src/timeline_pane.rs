@@ -33,6 +33,7 @@ use spherecut_media::backend::SeekMode;
 use spherecut_media::doctor::Severity;
 
 use crate::app::{AppState, escaped};
+use crate::keymap::Action;
 use crate::notices::{Notice, NoticeKind};
 use crate::proto::tick_step;
 
@@ -186,14 +187,15 @@ impl Tool {
         }
     }
 
-    pub fn key(self) -> egui::Key {
+    /// The shortcut map's action that picks it (M5.7).
+    pub fn action(self) -> Action {
         match self {
-            Tool::Select => egui::Key::V,
-            Tool::Razor => egui::Key::B,
-            Tool::Ripple => egui::Key::R,
-            Tool::Roll => egui::Key::N,
-            Tool::Slip => egui::Key::Y,
-            Tool::Slide => egui::Key::U,
+            Tool::Select => Action::ToolSelect,
+            Tool::Razor => Action::ToolRazor,
+            Tool::Ripple => Action::ToolRipple,
+            Tool::Roll => Action::ToolRoll,
+            Tool::Slip => Action::ToolSlip,
+            Tool::Slide => Action::ToolSlide,
         }
     }
 }
@@ -598,10 +600,13 @@ pub fn timeline_ui(s: &mut AppState, ui: &mut egui::Ui) {
 fn toolbar_ui(s: &mut AppState, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         for tool in Tool::ALL {
-            let key = format!("{:?}", tool.key());
+            let hint = s
+                .settings
+                .shortcuts
+                .hint(&format!("{} tool", tool.label()), tool.action());
             if ui
                 .selectable_label(s.timeline.tool == tool, tool.label())
-                .on_hover_text(format!("{} tool ({key})", tool.label()))
+                .on_hover_text(hint)
                 .clicked()
             {
                 s.timeline.tool = tool;
@@ -610,14 +615,21 @@ fn toolbar_ui(s: &mut AppState, ui: &mut egui::Ui) {
         ui.separator();
         if ui
             .selectable_label(s.timeline.snapping, "Snap")
-            .on_hover_text("Snap to cuts, the playhead, In and Out (S)")
+            .on_hover_text(s.settings.shortcuts.hint(
+                "Snap to cuts, the playhead, In and Out",
+                Action::ToggleSnapping,
+            ))
             .clicked()
         {
             s.timeline.snapping = !s.timeline.snapping;
         }
         if ui
             .button("Fit")
-            .on_hover_text("The whole sequence (\\)")
+            .on_hover_text(
+                s.settings
+                    .shortcuts
+                    .hint("The whole sequence", Action::FitTimeline),
+            )
             .clicked()
         {
             s.timeline.view = None;
@@ -979,6 +991,41 @@ pub fn razor(s: &mut AppState, at: Time, track: TrackId) {
         Ok(_) => s.notices.push(
             Notice::new(NoticeKind::Edit, Severity::Info, "Razor: nothing cut")
                 .impact("there is no clip under the razor there, only a cut, an end or a gap"),
+        ),
+        Err(e) => refused(s, "Razor", &e.message),
+    }
+}
+
+/// Ctrl+K (M5.7): every unlocked track cut at the frame under the
+/// playhead, one step, as the razor cuts one track; words when nothing
+/// is there to cut.
+pub fn razor_at_playhead(s: &mut AppState) {
+    if crate::source_view::showing(s) {
+        return;
+    }
+    let Some(doc) = &s.reframe.doc else {
+        return;
+    };
+    let sequence = doc.project.the_sequence();
+    let at = playhead(s);
+    let at = sequence
+        .rate
+        .time_to_frame(at, Rounding::Floor)
+        .and_then(|n| sequence.rate.frame_to_time(n))
+        .unwrap_or(at);
+    let tracks: Vec<TrackId> = sequence
+        .tracks
+        .iter()
+        .filter(|t| !t.locked)
+        .map(|t| t.id)
+        .collect();
+    match ops::razor(&doc.project, at, &tracks) {
+        Ok(planned) if !planned.edits.is_empty() => {
+            s.edit("Razor", &planned.edits);
+        }
+        Ok(_) => s.notices.push(
+            Notice::new(NoticeKind::Edit, Severity::Info, "Razor: nothing cut")
+                .impact("there is no clip under the playhead, only a cut, an end or a gap"),
         ),
         Err(e) => refused(s, "Razor", &e.message),
     }

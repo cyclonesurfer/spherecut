@@ -814,51 +814,62 @@ applying one would mean opening that folder whether or not a root
 holds it; the folder's name has the camera's serial, which the summary
 never gives.
 
-**The window's actions that aren't edits**, and what an agent does
-instead:
+**The window's actions**, and what an agent does instead. The list is
+generated from the window's shortcut map (`spherecut_app::keymap`, M5.7):
+every action is there, with its keys as they are by default (File ▸
+Settings… ▸ Shortcuts remaps them), and the app's test
+`the_agents_doc_lists_every_action` fails when the list and the map
+differ (`SPHERECUT_BLESS_DOCS=1 cargo test -p spherecut-app --lib keymap`
+writes it again). Actions in one row share what an agent does.
 
+<!-- generated from spherecut_app::keymap::Action -->
 | In the window | An agent |
 |---|---|
-| Play, pause, scrub, step a frame | `look` at the time (with `project`, the render's) |
-| Jump a second (Shift+arrows), to the start or end (Home, End), to the previous or next key (Alt+[ and Alt+]) | `look` at that time; `project` with `part: "view"` lists the keys' times |
-| Drag the viewer to look around | `look` with a `view`; to keep it, `edit` with `add_key`, `set_key` or `set_view_path` |
-| Zoom (scroll, + and −), the lens presets (1, 2, 3, the transport's lens buttons, Morph to), reset the view (Shift+R; R alone was it before M5.5) | `look` with a view's `fov` and `projection` (the default view for a reset); to keep it, `edit` with a key on the `fov` or `projection` track |
+| Play or pause (`Space`); Play forward, twice as fast at each press up to 8x; with the stop key held, a frame on, or ¼x while both are held (`L`); Play backward, twice as fast at each press up to 8x; with the stop key held, a frame back, or ¼x backward while both are held (`J`); Stop, the rate back to 1x (`K`); Play forward at ½x (`Shift+L`); Play backward at ½x (`Shift+J`); A frame on (`Right`, `.`); A frame back (`Left`, `,`); Scrub: a drag of the scrub bar, the strip, the timeline's ruler or the source bar, heard as it moves | `look` at the time (with `project`, the render's) |
+| A second on (`Shift+Right`); A second back (`Shift+Left`); The first frame (`Home`); The last frame (`End`); The key before (`Alt+[`); The key after (`Alt+]`) | `look` at that time; `project` with `part: "view"` lists the keys' times |
+| The cut before: a clip's edge on any track, the clip's In for one clip, the source's In or start in the source view (`Up`); The cut after: a clip's edge on any track, the clip's Out for one clip, the source's Out or end in the source view (`Down`) | `look` at that time; `project` with `part: "sequence"` lists the clips' times |
+| A drag of the viewer: look around (level; with Ctrl, free) | `look` with a `view`; to keep it, `edit` with `add_key`, `set_key` or `set_view_path` |
+| Zoom in (or scroll over the viewer); over the timeline, its zoom (`+`, `=`); Zoom out; over the timeline, its zoom (`-`); The Rect lens (or the transport's lens button) (`1`); The Fisheye lens (`2`); The Tiny planet lens (`3`); View ▸ Morph and Morph to; Look forward, level (R alone was it before M5.5) (`Shift+R`) | `look` with a view's `fov` and `projection` (the default view for a reset); to keep it, `edit` with a key on the `fov` or `projection` track |
 | The curve editor's handles | `edit` with `set_key` and its `ease` |
-| The timeline's tools (M5.5): the select tool's move and edge trim (V), the razor (B), ripple trim (R), roll (N), slip (Y) and slide (U), each a drag or a click in the timeline pane, Alt for the clip alone; Delete (lift) and Shift+Delete (ripple delete) of the clips selected; in a sequence, the strip's In and Out handles (a trim of the focused clip's head or tail, linked, not rippling) | `edit` with the operation of the same name (`move_clips`, `trim` with or without `ripple`, `razor`, `roll`, `slip`, `slide`, `lift`, `ripple_delete`), `linked` false for Alt: the window plans each gesture with the same core operation |
-| The timeline's track switches: a name's double click (rename), M (mute), L (lock) | `edit` with `set_track` |
-| The timeline's view: zoom (Ctrl and the wheel, + and − over it), pan (the wheel, Shift and the wheel), fit (\\), snapping (S), the clips selected, the tracks' scroll (the wheel over their names), and I and O or Edit ▸ Set in and Set out in a sequence (the window's In and Out, not saved) | None: they change no project |
-| The media bin (M5.6): Add (the Files pane's Add button, a drag of a Files row onto the bin, files dropped on the window) and Remove from bin | `edit` with `add_media` (its `path`) and `remove_media`; a media a clip uses isn't removed (`in_use`), as the bin refuses it |
-| The bin's search, Check files, the selection the Info pane follows, and a double click that opens a media in the source view; the viewer's Timeline and Source switch; the source view's play, steps, scrub and its own I and O (M5.6) | None: they change no project; `probe` for the Info pane's words, `look` at the media's file for its frames |
-| `,` (insert) and `.` (overwrite) in the source view, and a bin row or the source bar's "Drag to timeline" handle dropped on the timeline (an overwrite, Ctrl for an insert), on the tracks whose T switch is on (M5.6) | `edit` with `insert` or `overwrite`: the `media`, the source's In to Out as `source`, the playhead or the drop point as `at`, the targeted video track as `track`, and the targeted audio track as `audio` when the media has sound; the window plans each with the same core operation, the new clip's view a new project's as `insert`'s is without `view` |
-| The timeline's T switches, which tracks `,`, `.` and a drop put clips on (M5.6) | None: an agent names the tracks in each `insert` or `overwrite` |
-| File ▸ Open Recent and its Forget missing files (M5.6) | None: they change no project; an agent names the file |
-| Open, Save, Save As, Close | `project` (`create` for a new one); every `edit` and `undo` saves |
-| Replace an existing file (Save As's and Export's "Replace it?") | None: an agent's new file never replaces one (`output_exists`); it gives another name |
-| Undo, Redo | `undo` (with `redo`), on an agent's steps |
-| Export | `render`, then `job` |
+| Key the view at the frame (`Alt+K`) | `edit` with `add_key` at the time, or `set_key` of the key there |
+| In at the frame: the clip's for one clip, else the sequence's or the source's (`I`); Out at the frame's end (`O`) | `edit` with `set_trim` for one clip; none in a sequence or the source view, whose In and Out are the window's and not saved |
+| A marker at the frame (`M`) | `edit` with `add_marker` |
+| Delete: lift the timeline's clips selected, else the keys selected (`Delete`, `Backspace`) | `edit` with `lift` of the clips selected, else `remove_key` of the keys selected or `remove_marker` of the marker |
+| The select tool: a drag moves clips or trims an edge (`V`); The razor tool: a click cuts there (`B`); The ripple tool: a drag trims an edge and moves what follows (`R`); The roll tool: a drag moves a cut (`N`); The slip tool: a drag moves the source under a clip (`Y`); The slide tool: a drag moves a clip between its neighbours (`U`); Alt with a tool's drag or click: the clip alone, not its linked partner; Ripple delete the clips selected (`Shift+Delete`, `Shift+Backspace`); In a sequence, the strip's In and Out handles: a trim of the focused clip's head or tail, linked, not rippling | `edit` with the operation of the same name (`move_clips`, `trim` with or without `ripple`, `razor`, `roll`, `slip`, `slide`, `lift`, `ripple_delete`), `linked` false for Alt: the window plans each gesture with the same core operation |
+| Cut every track at the playhead (`Ctrl+K`) | `edit` with `razor` at the playhead's time, its `tracks` left out (every track; a locked one is left alone) |
+| A track's switches: its name double-clicked (rename), M (mute), L (lock) | `edit` with `set_track` |
+| The whole sequence in the timeline (`\`); Snapping on or off (`S`); The timeline's zoom (Ctrl and the wheel), pan (the wheel, Shift and the wheel), the clips selected and the tracks' scroll (the wheel over their names) | None: they change no project |
+| Add to the bin: the Files pane's Add button, a drag of a Files row onto the bin, files dropped on the window; The bin's Remove from bin | `edit` with `add_media` (its `path`) and `remove_media`; a media a clip uses isn't removed (`in_use`), as the bin refuses it |
+| The bin's search; The bin's Check files; A bin row clicked: the media the Info pane shows; Unselect the bin's row (with the pointer over the bin, or its Unselect) (`Escape`); A bin row double-clicked: the media in the source view | None: they change no project; `probe` for the Info pane's words, `look` at the media's file for its frames |
+| The viewer's Timeline and Source switch; In the source view, its scrub bar and the transport's keys, I and O: the source's own playhead, In and Out | None: they change no project; `probe` for the Info pane's words, `look` at the media's file for its frames |
+| Insert the source's In to Out at the timeline's playhead, on the targeted tracks (`,`); Overwrite with the source's In to Out at the timeline's playhead (`.`); A bin row or the source bar's Drag to timeline handle dropped on the tracks: an overwrite, with Ctrl an insert | `edit` with `insert` or `overwrite`: the `media`, the source's In to Out as `source`, the playhead or the drop point as `at`, the targeted video track as `track`, and the targeted audio track as `audio` when the media has sound; the window plans each with the same core operation, the new clip's view a new project's as `insert`'s is without `view` |
+| The timeline's T switches: the tracks `,`, `.` and a drop put clips on | None: an agent names the tracks in each `insert` or `overwrite` |
+| File ▸ Open Recent; File ▸ Open Recent ▸ Forget missing files | None: they change no project; an agent names the file |
+| Open: the Files pane (`Ctrl+O`); Save (`Ctrl+S`); Save as (`Ctrl+Shift+S`); Close the project (File ▸ Close) | `project` (`create` for a new one); every `edit` and `undo` saves |
+| Replace an existing file: Save As's and Export's "Replace it?" | None: an agent's new file never replaces one (`output_exists`); it gives another name |
+| Undo (`Ctrl+Z`); Redo (`Ctrl+Shift+Z`, `Ctrl+Y`) | `undo` (with `redo`), on an agent's steps |
+| Export (`Ctrl+E`) | `render`, then `job` |
 | The Info and Files panes | `probe` |
 | The Doctor pane | `doctor` |
-| The window's edits of a camera's media (M3.10): "Stitch it" (the notice's button), "Treat as equirect" (the Edit menu), and in the Stitch pane Swap lenses, the table's geometry (its button, or the notice's "Use it"), Advanced's switches (the canvas map, the stored angles' Euler axes, order, signs and roll offset, the turn axis, the translation, upright, the generation and the V6 reading; its binding is Swap lenses), a lens's numbers, the seam width and the distance | `edit` with `set_source`: `{"kind": "camera"}` for Stitch it, `{"kind": "equirect"}` for Treat as equirect, and the `dual_fisheye` source sent whole with its `geometry` changed for Swap lenses (the other `binding`, and a stored exposure match turned with it, since `gains` are kept by lens of the calibration: `fixed`'s two `rgb` exchanged, every number of `auto`'s `log_ratio` negated), the table's geometry and each of Advanced's switches (that one convention changed; for Swap lenses and Advanced's switches the window also sets the geometry's `status` to `user` and an `evidence` that names the change, "… in the Stitch pane, over the geometry stored before (…)"); `set_stitch` with the whole `tune` for a lens's numbers, the seam width (twice `feather_deg`) and the distance (`q_per_m`, 1 over the metres) |
+| "Stitch it", the notice's button on a camera's pair (M3.10); Edit ▸ Treat as equirect; The Stitch pane's Swap lenses; The table's geometry: the Stitch pane's button, or the notice's "Use it"; The Stitch pane's Advanced switches: the canvas map, the stored angles' Euler axes, order, signs and roll offset, the turn axis, the translation, upright, the generation and the V6 reading (its binding is Swap lenses); The Stitch pane's numbers of a lens; The Stitch pane's seam width and distance | `edit` with `set_source`: `{"kind": "camera"}` for Stitch it, `{"kind": "equirect"}` for Treat as equirect, and the `dual_fisheye` source sent whole with its `geometry` changed for Swap lenses (the other `binding`, and a stored exposure match turned with it, since `gains` are kept by lens of the calibration: `fixed`'s two `rgb` exchanged, every number of `auto`'s `log_ratio` negated), the table's geometry and each of Advanced's switches (that one convention changed; for Swap lenses and Advanced's switches the window also sets the geometry's `status` to `user` and an `evidence` that names the change, "… in the Stitch pane, over the geometry stored before (…)"); `set_stitch` with the whole `tune` for a lens's numbers, the seam width (twice `feather_deg`) and the distance (`q_per_m`, 1 over the metres) |
 | "Treat as equirect" (the Edit menu or the notice's button) on a file of one picture whose metadata names another projection (M3.19) | `project` with `create`, which takes such a file as an equirect with a `not_equirect` warning |
-| Alt-drag in the viewer near the seam, which turns lens B (M3.13) | `edit` with `set_stitch` and the whole `tune`, lens B's `ypr_deg` (`lenses[1]`) changed |
-| Shift+Alt with a vertical drag near the seam, which changes the distance | `set_stitch` with the whole `tune`, its `q_per_m` changed |
+| Alt and a drag in the viewer near the seam: lens B turned (M3.13) | `edit` with `set_stitch` and the whole `tune`, lens B's `ypr_deg` (`lenses[1]`) changed |
+| Shift, Alt and a vertical drag near the seam: the distance | `set_stitch` with the whole `tune`, its `q_per_m` changed |
 | The Stitch pane's Measure seam | `look` with `mode: "seam"`: its `seams` give the numbers and the hint |
 | The Stitch pane's Estimate distance | No one tool: `look` with `mode: "seam"`, then `set_stitch` with the whole `tune` and `q_per_m` stepped, looking again while a0 ("scale or distance", whose hint's `field` is `q_per_m`, with no `change`) falls; or the window |
-| In the Stitch pane, the Profile line: Apply… (M3.16) | `edit` with `apply_profile` and the stitch profile's path beneath a read root |
-| The Profile line's Save profile as… and Use for this camera | None: they write the camera's stitch folder, not a project |
-| A camera's file opened as a new project with its camera's default stitch profile | None: `project` with `create` applies no profile; `edit` with `apply_profile` after it |
+| The Stitch pane's Profile line: Apply… (M3.16) | `edit` with `apply_profile` and the stitch profile's path beneath a read root |
+| The Profile line's Save profile as…; The Profile line's Use for this camera | None: they write the camera's stitch folder, not a project |
+| A camera's file opened as a new project, with its camera's default stitch profile | None: `project` with `create` applies no profile; `edit` with `apply_profile` after it |
 | The Stitch pane's Exposure line: Off, Fixed, Match now, Auto (M3.15) | `edit` with `set_stitch` and `gains` (Off, a whole Fixed, or a whole Auto track) |
 | The Exposure line's Analyse, the rerun after a quiet second, and a new camera project's analysis | `edit` with `set_stitch`'s `gains` `{"mode": "auto"}` alone in a server, which starts a `job`; `job` waits for it or cancels it (Cancel); `spherecut call` refuses the form; `project` with `create` keeps the gains `off` |
-| The Inspector's Caps section: no cap, a fill or a PNG for the nadir and the zenith, and its numbers (D76); the CapPatch notice names a pole whose PNG can't be drawn | `edit` with `set_caps`, its `caps` whole, with the project closed in the window |
+| The Inspector's Caps section: no cap, a fill or a PNG for the nadir and the zenith, and its numbers (D76) | `edit` with `set_caps`, its `caps` whole, with the project closed in the window |
 | View ▸ Proxies (LRV), Settings' "Play the LRV when present" and a notice's "Play the LRV" (M3.14) | None: they choose the file the viewer plays and change no project; agents' tools read the master |
 | "Open the master", on an LRV opened alone (M3.14, D80) | `probe` the LRV: its `companion` is the master, when it is beneath the roots, and `verified` or not; then `look` at the master, or `project` with `create` of it |
 | View ▸ Raw lenses (M3.10) | `look` at the media's file with `mode: "raw"` |
 | The Stitch pane's seam view: Weights, Seam difference (M3.10) | `look` with `mode: "seam"`, whose A-B tiles are the difference; no tool shows the weights |
 | Undo on the notice of a camera's default stitch profile (M3.16) | None: the step is the user's (`not_top`); `edit` with `set_stitch` changes the tune |
-| The overlay (F3), Settings (anisotropic filtering among them), the sphere overview, the equirect preview, loop (Ctrl+L), the panes' layout, Help, Quit | None: they change no project and no file |
-
-Each milestone's review checks this list against the window until M5's
-shortcut map lets a test do it (PLAN).
+| The overlay (`F3`); Settings, with the Shortcuts page (File ▸ Settings…); The sphere overview (the Sphere pane); The equirect preview (View ▸ Preview the 360 output); Loop In to Out (`Ctrl+L`); View ▸ Anisotropic filtering; View ▸ Timeline, for one clip; The panes' layout: their tabs and dividers dragged; The Help menu, which lists the keys; Quit (File ▸ Quit) | None: they change no project and no file |
+<!-- end of the generated list -->
 
 ## Errors
 

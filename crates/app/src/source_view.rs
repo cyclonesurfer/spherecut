@@ -41,6 +41,7 @@ use spherecut_sphere::rig::Rig;
 
 use crate::app::AppState;
 use crate::jobs::{Job, Threads};
+use crate::keymap::Action;
 use crate::transport::{Scrub, format_time};
 use crate::view::ViewState;
 use crate::viewer::{DrawKey, ViewerSource};
@@ -575,6 +576,11 @@ pub(crate) fn picture(
     }
 }
 
+/// Whether the source plays, or will once its seek lands.
+pub fn wants_play(s: &AppState) -> bool {
+    s.source.plays()
+}
+
 /// Play or pause the source.
 pub fn toggle_play(s: &mut AppState) {
     let (Some(p), Some(o)) = (&s.source.player, &s.source.showing) else {
@@ -723,21 +729,29 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
         let label = if playing { "Pause" } else { "Play" };
         if ui
             .button(label)
-            .on_hover_text("Play or pause the source (Space, K)")
+            .on_hover_text(
+                s.settings
+                    .shortcuts
+                    .hint("Play or pause the source", Action::PlayPause),
+            )
             .clicked()
         {
             toggle_play(s);
         }
         if ui
             .button("Prev")
-            .on_hover_text("Previous frame (Left)")
+            .on_hover_text(
+                s.settings
+                    .shortcuts
+                    .hint("Previous frame", Action::StepBack),
+            )
             .clicked()
         {
             step(s, -1);
         }
         if ui
             .button("Next")
-            .on_hover_text("Next frame (Right)")
+            .on_hover_text(s.settings.shortcuts.hint("Next frame", Action::StepForward))
             .clicked()
         {
             step(s, 1);

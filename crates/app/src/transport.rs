@@ -7,24 +7,8 @@ use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_playback::Player;
 
 use crate::app::AppState;
+use crate::keymap::Action;
 use crate::view::Preset;
-
-/// The keys, for the Help menu.
-pub const KEYS_HELP: &str = "Space or K: play or pause\n\
-    Right or .: next frame;  Left or ,: previous frame\n\
-    In the source view: , insert and . overwrite In to Out at the timeline's playhead\n\
-    Shift+Right and Shift+Left: a second on or back\n\
-    Home and End: the first and last frames\n\
-    Drag: look around (level; with Ctrl, free)\n\
-    Scroll or Ctrl+scroll: zoom about the pointer;  + and -: zoom\n\
-    1, 2, 3: Rect, Fisheye, Tiny planet\n\
-    Shift+R: look forward, level;  F3: the overlay\n\
-    Alt+K: key the view;  Alt+[ and Alt+]: the key before or after\n\
-    I and O: in and out at the frame;  M: a marker;  Delete: the keys selected\n\
-    Ctrl+L: loop in to out;  Ctrl+Z, Ctrl+Shift+Z or Ctrl+Y: undo, redo\n\
-    Ctrl+O: open;  Ctrl+S: save;  Ctrl+Shift+S: save as\n\
-    Timeline: V select, B razor, R ripple, N roll, Y slip, U slide;  S: snapping\n\
-    Delete: lift the clips selected;  Shift+Delete: ripple delete;  \\: fit";
 
 /// How long the pointer rests on the scrub bar before the frame under it
 /// is sought exactly.
@@ -189,21 +173,29 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
         };
         if ui
             .button(label)
-            .on_hover_text("Play or pause (Space, K)")
+            .on_hover_text(
+                s.settings
+                    .shortcuts
+                    .hint("Play or pause", Action::PlayPause),
+            )
             .clicked()
         {
             s.toggle_play();
         }
         if ui
             .button("Prev")
-            .on_hover_text("Previous frame (Left)")
+            .on_hover_text(
+                s.settings
+                    .shortcuts
+                    .hint("Previous frame", Action::StepBack),
+            )
             .clicked()
         {
             s.step(-1);
         }
         if ui
             .button("Next")
-            .on_hover_text("Next frame (Right)")
+            .on_hover_text(s.settings.shortcuts.hint("Next frame", Action::StepForward))
             .clicked()
         {
             s.step(1);
@@ -261,7 +253,11 @@ fn view_row(s: &mut AppState, ui: &mut egui::Ui) {
         ));
         if ui
             .button("Reset")
-            .on_hover_text("Look forward, level (Shift+R)")
+            .on_hover_text(
+                s.settings
+                    .shortcuts
+                    .hint("Look forward, level", Action::ResetView),
+            )
             .clicked()
         {
             s.view.reset();

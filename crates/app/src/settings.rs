@@ -17,6 +17,7 @@ use spherecut_playback::{CacheBudget, DecoderPreference, PlayerConfig};
 use spherecut_render::Filter;
 
 use crate::app::AppState;
+use crate::keymap::{Action, Chord, Keymap, Section};
 
 /// The A/V offset the window allows, either way, in milliseconds.
 pub const AV_OFFSET_MAX: i32 = 500;
@@ -105,6 +106,9 @@ pub struct Settings {
     /// File ▸ Open Recent's projects and media, newest first, at most
     /// [`crate::recent::CAP`] (M5.6).
     pub recent: Vec<PathBuf>,
+    /// The shortcut map (M5.7, D124), stored as the actions whose chords
+    /// differ from their defaults ([`Keymap`]).
+    pub shortcuts: Keymap,
 }
 
 impl Default for Settings {
@@ -120,6 +124,7 @@ impl Default for Settings {
             av_offset_ms: config.av_offset_ms,
             proxies: Proxies::WhenPresent,
             recent: Vec::new(),
+            shortcuts: Keymap::default(),
         }
     }
 }
@@ -161,7 +166,28 @@ impl Settings {
     }
 }
 
-/// The Settings window, while it is open.
+/// The Settings window's pages.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Page {
+    #[default]
+    General,
+    /// The shortcut map (M5.7, D124).
+    Shortcuts,
+}
+
+/// The Shortcuts page's state: the action whose next chord is being
+/// taken, and the last refusal's words.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShortcutsPage {
+    /// The action the next key pressed is bound to; the window's keys
+    /// run nothing meanwhile.
+    pub taking: Option<Action>,
+    /// Why the last chord wasn't bound.
+    pub refused: Option<String>,
+}
+
+/// The Settings window, while it is open: the general page, or the
+/// Shortcuts page.
 pub fn window(s: &mut AppState, ctx: &egui::Context) {
     let mut open = s.settings_open;
     let mut changed = false;
@@ -170,24 +196,141 @@ pub fn window(s: &mut AppState, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
-            egui::Grid::new("settings")
-                .num_columns(2)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| changed |= rows(s, ui));
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut s.settings_page, Page::General, "General");
+                ui.selectable_value(&mut s.settings_page, Page::Shortcuts, "Shortcuts");
+            });
             ui.separator();
-            if ui.button("Restore defaults").clicked() {
-                restore_defaults(s);
-                changed = true;
+            match s.settings_page {
+                Page::General => {
+                    egui::Grid::new("settings")
+                        .num_columns(2)
+                        .spacing([12.0, 8.0])
+                        .show(ui, |ui| changed |= rows(s, ui));
+                    ui.separator();
+                    if ui.button("Restore defaults").clicked() {
+                        restore_defaults(s);
+                        changed = true;
+                    }
+                }
+                Page::Shortcuts => shortcuts_ui(s, ui),
             }
         });
     s.settings_open = open;
+    if !open || s.settings_page != Page::Shortcuts {
+        s.shortcuts_page.taking = None;
+    }
     if changed {
         s.apply_settings();
     }
 }
 
+/// The Shortcuts page (M5.7, D124): each keyable action by its section,
+/// its chords (a click on one takes it off), "Add" to bind the next key
+/// pressed, a refusal's words, and a reset to the defaults.
+fn shortcuts_ui(s: &mut AppState, ui: &mut egui::Ui) {
+    if let Some(action) = s.shortcuts_page.taking {
+        take_chord(s, ui, action);
+    }
+    ui.label("A click on a key takes it off; Add binds the next key pressed (Escape to stop).");
+    match &s.shortcuts_page.refused {
+        Some(why) => {
+            ui.colored_label(ui.visuals().warn_fg_color, why);
+        }
+        None => {
+            ui.label("");
+        }
+    }
+    egui::ScrollArea::vertical()
+        .max_height(420.0)
+        .show(ui, |ui| {
+            egui::Grid::new("shortcuts")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .striped(true)
+                .show(ui, |ui| {
+                    for section in Section::ALL {
+                        let actions: Vec<Action> = Action::ALL
+                            .iter()
+                            .copied()
+                            .filter(|a| a.info().section == section && a.info().keyable())
+                            .collect();
+                        if actions.is_empty() {
+                            continue;
+                        }
+                        ui.strong(section.title());
+                        ui.end_row();
+                        for a in actions {
+                            shortcut_row(s, ui, a);
+                            ui.end_row();
+                        }
+                    }
+                });
+        });
+    ui.separator();
+    if ui.button("Restore default shortcuts").clicked() {
+        s.settings.shortcuts.reset();
+        s.shortcuts_page = ShortcutsPage::default();
+    }
+}
+
+/// One action's row: its words, its chords and Add.
+fn shortcut_row(s: &mut AppState, ui: &mut egui::Ui, a: Action) {
+    ui.label(a.info().describe);
+    ui.horizontal(|ui| {
+        let chords: Vec<Chord> = s.settings.shortcuts.chords(a).to_vec();
+        for c in chords {
+            if ui
+                .button(c.to_string())
+                .on_hover_text("Take this key off")
+                .clicked()
+            {
+                s.settings.shortcuts.remove(a, c);
+                s.shortcuts_page.refused = None;
+            }
+        }
+        let taking = s.shortcuts_page.taking == Some(a);
+        let label = if taking { "Press a key…" } else { "Add" };
+        if ui.selectable_label(taking, label).clicked() {
+            s.shortcuts_page.taking = (!taking).then_some(a);
+            s.shortcuts_page.refused = None;
+        }
+    });
+}
+
+/// The next key pressed, bound to `action`, or refused in words; Escape
+/// alone stops taking. A modifier's own press isn't a key egui reports,
+/// so a chord is taken whole.
+fn take_chord(s: &mut AppState, ui: &mut egui::Ui, action: Action) {
+    let pressed = ui.input_mut(|i| {
+        let mut found = None;
+        i.events.retain(|e| match e {
+            egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } if found.is_none() => {
+                found = Some(Chord::of(*key, *modifiers));
+                false
+            }
+            _ => true,
+        });
+        found
+    });
+    let Some(chord) = pressed else {
+        return;
+    };
+    s.shortcuts_page.taking = None;
+    if chord == Chord::key(egui::Key::Escape) && action != Action::BinUnselect {
+        return;
+    }
+    s.shortcuts_page.refused = s.settings.shortcuts.add(action, chord).err();
+}
+
 /// Restore defaults: every setting back to its default but the last
-/// folder and the recent files; where that turns proxies on, what the lookup found of the
+/// folder, the recent files and the shortcuts, which the Shortcuts page
+/// restores on its own; where that turns proxies on, what the lookup found of the
 /// file's LRV is said, as the Proxies row and the View menu's toggle say
 /// it (`proxy::ask`; the M3.14 fix round's L15).
 pub(crate) fn restore_defaults(s: &mut AppState) {
@@ -195,6 +338,7 @@ pub(crate) fn restore_defaults(s: &mut AppState) {
     s.settings = Settings {
         last_dir: s.settings.last_dir.clone(),
         recent: std::mem::take(&mut s.settings.recent),
+        shortcuts: std::mem::take(&mut s.settings.shortcuts),
         ..Settings::default()
     };
     if was == Proxies::Off && s.settings.proxies == Proxies::WhenPresent {

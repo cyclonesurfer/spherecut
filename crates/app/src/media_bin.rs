@@ -760,9 +760,15 @@ pub fn bin_ui(s: &mut AppState, ui: &mut egui::Ui) {
         return;
     };
     let total = doc.project.media().len();
-    // Escape over the bin clears its selection, and the Info pane shows
+    // Escape over the bin (its chord in the shortcut map) clears its
+    // selection, and the Info pane shows
     // the open file alone again (the M5.6 review's eighth finding).
-    if ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+    let unselect = ui.input(|i| {
+        s.settings
+            .shortcuts
+            .pressed(i, crate::keymap::Action::BinUnselect)
+    });
+    if ui.rect_contains_pointer(ui.max_rect()) && unselect {
         s.bin.selected = None;
     }
     let selected = s.bin.selected;
