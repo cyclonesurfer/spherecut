@@ -317,6 +317,8 @@ pub(crate) fn tick(s: &mut AppState) {
     snap.playing = q.snapshot.playing;
     snap.at_end = q.snapshot.at_end;
     snap.clock = q.snapshot.time;
+    snap.rate = q.snapshot.rate;
+    snap.behind = q.snapshot.behind;
     snap.state = if q.snapshot.playing {
         PlayState::Playing
     } else if busy {

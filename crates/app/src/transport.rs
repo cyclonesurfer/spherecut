@@ -212,6 +212,7 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
         if let Some(n) = number {
             ui.monospace(format!("#{n}"));
         }
+        crate::shuttle::rate_ui(ui, s.snapshot.rate, s.snapshot.behind);
         if let Some(doc) = &s.reframe.doc {
             let trim = doc.clip().source;
             ui.separator();

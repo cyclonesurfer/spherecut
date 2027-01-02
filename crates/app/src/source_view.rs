@@ -29,9 +29,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use spherecut_core::Time;
 use spherecut_core::clock::SystemClock;
 use spherecut_core::project::{DualFisheye, INITIAL_VIEW, Media, MediaId, Range, Source};
+use spherecut_core::{Rational, Time};
 use spherecut_media::backend::{SeekMode, VideoStreamInfo};
 use spherecut_playback::{
     LockSpec, PlayState, Player, PlayerEvent, PlayerParts, PlayerSnapshot, Presented,
@@ -147,6 +147,11 @@ impl SourceView {
     /// dropped at each close.
     pub fn has_player(&self) -> bool {
         self.player.is_some()
+    }
+
+    /// The source player while the viewer shows a source.
+    pub(crate) fn player(&self) -> Option<&Player> {
+        self.player.as_ref().filter(|_| self.showing.is_some())
     }
 
     /// `path`'s playhead and marks, as kept.
@@ -724,6 +729,13 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
         .showing
         .as_ref()
         .is_some_and(|o| o.snapshot.want_play);
+    let (rate, behind) = s
+        .source
+        .showing
+        .as_ref()
+        .map_or((Rational::ONE, false), |o| {
+            (o.snapshot.rate, o.snapshot.behind)
+        });
     let [mark_in, mark_out] = marks(s);
     ui.horizontal(|ui| {
         let label = if playing { "Pause" } else { "Play" };
@@ -736,7 +748,7 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
             )
             .clicked()
         {
-            toggle_play(s);
+            s.toggle_play();
         }
         if ui
             .button("Prev")
@@ -777,6 +789,7 @@ pub fn bar_ui(s: &mut AppState, ui: &mut egui::Ui, now: Instant) {
         {
             ui.monospace(format!("#{n}"));
         }
+        crate::shuttle::rate_ui(ui, rate, behind);
         ui.separator();
         let mark = |t: Option<Time>| t.map_or_else(|| "--:--:--.---".to_owned(), format_time);
         ui.monospace(format!("In {}  Out {}", mark(mark_in), mark(mark_out)));

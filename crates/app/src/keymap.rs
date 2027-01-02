@@ -1938,6 +1938,15 @@ impl Keymap {
         })
     }
 
+    /// Whether one of `action`'s chords is held down now, its key with
+    /// just its modifiers: the stop key held through a shuttle key's
+    /// press (K with L or J).
+    pub fn held(&self, input: &egui::InputState, action: Action) -> bool {
+        self.chords(action)
+            .iter()
+            .any(|c| input.key_down(c.key) && Chord::of(c.key, input.modifiers) == *c)
+    }
+
     /// The keys, for the Help menu: each section's keyed actions, a line
     /// each.
     pub fn help(&self) -> String {

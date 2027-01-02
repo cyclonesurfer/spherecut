@@ -664,6 +664,7 @@ impl SequencePlayer {
         is_rate(rate) && self.rate_with(&mut ui, rate, now)
     }
 
+    /// [`set_rate_at`](Self::set_rate_at) now.
     pub fn set_rate(&self, rate: Rational) -> bool {
         self.set_rate_at(rate, Instant::now())
     }
@@ -671,6 +672,12 @@ impl SequencePlayer {
     /// The rate it plays at: 1 while the state is in use. Never waits.
     pub fn rate(&self) -> Rational {
         self.ui.try_borrow().map_or(Rational::ONE, |ui| ui.rate)
+    }
+
+    /// Whether playback is wanted, as of the last call that changed it:
+    /// false while the state is in use. Never waits.
+    pub fn want_play(&self) -> bool {
+        self.ui.try_borrow().is_ok_and(|ui| ui.want_play)
     }
 
     fn rate_with(&self, ui: &mut SeqUi, rate: Rational, now: Instant) -> bool {

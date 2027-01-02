@@ -491,6 +491,8 @@ pub struct AppState {
     /// The action a key ran last through the shortcut map, for the tests
     /// that walk the map.
     pub last_action: Option<Action>,
+    /// The shuttle's state between passes (J, K and L held together).
+    pub jkl: crate::shuttle::Jkl,
     /// The Info pane's report of the open file, with its path: set when
     /// the probe of the file the player holds ends, and dropped with the
     /// file's streams when another file opens or the file closes.
@@ -837,6 +839,7 @@ impl SpherecutApp {
             exposure_on_open: false,
             lock_events: Vec::new(),
             last_action: None,
+            jkl: crate::shuttle::Jkl::default(),
             probed: None,
             paired: None,
             stab: crate::stabilize::StabState::default(),
@@ -939,6 +942,7 @@ impl SpherecutApp {
             self.state.notice_action(a);
         }
         self.state.keys(ui);
+        self.state.shuttle_tick(ui);
         // A text field's focus holds the keys, not a scrub's settle.
         self.state.scrub.settle(self.state.player.as_ref(), now);
         if std::mem::take(&mut self.state.files.focus) {
@@ -2349,6 +2353,10 @@ impl AppState {
     /// Play or pause what the viewer shows: the source (M5.6), the
     /// sequence or the one player.
     pub fn toggle_play(&mut self) {
+        // Space plays at 1, whatever J, K and L left.
+        if !self.wants_play() {
+            self.normal_rate();
+        }
         if crate::source_view::showing(self) {
             crate::source_view::toggle_play(self);
             return;

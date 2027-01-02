@@ -1209,6 +1209,13 @@ impl Player {
         self.ui.try_borrow().map_or(Rational::ONE, |ui| ui.rate)
     }
 
+    /// Whether playback is wanted, as of the last call that changed it
+    /// (a snapshot's `want_play` without the rest): false while the
+    /// state is in use. Never waits.
+    pub fn want_play(&self) -> bool {
+        self.ui.try_borrow().is_ok_and(|ui| ui.want_play)
+    }
+
     /// Play at `rate` as its clock does already: for a sequence's
     /// players, whose clocks are views of the sequence's, which the
     /// sequence sets. Never waits.
