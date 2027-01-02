@@ -118,6 +118,7 @@ Index:
 - D120. The sequence model: tracks, disjoint clips on the frame grid, keys in source time, links
 - D121. The editing operations as pure functions to lists of edits, with two new primitives
 - D122. The export's SequencePlan and decoder pool; audio across cuts re-encodes
+- D123. Playback of a sequence by two players handing over at each cut, on the sequence's audio clock
 
 ## D1. Rust stable, edition 2024, MSRV 1.95
 
@@ -17349,6 +17350,43 @@ would add up over a film's cuts).
 Revisit if: odin shows cuts stalling the encode (a decoder opened one
 cut ahead), or the 2 s decode-through measures worse than a seek on
 long-GOP files.
+
+## D123. Playback of a sequence by two players handing over at each cut, on the sequence's audio clock
+
+*2027-01-01, M5.0 (m5-plan section 5). Built in M5.4 (m5-plan amendment 4).*
+
+A sequence plays in `playback`'s `SequencePlayer`, which drives two
+engine `Player`s, A and B, from the same parts and the plan the export
+renders by (`core::project::plan`, moved there from the export). The
+plan is cut into runs, stretches that show one media at one offset with
+no frame between: a razor's cut is inside a run, and the player showing
+it plays straight on. At every other cut, a slip of the same file too,
+the other player, which opened the run's file at its first frame (or
+seeked there, for a file it has open), takes the playhead in the same
+present, and the player that finished goes on to the run after; one
+not landed by its cut holds the sequence there until it has. Each
+player's clock is a view of the sequence's clock, `t + start − at`,
+while it is on screen, and a clock of its own while it waits, and the
+sequence works out each present's time once and gives it, held to the
+sequence's frame, to the player on screen. The sound is `audio-mix`'s:
+it mixes every clip heard into the output's ring across the cuts, each
+clip's first sample at its cut rounded once as the export's, and the
+sequence follows that output's clock; with no sound or no device it
+plays on the clock a silent file plays on. The players open with no
+audio, and the real-time callback is the audio crate's, unchanged.
+
+Instead of: one player that opens the next file early and seeks at each
+cut (a hold at every cut between files, risk 1's fallback); the same
+player seeking at a slip, as the plan had (the seek pauses the clock
+and holds the frame until it lands, uploads and prerolls, a hold at
+every slip); a multi-file engine (the engine's open, epoch and cache
+rules are its best tested, and a player of one file keeps every test
+of them meaning what it did); each player on its own clock, synced at
+the cuts (two clocks drift, and the DAC is the master within a file).
+
+Revisit if: odin's 8K rows (risk 1) find two players' slots or their
+two frame caches too big for its 8 GB or huginn's shared memory, or a
+slip's second decoder on one file costs more than its hold would.
 
 ## Open
 

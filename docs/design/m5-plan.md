@@ -133,6 +133,57 @@ and what it replaces, as m3-plan.md's section 0 does.
   operations' project) takes 6 s here and is a `Why::Cost` line in the heavy set,
   since M5.2 left Tier 1's total at its limit.
 
+### Amendment 4 (2027-01-01, M5.4's build)
+
+- **4 and 5, one plan.** `SequencePlan`, `Segment`, `Shot`, `frame_count`,
+  `shown_media`, `TooShort` and `PlanError` moved from the export to
+  `core::project::plan`, with the clips heard (`heard`, amendment 2's rule, which the
+  export's mix and playback's both read) and `frame_at` (the frame under a time). The
+  export names them as before (`pub use`), its errors' words unchanged; playback
+  doesn't depend on the export. So preview and export share one rule.
+- **5.1, runs, and slips on the other player.** The plan had the same player seek at a
+  razor cut and at a slip. Built: the plan is cut into runs, the stretches that show one
+  media at one offset (`start − at`) with no frame between them, so a razor's cut is
+  inside a run and the player showing it plays straight on, no seek (measured: the
+  gate's four razor cuts add none; its 16 runs are 16 opens or seeks, none superseded,
+  no frame skipped or dropped). Every other cut, a slip of the same file too, switches
+  players: a seek in the player on screen pauses the clock and holds the frame until
+  the seek lands, uploads and prerolls, a hold at every slip, where the other player
+  waits at the slip's first frame already. The cost is a second decoder on the file,
+  which every cut between files pays anyway.
+- **5.1, an open at the cut's frame.** The waiting player opens the next run's file at
+  its first frame (`Player::open_at`, crate-only), not at frame 0 and then seeks.
+- **5.1, the time worked out once.** The sequence player works out each present's time
+  as a player does (the latency, never back while playing, the A/V offset) from the
+  sequence's clock and gives it, held to the sequence's frame there, to the player on
+  screen (`present_for`): the clip it reports is the one whose frame shows, and a clip
+  faster than the sequence shows the frames the export would (a 60 fps clip in a 30 fps
+  sequence shows every other frame). Each player's clock is a view of the sequence's,
+  `t + start − at`, while on screen, and a clock of its own, never running, while it
+  waits.
+- **5.1, a late cut holds.** When the waiting player hasn't landed by its cut, the
+  sequence holds its clock at the cut's first frame, the last frame shown staying up,
+  and plays on once it lands, as a seek does.
+- **5.2, the sound.** `SequenceAudio`'s thread, `audio-mix`, opens the output only once a
+  sequence has sound, and only on a device: with no sound or no device the sequence
+  stays on the clock a silent file plays on, where a file's player takes the null
+  output. It mixes each epoch in blocks, a clip's reader opened as the blocks reach it
+  and seeked exactly, each media's time 0 read once from its video stream's first
+  frame. The players open with no audio, so their prerolls don't wait for sound: the
+  audio clock's own wait for its epoch's sound holds the video instead.
+- **5.1, GPU slots and memory.** Two players are two slot rings, `SURFACE_CAP` as it
+  was: 2 × 4 slots for plain files, 2 × 6 for locked pairs. A slot (mips included) is
+  56 MiB for 8K NV12 and 112 MiB for 8K P010, 28 and 56 MiB for an X5 lens of 3840 ×
+  3840: 900 MiB for two 8K P010 players, 675 MiB for two locked 10-bit pairs. Risk 1's
+  measure on odin and huginn is a row owed. Each player has its own frame cache, at the
+  budget's size each, so a sequence's caches hold twice a file's; odin's row should
+  measure that too.
+- **Left for M5.5 and after.** The window doesn't play a sequence yet (its
+  `single_clip` guard stays); an LRV proxy's offset and a pair's early end (the plan's
+  `ended`) aren't taken in the sequence player; JKL is M5.7.
+- **Tier 1.** The new tests take about 0.6 s of libtest's time (1.5 s under load), in
+  one binary; none is a heavy-set line.
+
 ## 1. Summary
 
 M2 built the project model with room for many sequences, tracks and clips but holds it

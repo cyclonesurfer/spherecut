@@ -4,14 +4,17 @@
 //! frame cache between them and the upload thread, and the budget it is
 //! sized by; the GPU slots the upload thread fills and the presenter
 //! shows from; a camera's two lenses locked into pairs ([`lock`], M3
-//! plan section 9); and the numbers the performance overlay, the smoke
-//! run and the benchmarks read.
+//! plan section 9); the numbers the performance overlay, the smoke run
+//! and the benchmarks read; and the [`SequencePlayer`], which plays a
+//! sequence's cuts on two players and mixes its sound across them
+//! ([`sequence`], m5-plan section 5, D123).
 //!
 //! Threads (plan section 8.1): the UI thread, which only sends commands
 //! and reads with `try_lock` and atomics; a transient `open` worker per
 //! file; `decode-v{i}` per stream; one `upload` thread; and, for a file
 //! with audio, `audio-decode` and the output's (`audio-out`, or
-//! `audio-null` with no device) from [`audio`].
+//! `audio-null` with no device) from [`audio`]. A sequence player has
+//! two players' threads and, with sound, `audio-mix` and its output's.
 //!
 //! No UI type is in here: the GUI, `spherecut render` and the Tier 2
 //! benchmarks drive the same engine, the last two with no window
