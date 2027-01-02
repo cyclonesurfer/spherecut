@@ -17439,6 +17439,16 @@ loop), which then moves to the sequence player; the pane's 500-clip row
 (`gui_timeline`, not yet written) finds the drawing too slow; or Pat
 wants the timeline full width.
 
+*Updated 2027-01-02 (M5.5's review):* the clip in focus is what the
+strip, the Inspector and the camera panes show; the picture is always
+the clip on screen's. Its view, its media's caps, a turn of the view
+and Alt+K are that clip's, whatever is selected, and in a gap there is
+nothing to key. The focus moves at a cut without ending an edit under
+way, and waits while a pane has one. In a sequence the strip's In and
+Out handles are core's trim (linked, not rippling) and Set in and Set
+out the sequence's marks. Instead of the selection driving the picture
+too, which drew every clip through the selected clip's view.
+
 ## Open
 
 - **telemetry-parser** (Gyroflow's camera metadata parser). DJI Osmo 360

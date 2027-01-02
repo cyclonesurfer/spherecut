@@ -270,7 +270,8 @@ D125). The window plays a sequence and edits it in a timeline pane.
   path a project takes switches at the playhead. The reframer's tools
   (the strip, the Inspector, the camera panes) act on the clip in
   focus: the one selected in the timeline, else the one under the
-  playhead (`Doc::focus`).
+  playhead (`Doc::focus`); the picture, and a turn of the view and
+  Alt+K, are the clip on screen's (the review's finding 1).
 - **The pane** (`crate::timeline_pane`) sits under the viewer, in its
   column, a third of it, while a sequence plays, and for one clip on
   View ▸ Timeline: a row of the tools and the switches, the ruler with
@@ -316,19 +317,123 @@ D125). The window plays a sequence and edits it in a timeline pane.
   that the cache gives a peek back once its file is gone (controls: a
   peek made on the UI thread panics; without the cache that file
   fails). Three unit tests of `peeks` (the cache file, the nearest
-  picture, the folder).
-- **Tier 1.** The timeline binary's two everyday tests take 2.4 to
-  2.6 s of libtest's time, `never_blocks_timeline` 2.0 to 2.3 s: some
-  4.5 to 4.9 s added. The pane's test, 3.6 s alone (the binary 4.1 s
-  with it), is a `Why::Cost` line of the heavy set.
+  picture, the folder). The review's tests are under Review below.
+- **Tier 1.** Before the review, the timeline binary's two everyday
+  tests took 2.4 to 2.6 s of libtest's time and `never_blocks_timeline`
+  2.0 to 2.3 s. After it, the whole timeline binary (six window tests,
+  5.6 to 5.8 s) is a `Why::Cost` line of the heavy set, and M5.5's
+  everyday additions are `never_blocks_timeline` (1.6 s alone, 1.9 s
+  in the full run) and the unit tests of `peeks`, `timeline_pane` and
+  the layouts (0.1 s): about 1.7 to 2.0 s, under the review's 2.5 s.
 - **Left.** A play span or a loop over part of a sequence (Ctrl+L stays
   the one clip's), and the In and Out saved (the window holds them
-  until M5.9's markers); stabilisation and the nadir and zenith caps of
-  any clip but the one in focus aren't drawn in a sequence, nor an EAC
-  pair; markers and transitions aren't drawn (M5.9, M5.10); the
-  `gui_timeline` Tier 2 row of 500 clips isn't written. The M5.4 review's
+  until M5.9's markers); stabilisation isn't drawn in a sequence, nor
+  an EAC pair (black, named, since the review); a cap patch loads for
+  the clip on screen's media once it is on screen, so a cut to another
+  media can show a few frames without it; markers and transitions
+  aren't drawn (M5.9, M5.10); the `gui_timeline` Tier 2 row of 500
+  clips isn't written. The M5.4 review's
   "for M5.5" items are used: the player's media on its events, the
   side a shown clip came from, and `present` giving `None` mid-sequence.
+- **Review.** A fresh review (fe5500b..m5/window) found three major
+  bugs and eleven minor, with nits; all fourteen taken, and two nits
+  (2027-01-02). Each fix has a test that fails without it or a
+  `must_fail` control; the window tests' were checked by undoing each
+  fix in turn.
+  1. Selecting a clip drew every other clip through the selected
+     clip's view (clip 3 selected, frame 2 drew clip 1 1.396 rad off),
+     and view edits, Alt+K and the caps followed the selection too. The
+     picture is now the clip on screen's: `AppState::on_picture` runs
+     the keys' view, the watch of a change of the view, its commit,
+     `look_at` and Alt+K with the focus on that clip and puts the
+     panes' focus back; the caps use `picture_media`. In a gap a turn
+     of the view is a look-around and Alt+K says "no clip is on screen
+     to key". Test: that case (control: clip 3's view), a turn of the
+     view and Alt+K keying clip 1 with clip 3 selected, and Alt+K in
+     the gap.
+  2. The strip's handles and Edit ▸ Set in and Set out made
+     `SetTrim` on the focused clip in a sequence, sliding its frames
+     and leaving its sound. The handles are core's `timeline::trim`
+     (linked, not rippling) through `timeline_pane::trim_focused`;
+     the menu items, like I and O, set the sequence's marks; a seek of
+     the strip is held to the focused clip's trim. Test: each handle
+     dragged equals core's trim, one step each; the menu sets the
+     marks with no step; a seek past the trim stays on its last frame.
+  3. A drag begun while a change of the view settled previewed and
+     then recorded nothing: the project drawn was cloned before the
+     drag's `end_look` kept a "Reframe". The press is planned on the
+     project after it, and a release that finds the project changed
+     says so. Test: `+` over the viewer, then clip 3 dragged from
+     frame 18 to 16: two steps, "Reframe" and "Move clips".
+  4. `wave(..).unwrap_or_default()` hid the stop and decode errors and
+     cached an empty waveform for good. No audio stream is an empty
+     wave; any other error, a stopped read and the window's close are
+     failures; nothing is cached once the stop is set. Test: a backend
+     that closes the window at `open_audio` (no cache; control: the
+     plain backend caches), one with no stream (cached, no peaks), one
+     that can't read it (failure, no cache).
+  5. Audio was read with `origin: None`. It is read from the video's
+     first frame (`VideoStreamInfo::origin`). Synth gives its edit list
+     to every stream alike, so the test wraps FFmpeg's backend to
+     report the video's first frame 0.2 s in: 10 peaks of 0.4 s
+     (control: from the audio's start, 20).
+  6. The peeks stalled in an idle window. `Peeks::pending` joins the
+     50 ms repaint list, and `poll` runs in the tick, not the pane's
+     draw. Test: `pending` until each file answers; the repaint itself
+     isn't reachable by kittest, which steps by hand.
+  7. Delete lifted the selected clip when the strip's keys or marker
+     were meant. The selection made last wins: a strip key or marker
+     clicked unselects the clips, a clip selected unselects the keys.
+     Test: a clip, then its key: Delete lifts nothing (the lane keeps
+     its last key); the clip again unselects the key.
+  8. The razor snapped to its own track's edges, where core cuts
+     nothing; the playhead target was off the frame grid while
+     playing; a razor that cut nothing was silent. Its own track's
+     heads and tails are no target, the playhead is on its frame, and
+     "Razor: nothing cut" says why. Unit test with the old rule as
+     control: beside its cut the old razor lands on it and cuts
+     nothing, and lands off the grid.
+  9. A saved layout's column took the tab title "Vertical", and in a
+     column egui_tiles folded the new column into it, so a one-clip
+     viewer lost a third of its share. Tabs are titled by their first
+     pane (`tab_title_for_tile`); a viewer in a column gets the
+     timeline after it at half its share. Unit test of row, column,
+     tabs and grid (controls: the first rule costs the viewer its
+     share; egui_tiles' own title is "Vertical").
+  10. A stale `timeline.rect` and selection when the pane wasn't
+      drawn. The rect is cleared each frame before the panes draw; the
+      selection is pruned in the tick. Test: undone back to one clip,
+      the hidden pane has no rect and the removed clip isn't selected.
+  11. No vertical scroll. The wheel over the tracks' names scrolls the
+      rows under a fixed ruler, kept within them. Unit test of the
+      scroll's bounds and the row under the pointer.
+  12. No "media changed" notice for a sequence. Every media is checked
+      on open, in one notice for all (`sequence_changed`), which the
+      one player's letting go of its file keeps. Test: a sequence whose
+      second file's size isn't the one recorded.
+  13. "Decoding…" for good on an EAC pair's clip or a camera clip whose
+      rig was refused. Both are black with "Not shown: file: why" and a
+      notice (`sequence::unshowable`). Test: the second file taken for
+      an EAC pair. The refused rig has no window test: a camera pair in
+      a sequence needs a stitched media of its own; it takes the same
+      path once `sync_rigs` has stored no rig.
+  14. Each cut while playing called `end_look`, dropping an Inspector
+      or Stitch number, a curves drag, a seam drag, the strip's drag
+      and a look-around. The focus moves without ending anything and
+      waits while a pane has one under way. Test: a number and a
+      look-around through a cut, both kept (control: the view isn't
+      clip 2's keyed one), the focus moving once the number ends.
+  Nits: the check that clip 1 showed before the cut looks only at
+  frames play presented; a ripple head trim snaps the tail, the edge
+  core moves (unit test, control: snapping the head ends the clip off
+  the target). Left: the other nits; the cap patch's lag after a cut
+  to another media (above).
+  The app's, playback's and core's tests: 746 pass, 18 ignored, in
+  10 min; one fails, `fine_tune_end_to_end_on_one_fixture`, on this
+  box's JPEG encoder as on main. The app's lib 160 pass (3.9 s),
+  `timeline` 6 (5.3 s), `never_blocks_timeline` 1 (1.9 s). Clippy on
+  the workspace, rustdoc of app and playback with `-D warnings`,
+  rustfmt and xtask's tests clean.
 
 ### M5.4: playback of a sequence
 

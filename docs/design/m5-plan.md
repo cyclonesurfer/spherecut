@@ -223,30 +223,48 @@ and what it replaces, as m3-plan.md's section 0 does.
   their never-blocks tests. An edit that makes one clip two, or two one, switches at
   the playhead; undo switches back. The sequence player's snapshot stands in for the
   player's in the transport and the keys.
-- **6.1, the clip in focus.** The strip, the Inspector and the camera panes act on one
-  clip: the one selected in the timeline, else the one under the playhead
-  (`Doc::focus`). The strip shows that clip's keys at its source time under the
-  playhead.
+- **6.1, the clip in focus and the clip on screen.** The strip, the Inspector and the
+  camera panes act on one clip: the one selected in the timeline, else the one under
+  the playhead (`Doc::focus`). The strip shows that clip's keys at its source time
+  under the playhead. The picture is the clip on screen's, whatever is selected: its
+  view, its media's caps, and a turn of the view or Alt+K key that clip
+  (`AppState::on_picture`); in a gap a turn of the view is a look-around and Alt+K
+  says there is nothing to key. The focus moves at a cut without ending anything, and
+  waits while a pane has a number, a curve, a drag or a seam drag under way (review
+  of M5.5, findings 1 and 14).
 - **6.1, under the viewer, not a bottom row.** The default layout puts the pane under
   the viewer in the viewer's column (2 : 1), so the side panes keep their height; a
-  saved layout gets it there too where its viewer is in a row, a column or tabs, and
-  as a side pane where the viewer is in a grid. The pane is hidden in the reframer's
+  saved layout gets it there too where its viewer is in a row or tabs (the column's
+  tab titled as the viewer), after the viewer at half its share where the viewer is
+  already in a column (so that its share against the others stands while the pane is
+  hidden), and as a side pane where the viewer is in a grid. The wheel over the
+  tracks' names scrolls the tracks under the ruler. The pane is hidden in the reframer's
   layout (a project of one clip) unless View ▸ Timeline asks for it: 6.1's "adding a
   second clip shows the timeline pane", and every test of the reframer keeps its
   layout.
 - **6.1, R and Delete.** R is the ripple tool only while the pane shows; R alone no
   longer resets the view anywhere (Shift+R does, 6.3). Delete lifts the clips selected;
-  with none selected it does what it did (the strip's keys or marker). V, B, N, Y, U
-  and S are the pane's only while it shows.
+  with none selected it does what it did (the strip's keys). The selection made last
+  wins: a key or a marker clicked in the strip unselects the timeline's clips, a clip
+  selected unselects the strip's keys. V, B, N, Y, U and S are the pane's only while
+  it shows.
+- **6.1, the strip in a sequence.** Its In and Out handles are core's trim of the
+  focused clip's head or tail, not rippling, with its linked partner ("Move in",
+  "Move out"), so the clip's frames stay where they are; Edit ▸ Set in and Set out
+  set the sequence's marks as I and O do; a click in the strip past the clip's trim
+  seeks to the trim's edge, not into a neighbour.
 - **6.1, gestures.** A gesture is planned on the project as it was at the press, each
   move, and recorded on release as one step labelled by its operation ("Move clips",
   "Trim", "Ripple trim", "Roll", "Slip", "Slide"); a project changed during the drag
-  (an agent, say) drops it. Escape ends the drag as egui does, and that press starts
+  (an agent, say) drops it and says so. A change of the view still settling when a
+  drag begins is kept first, as its own step. Escape ends the drag as egui does, and that press starts
   no other until let go. A slip moves the source by the pointer's motion (right
   shows later source). A press at a cut takes the edge of the clip the pointer is on.
-- **6.1, snapping.** To the other clips' heads and tails, the playhead and In and Out;
-  not yet to markers, which M5.9 draws. The moved clips' own edges and a rolled cut's
-  two clips are no targets.
+- **6.1, snapping.** To the other clips' heads and tails, the playhead (on the frame it
+  shows) and In and Out; not yet to markers, which M5.9 draws. The moved clips' own
+  edges and a rolled cut's two clips are no targets, nor, for the razor, the clicked
+  track's own cuts and ends, where core cuts nothing; a razor that cuts nothing says
+  so. A ripple trim of a head snaps the tail, the edge core moves.
 - **6.1, In and Out.** I and O in a sequence set the window's In and Out on the
   sequence's frame grid (Out after the frame under the playhead), drawn on the ruler
   and snapped to; not saved, since the model holds no range before M5.9's markers. A
@@ -259,12 +277,21 @@ and what it replaces, as m3-plan.md's section 0 does.
   transfer; a pair of lenses shows as stored. The cache is one file a media under
   `spherecut/timeline` in the config home, keyed by path, fingerprint and stream, none
   under `--smoke`; a file that can't be read or written costs only time. A clip shows
-  the nearest pictures to its ends.
-- **Left.** Stabilisation and the caps of any clip but the one in focus, and an EAC
-  pair, aren't drawn in a sequence; markers and transitions aren't drawn (M5.9,
-  M5.10); the `gui_timeline` Tier 2 row (500 clips) isn't written.
-- **Tier 1.** About 4.5 to 4.9 s of libtest's time added (the timeline binary's two
-  everyday tests and `never_blocks_timeline`); the pane's tools test, 3.6 s alone, is a
+  the nearest pictures to its ends. The peaks start at the video's first frame, as the
+  sound plays; a file without audio has none, while audio that can't be read, or the
+  window's close, fails the job and caches nothing. Pending jobs keep the window
+  repainting, and their answers are taken each pass whether or not the pane draws.
+- **6.1, what a sequence can't show.** A clip whose file changed says so on open, as
+  the one clip's does, in one notice for all; a clip of an EAC pair, or of a camera's
+  pair whose rig was refused, is black with its file named and why, and a notice.
+- **Left.** Stabilisation isn't drawn in a sequence, nor an EAC pair; a cap patch is
+  loaded for the clip on screen's media once it is on screen, so a cut to another
+  media's clip can show a few frames without its patch; markers and
+  transitions aren't drawn (M5.9, M5.10); the `gui_timeline` Tier 2 row (500 clips)
+  isn't written.
+- **Tier 1.** After the review, about 1.7 s of libtest's time added
+  (`never_blocks_timeline` and `peeks`', `timeline_pane`'s and the layouts' unit
+  tests); the timeline binary, each test a window playing a sequence, is a whole
   `Why::Cost` line of the heavy set.
 
 ## 1. Summary
