@@ -506,6 +506,9 @@ pub struct AppState {
     pub bin: crate::media_bin::BinPane,
     /// The source view's own state and player (M5.6).
     pub source: crate::source_view::SourceView,
+    /// Whether File ▸ Open Recent's files are there (M5.6); the list
+    /// itself is in the settings.
+    pub recent: crate::recent::Recent,
     /// What the sequence player is made of: none once it failed to start,
     /// or with no player.
     pub(crate) seq_parts: Option<crate::sequence::SeqParts>,
@@ -818,6 +821,7 @@ impl SpherecutApp {
             peeks: crate::peeks::Peeks::new(seq_parts.backend.clone()),
             bin: crate::media_bin::BinPane::new(seq_parts.backend.clone()),
             source: crate::source_view::SourceView::default(),
+            recent: crate::recent::Recent::default(),
             seq_parts: None,
             seq_map: None,
             controls: Controls::default(),
@@ -993,6 +997,7 @@ impl SpherecutApp {
         threads.extend(s.stab.take_threads());
         threads.extend(s.peeks.take_threads());
         threads.extend(s.bin.take_threads());
+        threads.extend(s.recent.take_threads());
         if matches!(s.doctor, DoctorState::Pending(_))
             && let DoctorState::Pending(job) = std::mem::replace(&mut s.doctor, DoctorState::Lost)
         {
@@ -1168,6 +1173,7 @@ impl AppState {
         crate::timeline_pane::prune(self);
         crate::media_bin::tick(self);
         crate::source_view::tick(self);
+        self.recent.poll();
         if (crate::timeline_pane::shown(self) || self.bin.drawn)
             && let Some(doc) = &self.reframe.doc
         {
@@ -1695,6 +1701,7 @@ impl AppState {
             || self.peeks.pending()
             || self.bin.pending()
             || self.source.pending()
+            || self.recent.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -1722,6 +1729,9 @@ impl AppState {
                     self.files.focus = true;
                     ui.close();
                 }
+                ui.menu_button(crate::recent::OPEN_RECENT, |ui| {
+                    crate::recent::menu_ui(self, ui);
+                });
                 let saving = self.reframe.saving();
                 if ui
                     .add_enabled(

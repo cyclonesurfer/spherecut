@@ -6,7 +6,8 @@
 //! own playhead and marks kept per file, and the switch back shows the
 //! sequence at its playhead. `,` and `.` and a cut dragged onto the
 //! timeline make core's insert and overwrite, one step each, on the
-//! tracks targeted.
+//! tracks targeted. File ▸ Open Recent lists the files opened, newest
+//! first, and refuses one that isn't there.
 //!
 //! One binary for the slice's window tests, a `Why::Cost` line of the
 //! heavy set (`xtask/src/heavy.rs`): each test is a window on lavapipe
@@ -27,7 +28,7 @@ use egui_kittest::kittest::Queryable;
 use egui_tiles::Tile;
 use spherecut_app::notices::NoticeKind;
 use spherecut_app::viewer::DrawKey;
-use spherecut_app::{Pane, SpherecutApp, insert, media_bin, source_view, timeline_pane};
+use spherecut_app::{Pane, SpherecutApp, insert, media_bin, recent, source_view, timeline_pane};
 use spherecut_core::project::timeline::{self as ops, Cut};
 use spherecut_core::project::{
     Clip, ClipId, Edit, INITIAL_VIEW, Media, MediaId, Orientation, Output, Project, Range, Track,
@@ -990,4 +991,128 @@ fn insert_overwrite_and_drops_are_cores_cuts_on_the_targeted_tracks() {
         assert!(d.put.as_ref().unwrap().insert, "Ctrl inserts");
     });
     one_step_undone(&mut h, &base, steps, &want, insert::INSERT);
+}
+
+/// File ▸ Open Recent opened, then its submenu.
+fn open_recent_menu(h: &mut H) {
+    if h.query_by_label(recent::OPEN_RECENT).is_none() {
+        h.get_by_label("File").click();
+        h.step();
+        h.step();
+    }
+    h.get_by_label(recent::OPEN_RECENT).click();
+    h.step();
+    h.step();
+}
+
+/// Whether the submenu lists `labels` top to bottom.
+fn in_order(h: &H, labels: &[String]) -> Result<(), String> {
+    let mut ys = Vec::new();
+    for label in labels {
+        match h.query_by_label(label) {
+            Some(n) => ys.push(n.rect().center().y),
+            None => return Err(format!("no item {label:?}")),
+        }
+    }
+    if ys.windows(2).all(|w| w[0] < w[1]) {
+        Ok(())
+    } else {
+        Err(format!("{labels:?} are at {ys:?}"))
+    }
+}
+
+/// The Project notice of a recent file that isn't there.
+fn refused_open(h: &H, path: &Path) -> Result<(), String> {
+    let name = path.file_name().unwrap().to_string_lossy();
+    match h.state().state.notices.get(&NoticeKind::Project) {
+        Some(n)
+            if n.what == format!("{}: {name} not opened", recent::OPEN_RECENT)
+                && n.impact.contains("isn't there") =>
+        {
+            Ok(())
+        }
+        other => Err(format!("the Project notice is {other:?}")),
+    }
+}
+
+/// The open project's media's path.
+fn opened(h: &H) -> Option<PathBuf> {
+    let doc = h.state().state.reframe.doc.as_ref()?;
+    doc.media().map(|m| m.path.clone())
+}
+
+/// File ▸ Open Recent (M5.6): the files the window opened, newest first,
+/// a file opened again moved to the top; one that isn't there is listed
+/// dimmed once the job's reading answers, and a click on it opens
+/// nothing, a notice says why and it stays in the list (control: the
+/// notice before the click; the list read bottom to top); Forget missing
+/// files takes it out. The cap of ten is the module's unit test.
+#[test]
+fn open_recent_lists_the_last_files_and_refuses_a_missing_one() {
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let dir = folder("recent");
+    let a = small(&dir, "a", Pattern::Grid, 384, 6, Audio::None);
+    let b = small(&dir, "b", Pattern::Grid, 384, 6, Audio::None);
+    let gone = dir.join("gone.mp4");
+    let mut parts = common::parts(&gpu, Arc::new(FfmpegBackend::new()));
+    parts.list_dirs = true;
+    // The Files pane lists another folder, so that the menu's items are
+    // the only widgets named after the files.
+    parts.settings.last_dir = Some(folder("recent-files-pane"));
+    parts.settings.recent = vec![gone.clone(), b.clone()];
+    parts.open = vec![a.clone()];
+    let mut h = common::harness(SpherecutApp::new(parts), &rs, [960.0, 720.0], 1.0);
+    until(&mut h, "a opened", |app| {
+        app.state
+            .reframe
+            .doc
+            .as_ref()
+            .and_then(|d| d.media())
+            .is_some()
+    });
+    assert_eq!(opened(&h).as_deref(), Some(a.as_path()));
+    let recent = |h: &H| h.state().state.settings.recent.clone();
+    assert_eq!(
+        recent(&h),
+        [a.clone(), gone.clone(), b.clone()],
+        "the open first"
+    );
+
+    open_recent_menu(&mut h);
+    until(&mut h, "the reading", |app| {
+        app.state.recent.there(&gone).is_some()
+    });
+    let missing = format!("gone.mp4{}", recent::MISSING);
+    let labels = ["a.mp4".to_owned(), missing.clone(), "b.mp4".to_owned()];
+    in_order(&h, &labels).unwrap();
+    let mut upside_down = labels.clone();
+    upside_down.reverse();
+    must_fail("the list read bottom to top", in_order(&h, &upside_down));
+    assert_eq!(h.state().state.recent.there(&a), Some(true));
+
+    must_fail("the notice before the click", refused_open(&h, &gone));
+    h.get_by_label(&missing).click();
+    h.step();
+    h.step();
+    refused_open(&h, &gone).unwrap();
+    assert_eq!(opened(&h).as_deref(), Some(a.as_path()), "nothing opened");
+    assert_eq!(recent(&h), [a.clone(), gone.clone(), b.clone()], "kept");
+
+    open_recent_menu(&mut h);
+    h.get_by_label("b.mp4").click();
+    until(&mut h, "b opened", |app| {
+        app.state
+            .reframe
+            .doc
+            .as_ref()
+            .and_then(|d| d.media())
+            .is_some_and(|m| m.path == b)
+    });
+    assert_eq!(recent(&h), [b.clone(), a.clone(), gone.clone()], "b first");
+
+    open_recent_menu(&mut h);
+    h.get_by_label(recent::FORGET_MISSING).click();
+    h.step();
+    assert_eq!(recent(&h), [b, a], "the missing one forgotten");
 }

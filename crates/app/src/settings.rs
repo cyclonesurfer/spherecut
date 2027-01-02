@@ -102,6 +102,9 @@ pub struct Settings {
     /// Plays an Insta360 master's LRV in its place when one is beside it
     /// and verified (M3 plan 15).
     pub proxies: Proxies,
+    /// File ▸ Open Recent's projects and media, newest first, at most
+    /// [`crate::recent::CAP`] (M5.6).
+    pub recent: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -116,6 +119,7 @@ impl Default for Settings {
             gpu_slots: config.gpu_slots,
             av_offset_ms: config.av_offset_ms,
             proxies: Proxies::WhenPresent,
+            recent: Vec::new(),
         }
     }
 }
@@ -140,13 +144,19 @@ impl Settings {
     }
 
     /// Each value brought into the range the window allows, as a stored
-    /// copy, edited by hand or from another version, may not be.
+    /// copy, edited by hand or from another version, may not be; the
+    /// recent files each listed once, at most [`crate::recent::CAP`].
     pub fn sanitized(mut self) -> Settings {
         self.cache_mib = self
             .cache_mib
             .map(|m| m.clamp(*CACHE_MIB.start(), *CACHE_MIB.end()));
         self.gpu_slots = self.gpu_slots.clamp(MIN_SLOTS, MAX_SLOTS);
         self.av_offset_ms = self.av_offset_ms.clamp(-AV_OFFSET_MAX, AV_OFFSET_MAX);
+        let mut recent = Vec::new();
+        for path in std::mem::take(&mut self.recent).into_iter().rev() {
+            crate::recent::remember(&mut recent, &path);
+        }
+        self.recent = recent;
         self
     }
 }
@@ -177,13 +187,14 @@ pub fn window(s: &mut AppState, ctx: &egui::Context) {
 }
 
 /// Restore defaults: every setting back to its default but the last
-/// folder; where that turns proxies on, what the lookup found of the
+/// folder and the recent files; where that turns proxies on, what the lookup found of the
 /// file's LRV is said, as the Proxies row and the View menu's toggle say
 /// it (`proxy::ask`; the M3.14 fix round's L15).
 pub(crate) fn restore_defaults(s: &mut AppState) {
     let was = s.settings.proxies;
     s.settings = Settings {
         last_dir: s.settings.last_dir.clone(),
+        recent: std::mem::take(&mut s.settings.recent),
         ..Settings::default()
     };
     if was == Proxies::Off && s.settings.proxies == Proxies::WhenPresent {
@@ -345,6 +356,15 @@ mod tests {
         assert_eq!(wild.cache_mib, Some(256));
         assert_eq!(wild.gpu_slots, MAX_SLOTS);
         assert_eq!(wild.av_offset_ms, -AV_OFFSET_MAX);
+        // The recent files, edited by hand: each once, the first kept
+        // where it was, at most ten.
+        let files: Vec<String> = (0..12).map(|n| format!(r#""/v/{}.mp4""#, n % 11)).collect();
+        let many: Settings =
+            serde_json::from_str(&format!(r#"{{"recent":[{}]}}"#, files.join(","))).unwrap();
+        let many = many.sanitized();
+        assert_eq!(many.recent.len(), crate::recent::CAP);
+        assert_eq!(many.recent[0], PathBuf::from("/v/0.mp4"));
+        assert_eq!(many.recent[9], PathBuf::from("/v/9.mp4"));
         // And back, the same.
         let s = Settings {
             cache_mib: Some(2048),

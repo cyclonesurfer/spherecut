@@ -28,6 +28,7 @@ pub mod peeks;
 pub mod profile;
 pub mod proto;
 pub mod proxy;
+pub mod recent;
 pub mod reframe;
 pub mod run;
 pub mod sequence;

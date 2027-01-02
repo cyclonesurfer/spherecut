@@ -124,15 +124,19 @@ fn each_setting_reaches_the_player_at_once() {
     assert!(h.state().state.settings.overlay);
     assert!(h.state().state.overlay.last.is_some());
 
-    // Everything back, but the folder.
+    // Everything back, but the folder and the recent files (M5.6): the
+    // file opened.
     h.get_by_label("Restore defaults").click();
     h.step();
     h.step();
     let s = &h.state().state.settings;
+    assert_eq!(s.recent.len(), 1, "the file opened is kept");
+    assert!(s.recent[0].ends_with(common::grid_clip().file_name().unwrap()));
     assert_eq!(
         *s,
         Settings {
             last_dir: Some("/videos".into()),
+            recent: s.recent.clone(),
             ..Settings::default()
         }
     );

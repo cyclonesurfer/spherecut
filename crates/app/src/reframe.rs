@@ -579,6 +579,9 @@ impl AppState {
     }
 
     fn take_step(&mut self, step: Pending) {
+        if let Pending::Open(path) = &step {
+            crate::recent::remember(&mut self.settings.recent, path);
+        }
         match step {
             Pending::Open(path) if is_project_file(&path) => self.load_project(path),
             Pending::Open(path) => {
@@ -1414,6 +1417,7 @@ impl AppState {
             }) => {
                 let ours = s.generation == self.reframe.generation;
                 if ours && let Some(doc) = &mut self.reframe.doc {
+                    crate::recent::remember(&mut self.settings.recent, &s.path);
                     doc.saved_to(s.path, s.revision, Some(identity), Some(lock));
                 }
                 self.notices
