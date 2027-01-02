@@ -542,6 +542,8 @@ pub struct AppState {
     /// `(at, start)`, as the last pass on the one player saw it: where an
     /// edit that makes a sequence of it puts the playhead.
     pub(crate) seq_map: Option<(Time, Time)>,
+    /// The autosave of the open project's unsaved changes (M5.8, D129).
+    pub autosave: crate::autosave::Autosaver,
     /// The tests' switches.
     #[doc(hidden)]
     pub controls: Controls,
@@ -854,6 +856,7 @@ impl SpherecutApp {
             recent: crate::recent::Recent::default(),
             seq_parts: None,
             seq_map: None,
+            autosave: crate::autosave::Autosaver::default(),
             controls: Controls::default(),
         };
         if state.player.is_some() {
@@ -881,6 +884,7 @@ impl SpherecutApp {
         // The last pass has presented, painted or not (D41).
         s.gpu.submit_gate().open();
         s.tick();
+        crate::autosave::tick(s, ctx);
         // The smoke run's control: a UI that waits for each decoded frame
         // while the clip plays, as the UI must not (D40). The gate is
         // open, so uploads go on meanwhile.
@@ -1020,7 +1024,11 @@ impl SpherecutApp {
     /// event loop.
     pub fn take_threads(&mut self) -> Vec<JoinHandle<()>> {
         let s = &mut self.state;
-        let mut threads = s.files.take_threads();
+        // A clean exit: the window's own copy of the open project goes
+        // (D129), after any write sent before it.
+        crate::autosave::let_go(s);
+        let mut threads = s.autosave.take_threads();
+        threads.extend(s.files.take_threads());
         threads.extend(s.info.take_threads());
         threads.extend(s.reframe.take_threads());
         threads.extend(s.export.take_threads());
@@ -1746,6 +1754,7 @@ impl AppState {
             || self.peeks.pending()
             || self.bin.pending()
             || self.recent.pending()
+            || self.autosave.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -1759,6 +1768,10 @@ impl AppState {
         // The pass that looks again at a cap patch that failed.
         if let Some(left) = crate::caps::retry_left(self) {
             ctx.request_repaint_after(left);
+        }
+        // The pass at which the open project's changes are copied.
+        if let Some(due) = self.autosave.due() {
+            ctx.request_repaint_after(due.saturating_duration_since(self.autosave.now()));
         }
         // The pass at which K and L held on together begin ¼ play.
         if let Some(left) = self.jkl.hold_left(ctx.input(|i| i.time)) {

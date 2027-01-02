@@ -293,6 +293,7 @@ pub fn configure(
     );
     app.state.profile_root = crate::profile::root_for(&var, smoke.is_some());
     app.state.peeks.root = crate::peeks::root_for(&var, smoke.is_some());
+    app.state.autosave.root = crate::autosave::root_for(&var, smoke.is_some());
     app.state.exposure_on_open = smoke.is_none();
     app.smoke = smoke;
 }

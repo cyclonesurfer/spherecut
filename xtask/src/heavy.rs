@@ -242,6 +242,14 @@ pub(crate) const HEAVY: &[Heavy] = &[
     // would pass the 5 s that M5.7's everyday additions may take;
     // never_blocks_keys and the unit tests stay.
     whole(Why::Cost, "spherecut-app", "keys"),
+    // M5.8's autosave, recovery and relinking window tests, windows on
+    // lavapipe opening the grid clip's projects: a project's changes
+    // copied after the moved interval and on focus loss, removed by Save
+    // and a clean exit, an untitled project's copy and a failed write.
+    // About 3 s with part 1 alone, past the 3 s M5.8's everyday additions
+    // may take once never_blocks_autosave and the unit tests are counted;
+    // those stay.
+    whole(Why::Cost, "spherecut-app", "autosave"),
     named(Why::Cost, "spherecut-app", "viewer", &["a_drag_puts_the_marker_under_the_pointer"]),
     named(Why::Cost, "spherecut-cli", "contract", &["sigint_during_a_seek_cancels_with_exit_4"]),
     named(Why::Cost, "spherecut-cli", "frame", &[

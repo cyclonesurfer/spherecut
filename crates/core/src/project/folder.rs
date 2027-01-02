@@ -26,6 +26,7 @@
 //! trip.spherecut            the project (D47)
 //! .trip.spherecut.history   its undo history, written after each save
 //! .trip.spherecut.lock      flock'd by whoever writes the project
+//! .trip.spherecut.autosave  the window's copy of unsaved work (D129)
 //! ```
 //!
 //! A history is kept only while it matches its project: the revision and
@@ -48,6 +49,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::Project;
+use super::autosave::{self, Autosave, Base};
 use super::file::{self, FileError, MAX_FILE_BYTES, fnv1a64};
 use super::history::History;
 use crate::blocking::may_block;
@@ -143,6 +145,17 @@ impl Identity {
             mtime: (meta.mtime(), meta.mtime_nsec()),
             hash: fnv1a64(bytes),
         }
+    }
+
+    /// The file's size in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// FNV-1a 64 of the file's bytes: what an autosave records of the
+    /// file it was made over (D129).
+    pub fn hash(&self) -> u64 {
+        self.hash
     }
 }
 
@@ -613,18 +626,18 @@ impl ProjectFolder {
         Ok(Some((meta, bytes)))
     }
 
-    /// A project's name is one name in the folder, short enough for its
-    /// history's name beside it (`.` + name + `.history`) to fit in 255
-    /// bytes.
+    /// A project's name is one name in the folder, short enough for the
+    /// names of its history and its autosave beside it (`.` + name +
+    /// `.autosave`, the longer) to fit in 255 bytes.
     fn check_name(&self, name: &OsStr) -> Result<(), FolderError> {
-        const ROOM: usize = 255 - ".".len() - ".history".len();
+        const ROOM: usize = 255 - ".".len() - ".autosave".len();
         if name.len() > ROOM {
             return Err(FolderError::Io {
                 path: self.path_of(name),
                 source: io::Error::new(
                     io::ErrorKind::InvalidInput,
                     format!(
-                        "a project's name may take at most {ROOM} bytes, so that its history fits beside it"
+                        "a project's name may take at most {ROOM} bytes, so that its history and its autosave fit beside it"
                     ),
                 ),
             });
@@ -769,6 +782,167 @@ impl ProjectFolder {
         let mut history = h.history;
         file::history_paths_in(&mut history, &self.path);
         Kept::Kept(history)
+    }
+}
+
+impl ProjectFolder {
+    /// Write `project` and `history` as the autosave beside `name`
+    /// (`.<name>.autosave`, D129), made over `base` (none for an untitled
+    /// project) at `saved_ms`: to a temporary file, flushed, and renamed
+    /// over the one there, as a save writes the project file, which this
+    /// never touches. `_lock` is the project's lock, which the caller
+    /// holds: the window's, taken when it opened or saved the project, or
+    /// for an untitled project the one it took for the autosave's name.
+    /// The file has the project file's permission bits where that is
+    /// there, since it holds the project too, and is private where it
+    /// isn't. The history keeps its newest steps within
+    /// [`MAX_HISTORY_BYTES`], as the history file does. A folder that
+    /// can't be flushed after the rename is no error: the copy is in
+    /// place, and the next is a minute off.
+    pub fn write_autosave(
+        &self,
+        name: &OsStr,
+        project: &Project,
+        history: &History,
+        base: Option<&Base>,
+        saved_ms: u64,
+        _lock: &ProjectLock,
+    ) -> Result<(), FolderError> {
+        may_block("writing a project's autosave");
+        self.check_name(name)?;
+        let side = side(name, autosave::SIDE);
+        self.refuse_link(&side)?;
+        let text = self.text(project)?;
+        let mut history = history.clone();
+        file::history_paths_out(&mut history, &self.path, self.real);
+        history.keep_bytes(MAX_HISTORY_BYTES - 256);
+        let path = self.path_of(&side);
+        let io = |source| FolderError::Io {
+            path: path.clone(),
+            source,
+        };
+        let bytes = autosave::to_bytes(&text, &history, base, saved_ms)
+            .map_err(|e| io(io::Error::new(io::ErrorKind::InvalidData, e)))?;
+        let mode = match rustix::fs::statat(&self.fd, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::RegularFile => {
+                st.st_mode & 0o777
+            }
+            _ => 0o600,
+        };
+        let (tmp, _) = self.write_temp(&side, &bytes, Some(mode))?;
+        match tmp.publish_replace_with(crate::fs::sync_folder) {
+            Ok(_) => Ok(()),
+            Err(PublishError::NotFlushed { source, .. }) => {
+                tracing::warn!(
+                    "{}'s autosave is written, but its folder couldn't be flushed to disk: {source}",
+                    self.path_of(name).display()
+                );
+                Ok(())
+            }
+            Err(PublishError::Failed(source)) => Err(io(source)),
+        }
+    }
+
+    /// The autosave beside `name`, read and loaded, its paths taken
+    /// against this folder as the project file's are: `Ok(None)` when none
+    /// is there, and in words why one that is there can't be read (not an
+    /// autosave, written by a newer build, a project that doesn't load).
+    pub fn read_autosave(&self, name: &OsStr) -> Result<Option<Autosave>, String> {
+        may_block("reading a project's autosave");
+        self.check_name(name).map_err(|e| e.to_string())?;
+        let side = side(name, autosave::SIDE);
+        let (_, bytes) = match self.read(&side, autosave::MAX_BYTES) {
+            Ok(Some(found)) => found,
+            Ok(None) => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        };
+        if bytes.len() as u64 > autosave::MAX_BYTES {
+            return Err(format!("larger than {} bytes", autosave::MAX_BYTES));
+        }
+        let (saved_ms, base, project, mut history) = autosave::from_bytes(&bytes, &self.path)?;
+        file::history_paths_in(&mut history, &self.path);
+        Ok(Some(Autosave {
+            saved_ms,
+            base,
+            project,
+            history,
+        }))
+    }
+
+    /// Remove the autosave beside `name`, under `_lock`, the project's
+    /// lock the caller holds: whether one was there.
+    pub fn remove_autosave(&self, name: &OsStr, _lock: &ProjectLock) -> Result<bool, FolderError> {
+        may_block("removing a project's autosave");
+        self.check_name(name)?;
+        let side = side(name, autosave::SIDE);
+        match rustix::fs::unlinkat(&self.fd, &side, AtFlags::empty()) {
+            Ok(()) => {
+                if let Err(e) = crate::fs::sync_folder(&self.proc) {
+                    tracing::warn!(
+                        "{}'s autosave is removed, but its folder couldn't be flushed: {e}",
+                        self.path_of(name).display()
+                    );
+                }
+                Ok(true)
+            }
+            Err(Errno::NOENT) => Ok(false),
+            Err(e) => Err(self.refusal(&side, e)),
+        }
+    }
+
+    /// The projects of this folder that have an autosave beside them, by
+    /// name (`.<name>.autosave` gives `name`), sorted: the config folder's
+    /// `autosave/`, listed for the untitled projects a crash left.
+    pub fn autosaved(&self) -> Result<Vec<OsString>, FolderError> {
+        may_block("listing a folder's autosaves");
+        let io = |source| FolderError::Io {
+            path: self.path.clone(),
+            source,
+        };
+        let mut names = Vec::new();
+        for entry in std::fs::read_dir(&self.proc).map_err(io)? {
+            let n = entry.map_err(io)?.file_name();
+            let inner = n
+                .as_bytes()
+                .strip_prefix(b".")
+                .and_then(|r| r.strip_suffix(b".autosave"));
+            if let Some(inner) = inner.filter(|i| !i.is_empty()) {
+                names.push(OsStr::from_bytes(inner).to_os_string());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    /// Remove the lock file beside `name` while `lock` holds it, then let
+    /// it go: only for an untitled project's name in the config folder's
+    /// `autosave/`, which no other project takes, once its autosave is
+    /// gone, so that the folder doesn't fill with locks. A project file's
+    /// lock is never removed (D57), since another writer may be waiting
+    /// on it.
+    pub fn remove_lock(&self, name: &OsStr, lock: ProjectLock) -> Result<(), FolderError> {
+        may_block("removing an untitled project's lock");
+        self.check_name(name)?;
+        let lock_name = side(name, "lock");
+        let removed = rustix::fs::unlinkat(&self.fd, &lock_name, AtFlags::empty());
+        drop(lock);
+        match removed {
+            Ok(()) | Err(Errno::NOENT) => Ok(()),
+            Err(e) => Err(self.refusal(&lock_name, e)),
+        }
+    }
+
+    /// A link at `side`, a file beside a project, refused: a rename would
+    /// replace the link and leave its target as it was (F036).
+    fn refuse_link(&self, side: &OsStr) -> Result<(), FolderError> {
+        match rustix::fs::statat(&self.fd, side, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if FileType::from_raw_mode(st.st_mode) == FileType::Symlink => {
+                Err(FolderError::Link {
+                    path: self.path_of(side),
+                })
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1002,15 +1176,17 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The longest name takes its autosave's name beside it (M5.8), a byte
+    /// longer than its history's.
     #[test]
     fn a_name_too_long_for_its_history_is_refused() {
         let dir = temp_dir();
         let folder = ProjectFolder::open(&dir).unwrap();
-        let long = "x".repeat(247);
+        let long = "x".repeat(246);
         let e = folder
             .create(OsStr::new(&long), &project(), &History::new())
             .unwrap_err();
-        assert!(e.to_string().contains("at most 246 bytes"), "{e}");
+        assert!(e.to_string().contains("at most 245 bytes"), "{e}");
         folder
             .create(OsStr::new(&long[1..]), &project(), &History::new())
             .unwrap();

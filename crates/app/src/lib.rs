@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 pub mod app;
+pub mod autosave;
 pub mod cap_controls;
 pub mod caps;
 pub mod curves;

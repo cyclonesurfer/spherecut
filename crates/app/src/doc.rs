@@ -267,6 +267,12 @@ impl Doc {
         }
     }
 
+    /// The revision the project's file holds, as loaded or last saved;
+    /// none while untitled.
+    pub fn saved_revision(&self) -> Option<u64> {
+        self.saved
+    }
+
     /// The project as it is now counted as made, unchanged, for an
     /// untitled doc: a new project's default stitch profile (M3 plan 17)
     /// is its first step and leaves it clean.

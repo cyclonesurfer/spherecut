@@ -16,6 +16,7 @@
 //! moves them off the moment they were set on.
 
 pub mod anim;
+pub mod autosave;
 pub mod edit;
 pub mod file;
 pub mod folder;

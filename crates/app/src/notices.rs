@@ -81,6 +81,9 @@ pub enum NoticeKind {
     /// Sync's refusal (M4 design 5.3), which no stabiliser's job takes
     /// down.
     Sync,
+    /// A copy of the open project's unsaved changes that failed (M5.8,
+    /// D129), up until one succeeds.
+    Autosave,
 }
 
 /// Why the Lenses notice's lenses aren't stitched: a file whose report

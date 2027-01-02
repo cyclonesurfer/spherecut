@@ -588,6 +588,11 @@ impl AppState {
         if let Pending::Open(path) = &step {
             crate::recent::remember(&mut self.settings.recent, path);
         }
+        // The project let go of as the user chose, saved or not: the
+        // window's own copy of it goes (D129).
+        if matches!(step, Pending::Open(_) | Pending::Close) {
+            crate::autosave::let_go(self);
+        }
         match step {
             Pending::Open(path) if is_project_file(&path) => self.load_project(path),
             Pending::Open(path) => {
@@ -626,6 +631,7 @@ impl AppState {
                     | NoticeKind::MediaOffline
                     | NoticeKind::MediaChanged
                     | NoticeKind::CapPatch
+                    | NoticeKind::Autosave
             )
         });
     }
@@ -1427,7 +1433,14 @@ impl AppState {
                 let ours = s.generation == self.reframe.generation;
                 if ours && let Some(doc) = &mut self.reframe.doc {
                     crate::recent::remember(&mut self.settings.recent, &s.path);
-                    doc.saved_to(s.path, s.revision, Some(identity), Some(lock));
+                    let was = doc.path.clone();
+                    doc.saved_to(
+                        s.path.clone(),
+                        s.revision,
+                        Some(identity),
+                        Some(lock.clone()),
+                    );
+                    crate::autosave::saved(self, was.as_deref(), &s.path, lock);
                 }
                 self.notices
                     .retain(|k| !matches!(k, NoticeKind::Project | NoticeKind::History));
