@@ -1040,7 +1040,9 @@ impl AppState {
     /// The last file's notices, streams, report and pair forgotten. The
     /// machine's notices stay, dismissed or not: the doctor's, the
     /// adapter's, a failed GPU, a missing audio device, a slot the GPU
-    /// dropped; and the project's. Every notice of a camera's file goes
+    /// dropped; and the project's, its media's changed one too (a
+    /// sequence's is put up before its player lets the one file go).
+    /// Every notice of a camera's file goes
     /// with it, and the source's notices the user dismissed for it
     /// (`Reframe::forget_dismissed`) are shown again for the next.
     pub(crate) fn forget_file(&mut self) {
@@ -1064,6 +1066,7 @@ impl AppState {
                     | NoticeKind::Project
                     | NoticeKind::History
                     | NoticeKind::MediaOffline
+                    | NoticeKind::MediaChanged
                     | NoticeKind::CapPatch
                     | NoticeKind::Export
             )
@@ -2875,8 +2878,8 @@ mod tests {
     fn keeps_the_viewers_share(with: fn(&mut Tree<Pane>)) -> Result<(), String> {
         let mut tiles = Tiles::default();
         let viewer = tiles.insert_pane(Pane::Viewer);
-        let curves = tiles.insert_pane(Pane::Curves);
-        let curves = tiles.insert_tab_tile(vec![curves]);
+        let lower = [Pane::Curves, Pane::Sphere].map(|p| tiles.insert_pane(p));
+        let curves = tiles.insert_tab_tile(lower.to_vec());
         let column = tiles.insert_vertical_tile(vec![viewer, curves]);
         if let Some(Tile::Container(Container::Linear(l))) = tiles.get_mut(column) {
             l.shares.set_share(viewer, 3.0);

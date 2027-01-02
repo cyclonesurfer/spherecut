@@ -19,12 +19,15 @@ use egui::epaint::ViewportInPixels;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use spherecut_app::SpherecutApp;
+use spherecut_app::inspector::{Editing, Field};
+use spherecut_app::notices::NoticeKind;
+use spherecut_app::reframe::Look;
 use spherecut_app::timeline_pane;
 use spherecut_app::viewer::DrawKey;
 use spherecut_core::project::timeline::{self as ops};
 use spherecut_core::project::{
-    Clip, ClipId, Edit, INITIAL_VIEW, InitialView, Media, MediaId, Orientation, Project, Range,
-    file,
+    Camera, Clip, ClipId, EacLayout, EacPair, Edit, INITIAL_VIEW, InitialView, Media, MediaId,
+    Orientation, Project, Range, Source, file,
 };
 use spherecut_core::{FrameRate, StopToken, Time};
 use spherecut_media::backend::{
@@ -114,15 +117,17 @@ fn view_at(yaw: f64, start: Time) -> spherecut_core::project::ViewAnim {
 /// round, a gap of 3 frames, and the grid file's 6 to 11 at frame 15
 /// looking 80° round; 21 frames.
 fn three_clips() -> Project {
+    three_clips_of(media_of(other_clip()))
+}
+
+/// [`three_clips`] with `other` as the second file's media.
+fn three_clips_of(other: Media) -> Project {
     let grid = grid_clip();
-    let other = other_clip();
     let mut p = Project::untitled(media_of(grid), INITIAL_VIEW).unwrap();
     let track = p.the_sequence().tracks[0].id;
     let first = p.the_clip().id;
     p.apply(&[
-        Edit::AddMedia {
-            media: media_of(other),
-        },
+        Edit::AddMedia { media: other },
         Edit::SetClip {
             clip: first,
             at: None,
@@ -440,6 +445,10 @@ fn an_edit_that_makes_one_clip_two_switches_paths_at_the_playhead() {
     assert!(s.sequence_mode());
     assert_eq!(s.sequence_time(), Some(at(5)));
     assert!(s.player_file().is_none(), "the one player let its file go");
+    common::step_until(&mut h, Duration::from_secs(20), "the pane", |a| {
+        a.state.timeline.rect.is_some()
+    });
+    h.state_mut().state.timeline.selection.insert(second);
 
     h.state_mut().state.undo();
     common::step_until(&mut h, Duration::from_secs(20), "the one player", |a| {
@@ -447,6 +456,17 @@ fn an_edit_that_makes_one_clip_two_switches_paths_at_the_playhead() {
             && a.state.player_file() == Some(grid_clip())
             && a.state.frame_time() == at(5)
     });
+    // Review finding 10: the pane, hidden, has no rect for `+` and the
+    // wheel to find, and the clip the undo took away is no longer
+    // selected, though the pane isn't drawn.
+    h.step();
+    let s = &h.state().state;
+    assert_eq!(s.timeline.rect, None, "the hidden pane's rect");
+    assert!(
+        s.timeline.selection.is_empty(),
+        "{:?}",
+        s.timeline.selection
+    );
 }
 
 /// A signed count of frames as a time.
@@ -820,4 +840,311 @@ fn the_pane_shows_the_tracks_and_its_tools_make_core_s_edits() {
     common::step_until(&mut h, Duration::from_secs(20), "frame 9", |a| {
         a.state.sequence_time() == Some(at(9))
     });
+}
+
+/// The doc's focused clip.
+fn focus(h: &H) -> ClipId {
+    h.state().state.reframe.doc.as_ref().unwrap().clip().id
+}
+
+/// The undo step's label.
+fn label(h: &H) -> Option<String> {
+    h.state().state.reframe.doc.as_ref().unwrap().undo_label()
+}
+
+/// `clip`'s view in the window's project.
+fn view_of(h: &H, clip: ClipId) -> spherecut_core::project::ViewAnim {
+    project_of(h).clip(clip).unwrap().view.clone()
+}
+
+/// Review findings 1 and 14: with clip 3 selected, frame 2 is drawn
+/// through clip 1's view, the clip on screen (control: not clip 3's), and
+/// the panes still show clip 3; a turn of the view keys clip 1, Alt+K
+/// too, and in a gap Alt+K keys nothing and says so. Played through a
+/// cut with a number being changed in the Inspector and the view looked
+/// around, the cut ends neither (control: the view isn't clip 2's keyed
+/// one), and the panes' focus waits for the number before it moves.
+#[test]
+fn the_clip_on_screen_drives_the_picture_and_a_cut_ends_nothing() {
+    let project = three_clips();
+    let path = saved(&project, "three-clips-picture");
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = window(&gpu, &rs, &path);
+    common::step_until(&mut h, Duration::from_secs(20), "the pane", |a| {
+        a.state.sequence_mode() && a.state.timeline.rect.is_some()
+    });
+    h.step();
+    let clips = project.the_sequence().tracks[0].clips.clone();
+    let [a, b, c] = [0, 1, 2].map(|k| clips[k].id);
+
+    let pos = spot(&h, 18.0, 0.0);
+    click(&mut h, pos, egui::Modifiers::NONE);
+    assert_eq!(h.state().state.timeline.focus(), Some(c));
+    h.state_mut().state.seek_sequence(at(2), SeekMode::Exact);
+    let want = planned(&project, at(2)).unwrap();
+    until_showing(&mut h, &rs, Some(want));
+    keyed_by(&h, &clips[0], want.1).unwrap();
+    must_fail("clip 3's view", keyed_by(&h, &clips[2], want.1));
+    assert_eq!(focus(&h), c, "the panes show the clip selected");
+
+    // A turn of the view keys the clip on screen.
+    let steps = cursor(&h);
+    let q = glam::DQuat::from_rotation_y(20f64.to_radians());
+    h.state_mut().state.look_at(q);
+    h.step();
+    h.step();
+    assert_eq!(cursor(&h), steps + 1, "one step");
+    assert_ne!(view_of(&h, a), clips[0].view, "clip 1 keyed");
+    assert_eq!(view_of(&h, c), clips[2].view, "clip 3 untouched");
+    // Alt+K too, at frame 4.
+    h.state_mut().state.seek_sequence(at(4), SeekMode::Exact);
+    let want = planned(&project_of(&h), at(4));
+    until_showing(&mut h, &rs, want);
+    let before = view_of(&h, a);
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::K);
+    h.step();
+    assert_eq!(label(&h).as_deref(), Some("Key the view"));
+    assert_ne!(view_of(&h, a), before, "clip 1 keyed");
+    assert_eq!(view_of(&h, c), clips[2].view, "clip 3 untouched");
+    // In the gap, nothing to key.
+    h.state_mut().state.seek_sequence(at(13), SeekMode::Exact);
+    until_showing(&mut h, &rs, None);
+    let (before, steps) = (project_of(&h), cursor(&h));
+    h.key_press_modifiers(egui::Modifiers::ALT, egui::Key::K);
+    h.step();
+    assert!(project_of(&h).same_content(&before) && cursor(&h) == steps);
+    let notice = h.state().state.notices.get(&NoticeKind::Edit).unwrap();
+    assert_eq!(notice.what, "Key the view: not done");
+
+    // A click in the gap selects nothing: the focus follows the picture.
+    let pos = spot(&h, 13.0, 0.0);
+    click(&mut h, pos, egui::Modifiers::NONE);
+    assert!(h.state().state.timeline.selection.is_empty());
+    h.state_mut().state.undo();
+    h.state_mut().state.undo();
+    let project = project_of(&h);
+    h.state_mut()
+        .state
+        .seek_sequence(Time::ZERO, SeekMode::Exact);
+    until_showing(&mut h, &rs, planned(&project, Time::ZERO));
+    assert_eq!(focus(&h), a);
+    let editing = Some(Editing {
+        field: Field::Front(0),
+        value: 12.0,
+    });
+    let turned = glam::DQuat::from_rotation_y(50f64.to_radians());
+    // Play lets a number go; both are begun once it plays.
+    h.state_mut().state.toggle_play();
+    h.step();
+    let s = &mut h.state_mut().state;
+    s.view.q = turned;
+    s.reframe.inspector.editing = editing;
+    h.step();
+    let s = &h.state().state;
+    assert!(matches!(s.reframe.look, Look::Around));
+    assert_eq!(
+        spherecut_app::sequence::shown_clip(s),
+        Some(a),
+        "the cut came before the number"
+    );
+    let start = Instant::now();
+    while spherecut_app::sequence::shown_clip(&h.state().state) != Some(b) {
+        h.step();
+        assert!(start.elapsed() < Duration::from_secs(20), "no cut in 20 s");
+        common::pace(Duration::from_millis(5));
+    }
+    h.step();
+    h.state_mut().state.toggle_play();
+    h.step();
+    let s = &h.state().state;
+    assert_eq!(s.reframe.inspector.editing, editing, "the number let go");
+    assert!(matches!(s.reframe.look, Look::Around), "the look ended");
+    assert!(spherecut_sphere::rotation_angle(s.view.q, turned) < 1e-9);
+    assert_eq!(focus(&h), a, "the focus moved under the number");
+    let shown = spherecut_app::sequence::shown_clip(s).unwrap();
+    let t = match &s.seq.as_ref().unwrap().presented.as_ref().unwrap().shown {
+        spherecut_playback::SequenceShown::Clip { time, .. } => *time,
+        _ => unreachable!(),
+    };
+    must_fail("clip 2's keyed view", keyed_by(&h, &clips[1], t));
+    assert_eq!(shown, b);
+    h.state_mut().state.reframe.inspector.editing = None;
+    h.step();
+    assert_eq!(focus(&h), b, "the focus follows the picture once free");
+}
+
+/// Review findings 3, 2 and 7. A drag begun while a change of the view
+/// settles (`+` over the viewer) keeps the change as its own step and
+/// then the move, both. In a sequence the strip's In and Out handles
+/// are core's trim of the focused clip, linked and not rippling (the
+/// clip's frames stay where they were), Edit ▸ Set in and Set out the
+/// sequence's marks, and a seek of the strip stays in the clip's trim.
+/// The selection made last takes Delete: the strip's key after a clip
+/// leaves the clip in place, and a clip after a key unselects the key.
+#[test]
+fn the_strip_the_menu_and_a_drag_after_a_view_change_edit_the_sequence() {
+    let project = three_clips();
+    let path = saved(&project, "three-clips-strip");
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = window(&gpu, &rs, &path);
+    common::step_until(&mut h, Duration::from_secs(20), "the pane", |a| {
+        a.state.sequence_mode() && a.state.timeline.rect.is_some()
+    });
+    h.step();
+    let [a, _, c] = [0, 1, 2].map(|k| project.the_sequence().tracks[0].clips[k].id);
+    let width = h.state().state.timeline.rect.unwrap().width();
+    h.state_mut().state.timeline.view = Some(timeline_pane::View {
+        left_s: 0.0,
+        pt_per_s: f64::from(width) / (23.0 / 30.0),
+    });
+    h.step();
+
+    // Finding 3.
+    let viewer = h.state().state.viewer_rect.unwrap().center();
+    h.hover_at(viewer);
+    h.step();
+    let steps = cursor(&h);
+    h.key_press(egui::Key::Plus);
+    h.step();
+    assert!(matches!(h.state().state.reframe.look, Look::Editing { .. }));
+    let (from, to) = (spot(&h, 18.0, 0.0), spot(&h, 16.0, 0.0));
+    common::drag_line(&mut h, from, to, 2);
+    assert_eq!(cursor(&h), steps + 2, "the view's step and the move's");
+    assert_eq!(label(&h).as_deref(), Some("Move clips"));
+    assert_eq!(project_of(&h).clip(c).unwrap().at, at(13));
+    h.state_mut().state.undo();
+    assert_eq!(label(&h).as_deref(), Some("Reframe"));
+    h.state_mut().state.undo();
+    h.step();
+
+    // Finding 2: clip 1 selected, its handles.
+    let pos = spot(&h, 2.0, 0.0);
+    click(&mut h, pos, egui::Modifiers::NONE);
+    h.step();
+    assert_eq!(focus(&h), a);
+    let handle = |h: &H, name: &str| h.get_by_label(name).rect().center();
+    let (inn, out) = (handle(&h, "In handle"), handle(&h, "Out handle"));
+    // Clip 1 is the grid file's frames 0 to 5 of 12.
+    let frame = (out.x - inn.x) / 6.0;
+    for (name, from, d, edge, label_) in [
+        ("Out handle", out, -2, ops::Edge::Tail, "Move out"),
+        ("In handle", inn, 1, ops::Edge::Head, "Move in"),
+    ] {
+        let base = project_of(&h);
+        let steps = cursor(&h);
+        let want = applied(
+            &base,
+            ops::trim(&base, a, edge, by(d), false, true).unwrap(),
+        );
+        let to = from + egui::vec2(frame * d as f32, 0.0);
+        common::drag_line(&mut h, from, to, 3);
+        assert!(h.query_by_label(name).is_some());
+        one_step(&mut h, &base, steps, &want, label_);
+    }
+    // Set in and Set out from the menu: the sequence's marks.
+    h.state_mut().state.seek_sequence(at(9), SeekMode::Exact);
+    common::step_until(&mut h, Duration::from_secs(20), "frame 9", |a| {
+        a.state.sequence_time() == Some(at(9))
+    });
+    let steps = cursor(&h);
+    for item in ["Set in I", "Set out O"] {
+        h.get_by_label("Edit").click();
+        h.step();
+        h.step();
+        h.get_by_label(item).click();
+        h.step();
+        h.step();
+    }
+    assert_eq!(h.state().state.timeline.marks, [Some(at(9)), Some(at(10))]);
+    assert_eq!(cursor(&h), steps, "the marks are no edit");
+    // A seek of the strip past clip 1's trim stays in it.
+    let pos = spot(&h, 2.0, 0.0);
+    click(&mut h, pos, egui::Modifiers::NONE);
+    h.step();
+    assert_eq!(focus(&h), a);
+    h.state_mut().state.seek(at(9), SeekMode::Exact);
+    common::step_until(&mut h, Duration::from_secs(20), "the seek", |a| {
+        a.state.seq.as_ref().is_some_and(|q| q.player.settled())
+    });
+    assert_eq!(h.state().state.sequence_time(), Some(at(5)));
+
+    // Finding 7: clip 1, then its key in the strip; Delete deletes keys.
+    let key = h
+        .get_by_label_contains("Orientation key at")
+        .rect()
+        .center();
+    click(&mut h, key, egui::Modifiers::NONE);
+    let s = &h.state().state;
+    assert!(s.timeline.selection.is_empty());
+    assert_eq!(s.reframe.doc.as_ref().unwrap().selection.len(), 1);
+    let (base, steps) = (project_of(&h), cursor(&h));
+    h.key_press(egui::Key::Delete);
+    h.step();
+    assert!(project_of(&h).clip(a).is_some(), "Delete lifted the clip");
+    assert!(project_of(&h).same_content(&base) && cursor(&h) == steps);
+    assert_eq!(
+        h.state().state.notices.get(&NoticeKind::Edit).unwrap().what,
+        "A lane keeps its last key"
+    );
+    // A clip after the key: the key unselected.
+    let pos = spot(&h, 2.0, 0.0);
+    click(&mut h, pos, egui::Modifiers::NONE);
+    let s = &h.state().state;
+    assert!(s.reframe.doc.as_ref().unwrap().selection.is_empty());
+    assert_eq!(s.timeline.focus(), Some(a));
+}
+
+/// Review findings 12 and 13: a sequence whose second file's size isn't
+/// the one recorded says the file changed; its clip, that file taken for
+/// a camera's EAC pair, which no surface draws, is black and named with
+/// why, and a notice says so, where the window said "Decoding…" for
+/// good.
+#[test]
+fn a_sequence_says_which_media_changed_or_cant_be_drawn() {
+    let mut other = media_of(other_clip());
+    other.fingerprint.bytes += 1;
+    other.source = Source::EacPair(Box::new(EacPair {
+        camera: Camera::default(),
+        tracks: [0, 1],
+        layout: EacLayout {
+            overlap: 32,
+            pre: 1408,
+            post: 1376,
+            size: [384, 192],
+        },
+    }));
+    let project = three_clips_of(other);
+    let path = saved(&project, "three-clips-changed");
+    let gpu = common::gpu();
+    let rs = common::render_state(&gpu);
+    let mut h = window(&gpu, &rs, &path);
+    common::step_until(&mut h, Duration::from_secs(20), "the sequence", |a| {
+        a.state.sequence_mode()
+    });
+    let changed = h
+        .state()
+        .state
+        .notices
+        .get(&NoticeKind::MediaChanged)
+        .expect("a changed notice")
+        .clone();
+    assert!(changed.what.contains("other-timeline"), "{}", changed.what);
+
+    let want = planned(&project, at(8)).unwrap();
+    h.state_mut().state.seek_sequence(at(8), SeekMode::Exact);
+    until_showing(&mut h, &rs, Some(want));
+    let s = &h.state().state;
+    assert_eq!(s.placeholder(), None, "the viewer says Decoding…");
+    let (name, _) = spherecut_app::sequence::unshowable(s).unwrap();
+    assert!(name.contains("other-timeline"));
+    let lenses = s.notices.get(&NoticeKind::Lenses).unwrap();
+    assert!(
+        lenses.impact.contains("other-timeline"),
+        "{}",
+        lenses.impact
+    );
+    assert!(spherecut_app::sequence::black(s), "drawn black");
+    h.get_by_label_contains("Not shown: other-timeline");
 }

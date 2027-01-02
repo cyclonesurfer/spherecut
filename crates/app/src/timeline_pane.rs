@@ -718,8 +718,30 @@ fn press(
     };
     let sequence = project.the_sequence();
     let from = on_grid(sequence, time_of_secs(view.secs_at(pos.x - lanes.left())));
+    let (moving, except) = snap_edges(project, &kind, clip, edge);
+    Some(Gesture {
+        kind,
+        base: project.clone(),
+        from,
+        moving,
+        except,
+        ask: None,
+        planned: None,
+        snapped: None,
+    })
+}
+
+/// What of a gesture of `kind`, pressed on `clip` (at its `edge`, if
+/// any), snaps: the edges that move, each with whether it moves against
+/// the pointer, and the clips whose edges are no target.
+fn snap_edges(
+    project: &Project,
+    kind: &Kind,
+    clip: &Clip,
+    edge: Option<Edge>,
+) -> (Vec<(Time, bool)>, Vec<ClipId>) {
     let partner = |id: ClipId| project.clip(id).and_then(|c| c.link);
-    let (moving, except) = match &kind {
+    match kind {
         Kind::Move { clips, .. } => (
             vec![(clip.at, false), (clip.end(), false)],
             clips
@@ -754,17 +776,7 @@ fn press(
         Kind::Slide { clip: id } => (vec![(clip.at, false), (clip.end(), false)], vec![*id]),
         // A slip moves no edge.
         Kind::Slip { .. } => (Vec::new(), Vec::new()),
-    };
-    Some(Gesture {
-        kind,
-        base: project.clone(),
-        from,
-        moving,
-        except,
-        ask: None,
-        planned: None,
-        snapped: None,
-    })
+    }
 }
 
 /// The lanes' pointer: a click selects (or, with the razor, cuts), a
@@ -1561,4 +1573,203 @@ fn nearest(
         }
     }
     best.map(|(_, by, t)| (by, t))
+}
+
+#[cfg(test)]
+mod tests {
+    use spherecut_core::project::{
+        Caps, Fingerprint, INITIAL_VIEW, Media, MediaId, MediaVideo, Range, Source, Stabilize,
+        Track,
+    };
+    use spherecut_testkit::control::must_fail;
+
+    use super::*;
+
+    const R: FrameRate = FrameRate::FPS_30;
+
+    fn at(n: i64) -> Time {
+        R.frame_to_time(n).unwrap()
+    }
+
+    /// 100 points a second: a snap reaches 0.08 s, under 3 frames.
+    const VIEW: View = View {
+        left_s: 0.0,
+        pt_per_s: 100.0,
+    };
+
+    /// V1 holds a 10 s file's clip cut at frame 180 (6 s); V2, above it,
+    /// the file's frames 0 to 149 at frame 90 (3 s to 8 s).
+    fn project() -> (Project, TrackId, TrackId) {
+        let media = Media {
+            id: MediaId::NEW,
+            path: "/clips/a.mp4".into(),
+            fingerprint: Fingerprint {
+                bytes: 1,
+                head: "0000000000000000".into(),
+            },
+            video: MediaVideo {
+                stream: 0,
+                width: 1024,
+                height: 512,
+                rate: R,
+                duration: Time::from_secs(10),
+            },
+            source: Source::default(),
+            caps: Caps::default(),
+            stabilize: Stabilize::default(),
+        };
+        let mut p = Project::untitled(media, INITIAL_VIEW).unwrap();
+        let v1 = p.the_sequence().tracks[0].id;
+        let cut = ops::razor(&p, at(180), &[v1]).unwrap();
+        p.apply(&cut.edits).unwrap();
+        let sequence = p.the_sequence().id;
+        p.apply(&[Edit::AddTrack {
+            sequence,
+            track: Track {
+                id: TrackId::NEW,
+                kind: TrackKind::Video,
+                clips: Vec::new(),
+                name: String::new(),
+                muted: false,
+                locked: false,
+            },
+            index: None,
+        }])
+        .unwrap();
+        let v2 = p.the_sequence().tracks[1].id;
+        let clip = Clip {
+            id: ClipId::NEW,
+            media: p.media()[0].id,
+            source: Range {
+                start: Time::ZERO,
+                end: at(150),
+            },
+            at: at(90),
+            markers: Vec::new(),
+            view: INITIAL_VIEW.anim(Time::ZERO),
+            link: None,
+        };
+        p.apply(&[Edit::AddClip { track: v2, clip }]).unwrap();
+        (p, v1, v2)
+    }
+
+    /// The razor before the review: every edge and the playhead as it is.
+    fn old_razor_snap(p: &Project, at: Time, playhead: Time) -> Time {
+        let mut targets: Vec<Time> = p
+            .the_sequence()
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .flat_map(|c| [c.at, c.end()])
+            .collect();
+        targets.push(playhead);
+        match nearest(&[(at, false)], Time::ZERO, &targets, VIEW) {
+            Some((by, _)) => at.checked_add(by).unwrap(),
+            None => at,
+        }
+    }
+
+    /// Whether core's razor at `t` on `track` cuts anything.
+    fn cuts(p: &Project, t: Time, track: TrackId) -> bool {
+        !ops::razor(p, t, &[track]).unwrap().edits.is_empty()
+    }
+
+    /// Review finding 8: the razor near its own track's cut doesn't snap
+    /// onto it, where core cuts nothing, but still snaps to another
+    /// track's edge; the playhead it snaps to while playing is on the
+    /// frame grid. Controls: the razor before the review lands on the cut
+    /// and cuts nothing, and off the grid.
+    #[test]
+    fn the_razor_snaps_where_it_cuts_on_the_grid() {
+        let (p, v1, v2) = project();
+        let sequence = p.the_sequence();
+        let none = [None; 2];
+        let clicked = at(181);
+        let t = razor_snap(&p, v1, clicked, (Time::ZERO, &none), VIEW);
+        assert_eq!(t, clicked, "the razor snapped onto its track's cut");
+        assert!(cuts(&p, t, v1));
+        let old = old_razor_snap(&p, clicked, Time::ZERO);
+        assert_eq!(old, at(180));
+        must_fail("the old razor beside its cut", cuts(&p, old, v1));
+
+        // Another track's head is a target: V2's at frame 90.
+        assert_eq!(
+            razor_snap(&p, v1, at(92), (Time::ZERO, &none), VIEW),
+            at(90)
+        );
+        // And V1's cut is one for V2.
+        assert_eq!(
+            razor_snap(&p, v2, at(181), (Time::ZERO, &none), VIEW),
+            at(180)
+        );
+
+        // The playhead between frames 120 and 121, as playing leaves it.
+        let playhead = time_of_secs(4.012);
+        let t = razor_snap(&p, v1, at(122), (playhead, &none), VIEW);
+        assert_eq!(t, at(120));
+        assert_eq!(on_grid(sequence, t), t);
+        let old = old_razor_snap(&p, at(122), playhead);
+        must_fail("the old razor on the grid", on_grid(sequence, old) == old);
+    }
+
+    /// Review nit: a ripple trim of a head snaps the tail, the edge core
+    /// moves (it holds the head and moves the tail by the opposite of the
+    /// pointer's change), so that the trimmed clip ends on the target.
+    /// Control: snapping the head, as before, ends it off the target.
+    #[test]
+    fn a_ripple_head_trim_snaps_its_tail() {
+        let (p, v1, _) = project();
+        let clip = p.track(v1).unwrap().1.clips[0].clone();
+        let kind = Kind::Trim {
+            clip: clip.id,
+            edge: Edge::Head,
+            ripple: true,
+        };
+        let (moving, except) = snap_edges(&p, &kind, &clip, Some(Edge::Head));
+        assert_eq!(
+            (moving.clone(), except),
+            (vec![(at(180), true)], vec![clip.id])
+        );
+        // The pointer 31 frames on: the tail to frame 149, 2 from a
+        // target at 147; another at 30 is 1 from where the head would go.
+        let targets = [at(30), at(147)];
+        let by = at(31);
+        let end = |by: Time| {
+            let planned = ops::trim(&p, clip.id, Edge::Head, by, true, true).unwrap();
+            let mut q = p.clone();
+            q.apply(&planned.edits).unwrap();
+            q.clip(clip.id).unwrap().end()
+        };
+        let (snapped, line) = nearest(&moving, by, &targets, VIEW).unwrap();
+        assert_eq!((snapped, line), (at(33), at(147)));
+        assert_eq!(end(snapped), at(147), "the trimmed clip ends on the target");
+        let (old, _) = nearest(&[(clip.at, false)], by, &targets, VIEW).unwrap();
+        must_fail("the head snapped", end(old) == at(147));
+    }
+
+    /// Review finding 11: the rows scroll under the ruler, kept within
+    /// them, and the row under the pointer is the scrolled one.
+    #[test]
+    fn the_rows_scroll_within_themselves() {
+        let viewport = Rect::from_min_size(pos2(0.0, 100.0), vec2(300.0, 100.0));
+        let rows: Vec<TrackId> = (0..6).map(|_| TrackId::NEW).collect();
+        // Six rows of 40 in 100: at most 140.
+        assert_eq!(clamp_scroll(-5.0, 6, 100.0), 0.0);
+        assert_eq!(clamp_scroll(500.0, 6, 100.0), 140.0);
+        // Two rows fit: none.
+        assert_eq!(clamp_scroll(30.0, 2, 100.0), 0.0);
+        let lanes = scrolled(viewport, 120.0, rows.len());
+        assert_eq!((lanes.top(), lanes.bottom()), (-20.0, 220.0));
+        // The viewport's top shows row 3, its bottom row 5.
+        let top = row_at(&rows, lanes, pos2(10.0, 101.0)).map(|r| r.0);
+        let bottom = row_at(&rows, lanes, pos2(10.0, 199.0)).map(|r| r.0);
+        assert_eq!((top, bottom), (Some(3), Some(5)));
+        assert_eq!(row_rect(lanes, 3).top(), 100.0);
+        // Unscrolled, as before.
+        let lanes = scrolled(viewport, 0.0, rows.len());
+        assert_eq!(
+            row_at(&rows, lanes, pos2(10.0, 101.0)).map(|r| r.0),
+            Some(0)
+        );
+    }
 }

@@ -194,7 +194,7 @@ impl AppState {
             return Some(f(self));
         }
         let shown = shown_clip(self)?;
-        let was = std::mem::replace(&mut self.reframe.doc.as_mut()?.focus, Some(shown));
+        let was = self.reframe.doc.as_mut()?.focus.replace(shown);
         let out = f(self);
         if let Some(doc) = &mut self.reframe.doc {
             doc.focus = was;

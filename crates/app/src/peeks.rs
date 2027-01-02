@@ -328,6 +328,9 @@ pub fn make(backend: &dyn MediaBackend, media: &Media, stop: &AtomicBool) -> Res
     Ok(Peek { thumbs, wave })
 }
 
+/// Pictures by the seconds of their frames, as [`Peek::thumbs`] holds them.
+type Thumbs = Vec<(f64, Vec<u8>)>;
+
 /// The pictures: at [`THUMBS`] times spread over the file, or one a
 /// frame for a shorter one; with clip time 0 in the file's time, its
 /// first presented frame's, which the audio counts from.
@@ -335,7 +338,7 @@ fn thumbs(
     backend: &dyn MediaBackend,
     media: &Media,
     stop: &AtomicBool,
-) -> Result<(Vec<(f64, Vec<u8>)>, Time), String> {
+) -> Result<(Thumbs, Time), String> {
     let request = VideoRequest {
         stream: Some(media.video.stream as usize),
         interrupt: Arc::new(AtomicBool::new(false)),
@@ -360,7 +363,7 @@ fn thumbs(
     } else {
         SeekMode::Exact
     };
-    let mut out: Vec<(f64, Vec<u8>)> = Vec::with_capacity(count);
+    let mut out: Thumbs = Vec::with_capacity(count);
     for k in 0..count {
         if stop.load(Ordering::SeqCst) {
             return Err(CLOSED.into());
@@ -648,6 +651,307 @@ mod tests {
         assert_eq!(p.nearest(0.6), Some(1));
         assert_eq!(p.nearest(9.0), Some(2));
         assert_eq!(Peek::default().nearest(1.0), None);
+    }
+
+    use std::sync::OnceLock;
+
+    use spherecut_media::backend::{AudioDecode, FfmpegBackend, VideoDecode};
+    use spherecut_media::mp4::TrackTiming;
+    use spherecut_media::probe::{ProbeError, ProbeReport};
+    use spherecut_synth::media::{Audio, AudioCodec, Codec, Spec};
+    use spherecut_testkit::control::must_fail;
+
+    /// The tests' folder, of this process.
+    fn dir(name: &str) -> PathBuf {
+        std::env::temp_dir()
+            .join(format!("spherecut-peeks-{}", std::process::id()))
+            .join(name)
+    }
+
+    /// 12 frames at 30 fps, 64 × 32, with a 440 Hz tone as long, in PCM;
+    /// written once.
+    fn file() -> &'static Path {
+        static FILE: OnceLock<PathBuf> = OnceLock::new();
+        FILE.get_or_init(|| {
+            let spec = Spec {
+                name: "toned".into(),
+                width: 64,
+                height: 32,
+                frames: 12,
+                codec: Codec::H264Lossless,
+                audio: Audio::Mono,
+                audio_codec: AudioCodec::Pcm,
+                ..Spec::default()
+            };
+            spherecut_synth::media::write(&spec, &dir("files")).unwrap()
+        })
+    }
+
+    fn media_of(path: &Path) -> Media {
+        let request = VideoRequest {
+            stream: Some(0),
+            ..VideoRequest::default()
+        };
+        let decoder = FfmpegBackend::new().open_video(path, &request).unwrap();
+        spherecut_media::project::project_media(
+            spherecut_media::Source::path(path),
+            path,
+            decoder.info(),
+        )
+        .unwrap()
+    }
+
+    /// What a backend's audio open does.
+    #[derive(Debug)]
+    enum Fault {
+        /// The window closes as the audio opens.
+        Stop(Arc<AtomicBool>),
+        /// The file has no audio.
+        NoStream,
+        /// The audio can't be read.
+        Broken,
+    }
+
+    /// FFmpeg's backend, but for its audio open: `fault`.
+    #[derive(Debug)]
+    struct AudioFault {
+        inner: FfmpegBackend,
+        fault: Fault,
+    }
+
+    impl AudioFault {
+        fn new(fault: Fault) -> AudioFault {
+            AudioFault {
+                inner: FfmpegBackend::new(),
+                fault,
+            }
+        }
+    }
+
+    impl MediaBackend for AudioFault {
+        fn name(&self) -> &'static str {
+            "audio fault"
+        }
+
+        fn probe(&self, path: &Path) -> Result<ProbeReport, ProbeError> {
+            self.inner.probe(path)
+        }
+
+        fn open_video(
+            &self,
+            path: &Path,
+            req: &VideoRequest,
+        ) -> Result<Box<dyn VideoDecode>, MediaError> {
+            self.inner.open_video(path, req)
+        }
+
+        fn open_audio(
+            &self,
+            path: &Path,
+            req: &AudioRequest,
+        ) -> Result<Box<dyn AudioDecode>, MediaError> {
+            match &self.fault {
+                Fault::Stop(stop) => {
+                    stop.store(true, Ordering::SeqCst);
+                    self.inner.open_audio(path, req)
+                }
+                Fault::NoStream => Err(MediaError::NoStream {
+                    path: path.to_path_buf(),
+                    kind: "audio",
+                }),
+                Fault::Broken => Err(MediaError::Decode {
+                    path: path.to_path_buf(),
+                    reason: "a broken stream".into(),
+                }),
+            }
+        }
+
+        fn track_timing(
+            &self,
+            path: &Path,
+            stream: usize,
+        ) -> Result<Option<TrackTiming>, MediaError> {
+            self.inner.track_timing(path, stream)
+        }
+    }
+
+    /// The peek `backend` makes of the file with the cache in a folder of
+    /// its own, `name`, and whether it cached it there.
+    fn made(
+        backend: &dyn MediaBackend,
+        stop: &AtomicBool,
+        name: &str,
+    ) -> (Result<Peek, String>, bool) {
+        let media = media_of(file());
+        let key = Key::of(&media);
+        let root = dir(name);
+        let _ = std::fs::remove_dir_all(&root);
+        let peek = load_or_make(backend, Some(&root), &key, &media, stop);
+        (peek, root.join(key.file_name()).exists())
+    }
+
+    /// Review finding 4: a window closed while the audio is read is a
+    /// failure, never cached (its empty peaks would stand for good); a
+    /// file without an audio stream is a peek without peaks, cached; an
+    /// audio stream that can't be read fails, uncached. Control: without
+    /// the close, the same file's peek has peaks and is cached.
+    #[test]
+    fn a_peek_cut_short_or_unread_is_a_failure_and_never_cached() {
+        let closed = |backend: &dyn MediaBackend, stop: &AtomicBool| -> Result<(), String> {
+            match made(backend, stop, "closed") {
+                (Err(why), false) if why == CLOSED => Ok(()),
+                (peek, cached) => Err(format!(
+                    "{:?}, cached: {cached}",
+                    peek.map(|p| p.wave.len())
+                )),
+            }
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        closed(&AudioFault::new(Fault::Stop(stop.clone())), &stop).unwrap();
+
+        let open = AtomicBool::new(false);
+        let (peek, cached) = made(&AudioFault::new(Fault::NoStream), &open, "silent");
+        let peek = peek.unwrap();
+        assert!(peek.wave.is_empty() && !peek.thumbs.is_empty() && cached);
+
+        let (peek, cached) = made(&AudioFault::new(Fault::Broken), &open, "broken");
+        assert!(peek.unwrap_err().contains("a broken stream") && !cached);
+
+        // Control.
+        let plain = FfmpegBackend::new();
+        let why = must_fail("the peek of a window left open", closed(&plain, &open));
+        assert!(why.ends_with("cached: true"), "{why}");
+        assert!(!made(&plain, &open, "plain").0.unwrap().wave.is_empty());
+    }
+
+    /// FFmpeg's backend, but its video's first frame reported 0.2 s
+    /// into the file, as a file whose sound starts before its pictures
+    /// has it. FFmpeg gives a synthetic file's edit list to every stream
+    /// alike, so synth can't write such a file.
+    #[derive(Debug)]
+    struct LateVideo(FfmpegBackend);
+
+    /// A decoder whose `info` is the inner one's with `origin_pts` later.
+    #[derive(Debug)]
+    struct Late {
+        inner: Box<dyn VideoDecode>,
+        info: spherecut_media::backend::VideoStreamInfo,
+    }
+
+    impl VideoDecode for Late {
+        fn info(&self) -> &spherecut_media::backend::VideoStreamInfo {
+            &self.info
+        }
+
+        fn decode_path(&self) -> &spherecut_media::backend::DecodePath {
+            self.inner.decode_path()
+        }
+
+        fn seek(
+            &mut self,
+            target: Time,
+            mode: SeekMode,
+            stop: &StopToken,
+        ) -> Result<SeekOutcome, MediaError> {
+            self.inner.seek(target, mode, stop)
+        }
+
+        fn next_frame(
+            &mut self,
+            stop: &StopToken,
+        ) -> Result<spherecut_media::backend::NextFrame, MediaError> {
+            self.inner.next_frame(stop)
+        }
+
+        fn catch_up(&mut self, until: Option<Time>) {
+            self.inner.catch_up(until);
+        }
+
+        fn take_events(&mut self) -> Vec<spherecut_media::backend::DecoderEvent> {
+            self.inner.take_events()
+        }
+
+        fn stats(&self) -> spherecut_media::backend::DecodeStats {
+            self.inner.stats()
+        }
+    }
+
+    impl MediaBackend for LateVideo {
+        fn name(&self) -> &'static str {
+            "late video"
+        }
+
+        fn probe(&self, path: &Path) -> Result<ProbeReport, ProbeError> {
+            self.0.probe(path)
+        }
+
+        fn open_video(
+            &self,
+            path: &Path,
+            req: &VideoRequest,
+        ) -> Result<Box<dyn VideoDecode>, MediaError> {
+            let inner = self.0.open_video(path, req)?;
+            let mut info = inner.info().clone();
+            // 0.2 s in the stream's ticks.
+            let tb = info.time_base;
+            info.origin_pts += tb.den() / (5 * tb.num());
+            Ok(Box::new(Late { inner, info }))
+        }
+
+        fn open_audio(
+            &self,
+            path: &Path,
+            req: &AudioRequest,
+        ) -> Result<Box<dyn AudioDecode>, MediaError> {
+            self.0.open_audio(path, req)
+        }
+
+        fn track_timing(
+            &self,
+            path: &Path,
+            stream: usize,
+        ) -> Result<Option<TrackTiming>, MediaError> {
+            self.0.track_timing(path, stream)
+        }
+    }
+
+    /// Review finding 5: the peaks start at the video's first frame, as
+    /// the sound plays from there: a file of 0.4 s whose pictures start
+    /// 0.2 s into its sound has 0.2 s of peaks, 10 at 50 a second.
+    /// Control: read from the audio's first sample, as before, it has 20.
+    #[test]
+    fn the_peaks_start_at_the_videos_first_frame() {
+        let media = media_of(file());
+        let stop = AtomicBool::new(false);
+        let backend = LateVideo(FfmpegBackend::new());
+        let peek = make(&backend, &media, &stop).unwrap();
+        let near = |n: usize| (9..=11).contains(&n);
+        assert!(near(peek.wave.len()), "{} peaks", peek.wave.len());
+        assert!(peek.wave.iter().all(|p| *p > 32), "{:?}", peek.wave);
+        let whole = wave(&backend, &media, None, &stop).unwrap();
+        must_fail("the peaks from the audio's start", near(whole.len()));
+        assert!((19..=21).contains(&whole.len()), "{} peaks", whole.len());
+    }
+
+    /// Review finding 6: a job queued or running is pending, so that the
+    /// window repaints until it answers; none once every file has its
+    /// answer.
+    #[test]
+    fn peeks_are_pending_until_each_file_answers() {
+        let media = media_of(file());
+        let project = Project::untitled(media, spherecut_core::project::INITIAL_VIEW).unwrap();
+        let mut peeks = Peeks::new(Arc::new(FfmpegBackend::new()));
+        assert!(!peeks.pending(), "nothing asked for");
+        peeks.poll(&project, (0, 0));
+        assert!(peeks.pending(), "a file asked for");
+        let start = std::time::Instant::now();
+        while !peeks.settled() {
+            assert!(start.elapsed().as_secs() < 20, "no answer in 20 s");
+            std::thread::yield_now();
+            peeks.poll(&project, (0, 0));
+        }
+        assert!(!peeks.pending());
+        assert!(peeks.failed(project.media().first().unwrap()).is_none());
     }
 
     #[test]
