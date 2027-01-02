@@ -291,7 +291,8 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
     }
 
     // Step 4.
-    let (range, ranged) = changes(&mut project, args)?;
+    let (range, ranged) = changes(&mut project, args, warnings)?;
+    let saved = args.range.is_none() && ranged;
     let sequence = project.the_sequence();
     let preset = Preset::of(&sequence.output).ok_or_else(|| {
         let (w, h) = sequence.output.size();
@@ -398,8 +399,19 @@ fn render(args: &RenderArgs, warnings: &mut Vec<Warning>) -> Result<RenderResult
     if args.json {
         line(RenderEvent::Start(start));
     } else {
+        // The part, when it is the sequence's saved In to Out (the M5.9
+        // review's N2): a run without --range says what it took.
+        let part = if saved {
+            format!(
+                ", the sequence's saved In to Out, {} s to {} s",
+                seconds(range.start),
+                seconds(range.end)
+            )
+        } else {
+            String::new()
+        };
         to_stderr(&format!(
-            "rendering {} frames at {}×{} in {} to {}\n",
+            "rendering {} frames at {}×{} in {} to {}{part}\n",
             first.frames_total,
             size.0,
             size.1,
@@ -806,10 +818,24 @@ fn superseded_message(path: &Path, s: &Superseded) -> String {
 /// Step 4's changes to the project, made with its own edits so that its
 /// rules hold: `--preset`. The part of the sequence exported, in its
 /// time: `--range`'s, which the export's job takes (m5-plan 4), within
-/// the sequence from 0 to its end; without one the sequence's saved In
-/// and Out (M5.9, D130), held to its end; or all of it. Whether the job
-/// takes a range, the second value.
-fn changes(project: &mut Project, args: &RenderArgs) -> Result<(TimeRange, bool), Failure> {
+/// the sequence from 0 to its end; without one the project's saved range
+/// (M5.9, D130: the sequence's saved In and Out, held to its end, but
+/// for one clip, which takes its trim), as agents' `render` and the
+/// window's Export take it; or all of it, with `saved_range_unused` where
+/// a stored pair isn't taken. Whether the job takes a range, the second
+/// value.
+fn changes(
+    project: &mut Project,
+    args: &RenderArgs,
+    warnings: &mut Vec<Warning>,
+) -> Result<(TimeRange, bool), Failure> {
+    let saved = project.saved_range();
+    if args.range.is_none()
+        && let Some(why) = project.saved_range_unused()
+    {
+        tracing::warn!("{why}");
+        warnings.push(Warning::new(codes::warnings::SAVED_RANGE_UNUSED, why));
+    }
     let sequence = project.the_sequence();
     let mut edits = Vec::new();
     if let Some(p) = args.preset {
@@ -865,21 +891,13 @@ fn changes(project: &mut Project, args: &RenderArgs) -> Result<(TimeRange, bool)
                 shown(range.end)
             )));
         }
-    } else if !sequence.range.is_empty() {
-        let Some(marked) = sequence.marked() else {
-            return Err(out_of_range(format!(
-                "the sequence's saved In at {} s is at or past its end at {} s; give --range \
-                 (.. for all of it)",
-                seconds(sequence.range.start.unwrap_or(Time::ZERO)),
-                seconds(length)
-            )));
-        };
+    } else if let Some(marked) = saved {
         range = TimeRange {
             start: marked.start,
             end: marked.end,
         };
     }
-    let ranged = args.range.is_some() || !sequence.range.is_empty();
+    let ranged = args.range.is_some() || saved.is_some();
     if !edits.is_empty() {
         project.apply(&edits).map_err(|e| {
             failure(

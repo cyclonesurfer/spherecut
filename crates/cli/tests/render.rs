@@ -651,60 +651,93 @@ fn a_range_without_frames_is_out_of_range_and_one_without_dots_is_usage() {
     assert!(!out.exists());
 }
 
-/// Without `--range` a render takes the sequence's saved In and Out
-/// (M5.9, D130); `--range ..` renders all of it; and a saved In at or
-/// past the end is out of range, naming `--range`.
+/// Without `--range` a render takes the project's saved range (M5.9,
+/// D130; the M5.9 review's second finding), as agents' `render` and the
+/// window's Export do: a project of one clip takes its trim, whatever is
+/// saved, with `saved_range_unused`; cut in two, it takes the saved In
+/// to Out and says so in its words (the review's N2); `--range ..`
+/// renders all of it; and a saved In past the end marks nothing, so the
+/// render takes all of it, with `saved_range_unused`. Control: the one
+/// clip's render isn't the saved pair's two frames.
 #[test]
 fn a_render_without_a_range_takes_the_saved_in_and_out() {
     let dir = TempDir::new("saved-range");
     let src = clip(&dir, "grid", Pattern::Grid, 6);
     let p = project(&dir, &src);
     let f = |n: i64| FrameRate::FPS_30.frame_to_time(n).unwrap();
-    let mark = |range: InOut| {
+    let change = |edits: &dyn Fn(&Project) -> Vec<Edit>| {
         let mut project = file::load(&p).unwrap();
-        let sequence = project.the_sequence().id;
-        project
-            .apply(&[Edit::SetRange { sequence, range }])
-            .unwrap();
+        let edits = edits(&project);
+        project.apply(&edits).unwrap();
         file::save(&project, &p).unwrap();
+    };
+    let mark = |range: InOut| {
+        change(&|project: &Project| {
+            vec![Edit::SetRange {
+                sequence: project.the_sequence().id,
+                range,
+            }]
+        });
     };
     let start_of = |ran: &Ran| ran.lines[0]["result"].clone();
     let time = |t: Time| serde_json::to_value(t).unwrap();
-    let out = dir.join("out.mp4");
+    let unused = |ran: &Ran| {
+        ran.last()["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "saved_range_unused")
+    };
+    let all = json!({"start": time(f(0)), "end": time(f(6))});
 
+    // One clip: its trim.
     mark(InOut {
         start: Some(f(2)),
         end: Some(f(4)),
     });
-    let ran = run(&p, &out, &["--json", "--draft"]);
-    assert_eq!(ran.ok()["frames"], 2);
-    let start = start_of(&ran);
-    assert_eq!(start["frames"], 2);
-    assert_eq!(
-        start["range"],
-        json!({"start": time(f(2)), "end": time(f(4))})
+    let one = dir.join("one.mp4");
+    let ran = run(&p, &one, &["--json", "--draft"]);
+    let frames = ran.ok()["frames"].clone();
+    assert_eq!(frames, 6);
+    must_fail("the one clip's render of the saved pair", frames == 2);
+    assert_eq!(start_of(&ran)["range"], all);
+    assert!(unused(&ran), "{:?}", ran.last());
+
+    // Cut in two: the saved pair, said in words.
+    change(&|project: &Project| {
+        let v1 = project.the_sequence().tracks[0].id;
+        spherecut_core::project::timeline::razor(project, f(3), &[v1])
+            .unwrap()
+            .edits
+    });
+    let out = dir.join("out.mp4");
+    let human = spherecut()
+        .args(render_args(&p, &out, &["--draft"]))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&human.stderr);
+    assert_eq!(human.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains("rendering 2 frames")
+            && stderr.contains("the sequence's saved In to Out, 0.067 s to 0.133 s"),
+        "{stderr}"
     );
 
-    let all = dir.join("all.mp4");
-    let ran = run(&p, &all, &["--json", "--draft", "--range", ".."]);
+    let whole = dir.join("all.mp4");
+    let ran = run(&p, &whole, &["--json", "--draft", "--range", ".."]);
     assert_eq!(ran.ok()["frames"], 6);
+    assert!(!unused(&ran));
 
-    // An In alone past the end marks nothing.
+    // An In alone past the end marks nothing: all of it, and why.
     mark(InOut {
         start: Some(f(20)),
         end: None,
     });
     let late = dir.join("late.mp4");
     let ran = run(&p, &late, &["--json", "--draft"]);
-    let message = ran.failed(1, "out_of_range")["message"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert!(
-        message.contains("saved In") && message.contains("--range"),
-        "{message}"
-    );
-    assert!(!late.exists());
+    assert_eq!(ran.ok()["frames"], 6);
+    assert_eq!(start_of(&ran)["range"], all);
+    assert!(unused(&ran), "{:?}", ran.last());
 }
 
 #[test]

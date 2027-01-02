@@ -1042,6 +1042,53 @@ fn the_saved_range() {
     assert!(e.to_string().contains("is not before the Out"), "{e}");
 }
 
+/// One saved-range rule (the M5.9 review's second finding):
+/// `saved_range` is `None` for M2's one clip, which takes its trim, its
+/// stored pair kept and said to be unused; a razor into two clips makes
+/// it the sequence's `marked` pair; an In at or past the end marks
+/// nothing, in words that say all of the sequence is taken; none stored
+/// says nothing. Control: the sequence's own `marked` of the one clip is
+/// the pair, which the rule leaves out.
+#[test]
+fn one_saved_range_rule() {
+    let mut p = project();
+    let s = sequence(&p);
+    let v1 = p.the_sequence().tracks[0].id;
+    let set = |a: i64, b: Option<i64>| Edit::SetRange {
+        sequence: s,
+        range: InOut {
+            start: Some(frame(a)),
+            end: b.map(frame),
+        },
+    };
+    assert_eq!(p.saved_range_unused(), None, "none stored");
+    p.apply(&[set(30, Some(90))]).unwrap();
+    assert!(p.is_one_clip());
+    assert_eq!(p.saved_range(), None, "one clip takes its trim");
+    let words = p.saved_range_unused().unwrap();
+    assert!(words.contains("one clip"), "{words}");
+    let marked = Range {
+        start: frame(30),
+        end: frame(90),
+    };
+    must_fail(
+        "the one clip's saved range, were it the sequence's marked pair",
+        p.saved_range() == p.the_sequence().marked(),
+    );
+    let cut = spherecut_core::project::timeline::razor(&p, frame(150), &[v1]).unwrap();
+    p.apply(&cut.edits).unwrap();
+    assert!(!p.is_one_clip());
+    assert_eq!(p.saved_range(), Some(marked), "two clips take the pair");
+    assert_eq!(p.saved_range_unused(), None);
+    p.apply(&[set(400, None)]).unwrap();
+    assert_eq!(p.saved_range(), None, "an In past the end");
+    let words = p.saved_range_unused().unwrap();
+    assert!(
+        words.contains("at or past its end") && words.contains("all of the sequence"),
+        "{words}"
+    );
+}
+
 /// A video clip's own sound (the M5.9 review's first finding): `set_clip`
 /// turns it off and on, one step undone by the old value; an audio clip's
 /// can't be off; an insert with its sound on an audio track turns the

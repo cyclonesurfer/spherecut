@@ -154,7 +154,12 @@ pub fn run(req: Request, cx: &Ctx) -> Result<(Value, Vec<rpc::Image>), ToolError
                 .as_ref()
                 .map(|t| at("from", t, Some(rate)))
                 .transpose()?;
+            // Without `from`, where `render` starts without a range: the
+            // saved In (the M5.9 review's third finding).
             let frames = sequence::Frames::new(&loaded.project, from, "from")?;
+            if from.is_none() {
+                warnings.extend(sequence::range_unused(&loaded.project));
+            }
             let ours = f64::from(size.0) / f64::from(size.1.max(1));
             if (ours / frames.aspect() - 1.0).abs() > 0.01 {
                 let (w, h) = loaded.project.the_sequence().output.size();

@@ -196,6 +196,13 @@ pub mod codes {
         /// the frame is rendered as at Off, and the message says why
         /// (M4.8).
         pub const NOT_STABILIZED: &str = "not_stabilized";
+        /// render: the sequence's saved In and Out are stored but not
+        /// taken, and the run exports what it would without them: a
+        /// project of one clip at the sequence's start, which takes its
+        /// trim, or an In at or past the sequence's end, which takes all
+        /// of it (the M5.9 review's second finding). Agents' `render`,
+        /// `compare` and `look` give it so too.
+        pub const SAVED_RANGE_UNUSED: &str = "saved_range_unused";
 
         pub const ALL: &[&str] = &[
             STEREO_LEFT_EYE,
@@ -207,6 +214,7 @@ pub mod codes {
             GEOMETRY_ASSUMED,
             PROVISIONAL_GEOMETRY,
             NOT_STABILIZED,
+            SAVED_RANGE_UNUSED,
         ];
     }
 }

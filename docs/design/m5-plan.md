@@ -708,9 +708,19 @@ and what it replaces, as m3-plan.md's section 0 does.
   `markers_skipped`, and the pair as `range: {start, end}`. Agents' `render` and
   `spherecut render` without a range render the saved pair, held to the end, as Export
   does, or all of the sequence when none is saved; `range: {}` and `--range ..` render
-  all of it; a saved In at or past the end is out of range. Agents' answer says
-  `range: {from, to, saved}` when it renders a part. `tools/list` is unchanged: 12,286
-  of 12,288 bytes, A1's 7,145 of 7,168.
+  all of it. Agents' answer says `range: {from, to, saved}` when it renders a part.
+  `tools/list` is unchanged in size: 12,286 of 12,288 bytes, A1's 7,145 of 7,168.
+- **3.4 and 8, one saved-range rule (the M5.9 review's second and third findings;
+  D130).** `Project::saved_range` is what the window's Export and loop, agents' `render`,
+  `compare`, `look` and `check`, and `spherecut render` take without a range of their
+  own: the sequence's marked pair, but none for a project of one clip, which takes its
+  trim (its ruler draws no sequence markers or pair, and agents' `set_range` and
+  `add_sequence_marker` there warn `sequence_marks_unused`), and none for a saved In at
+  or past the end, which every surface takes as all of the sequence, saying so
+  (`saved_range_unused`; the Export window's In to Out says the In is past the end)
+  rather than `render` refusing it while the window opened to all. `compare`'s `from`
+  defaults to the saved In and takes render's answer's `{exact, seconds}`; `look`'s
+  project times count from the saved In.
 - **3.3, audio-only media: M6.** Not in M5.9. `Media.video` is required and some 70
   places in the library crates read its rate, size, duration or stream. It takes a media
   of sound alone in the model with a schema bump; validation that a video track's clip

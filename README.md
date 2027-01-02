@@ -588,8 +588,12 @@ D51); each flag changes one for this run only, and isn't saved:
 - `--range IN..OUT`: the part of the sequence, in sequence time, each
   end as frame's `--time` takes it and either left out (`2..7.5`,
   `1:00..90f`, `5..`, `..10`; `..` is all of it). Without it, the
-  sequence's saved In and Out (set with I and O in the window), or all
-  of it when none is saved.
+  sequence's saved In and Out (set with I and O in the window), as the
+  window's Export and agents' `render` take them, or all of it when
+  none is saved. A project of one clip takes its trim, whatever its
+  sequence has saved, and a saved In at or past the sequence's end
+  marks nothing, so all of it is rendered; either way the run warns
+  (`saved_range_unused`).
 - `--decoder` (`auto`: VA-API on the rendering GPU's node, going on in
   software, as frame's `auto` does; for a camera's pair, Vulkan Video
   where doctor's checks say it decodes the lenses' format, else VA-API

@@ -17733,9 +17733,34 @@ the previous marker, the sequence's in a sequence. Snapping takes the
 sequence's markers and its saved In and Out. Agents' `project` part
 `sequence` lists the markers (20 a page, `SEQUENCE_MARKERS`) and the
 pair as `range`; agents' `render` and `spherecut render` without a range
-render the saved pair (`range: {}` or `--range ..` for all of it) and
-refuse a saved In at or past the end as out of range; the agents'
-answer says `range.saved`.
+render the saved pair (`range: {}` or `--range ..` for all of it); the
+agents' answer says `range.saved`.
+
+One rule for the saved pair (the M5.9 review's second and third
+findings). `Project::saved_range` is what every surface takes without a
+range of its own: the window's Export and loop, agents' `render`,
+`compare`, `look` and `check`, and `spherecut render`. It is the
+sequence's `marked` pair, but `None` for M2's one clip at the
+sequence's start (`Project::is_one_clip`), which takes its trim as
+before, its sequence's stored pair and markers kept for when it has
+more clips; the ruler of a one-clip project draws neither, they are no
+snap targets, and Shift+M and Ctrl+Shift+M visit the clip's markers.
+Agents' `set_range` and `add_sequence_marker` on such a project answer
+with `sequence_marks_unused`. A saved In at or past the end marks
+nothing: the build had `render` refuse it while the window's Export
+silently opened to all of it, and now both take all of the sequence,
+and say so: `render`, `compare`, `look` and `spherecut render` warn
+`saved_range_unused`, and the Export window's "In to Out" choice reads
+"the saved In is at or past the end". All of it was chosen over a
+refusal everywhere because the window can't refuse to open its Export
+or to loop, the pair stays in the file for the user to fix, and the
+warning reaches an agent before a frame is rendered. `compare` of a
+project starts by default where that render starts, the saved In, and
+runs to the saved Out; its `from` also takes `render`'s answer's
+`range.from` as given, `{exact, seconds}` (the schema's `anyOf` gains
+an object branch; `tools/list` stays 12,286 of 12,288 bytes with
+compare's descriptions shortened). `look` of a project counts its times
+from the saved In, as the render's frames.
 
 A clip's own sound (the M5.9 review's first finding). A clip carries
 `audio: {enabled}` (`Clip.audio`, m5-plan 3.2's name), written only

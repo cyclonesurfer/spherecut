@@ -247,11 +247,12 @@ impl AppState {
         if self.export.name.is_empty() {
             self.export.name = default_name(&doc.name());
         }
-        // A sequence's saved In and Out, when set, are what it opens to
-        // (M5.9); otherwise all of it. One clip keeps the span last
-        // chosen.
+        // A sequence's saved In and Out, when they mark any of it, are
+        // what it opens to (M5.9; `Project::saved_range`, the rule
+        // `render` keeps too); otherwise all of it. One clip keeps the
+        // span last chosen.
         if !self.export.running() && self.sequence_mode() {
-            self.export.span = if doc.project.the_sequence().marked().is_some() {
+            self.export.span = if doc.project.saved_range().is_some() {
                 Span::Range
             } else {
                 Span::Trim
@@ -380,7 +381,7 @@ impl AppState {
         let span = match (&self.reframe.doc, self.export.span) {
             (Some(doc), Span::Selection) => selection_span(doc),
             (Some(doc), Span::Range) => {
-                let Some(range) = doc.project.the_sequence().marked() else {
+                let Some(range) = doc.project.saved_range() else {
                     return;
                 };
                 let project = doc.project.clone();
@@ -877,7 +878,9 @@ fn settings_ui(s: &mut AppState, ui: &mut egui::Ui) {
     let before = settings;
     let selection = selection_span(doc);
     let sequence = s.sequence_mode();
-    let marked = doc.project.the_sequence().marked();
+    let marked = doc.project.saved_range();
+    // A stored In at or past the end marks nothing: the choice says so.
+    let past_end = sequence && marked.is_none() && !doc.project.the_sequence().range.is_empty();
     let audio_why = match s.export.audio.as_ref().map(|a| &a.state) {
         Some(Check::Done(why)) => why.clone(),
         _ => None,
@@ -996,6 +999,9 @@ fn settings_ui(s: &mut AppState, ui: &mut egui::Ui) {
                                 format_time(r.start),
                                 format_time(r.end)
                             ),
+                            None if past_end => {
+                                "In to Out (the saved In is at or past the end)".to_owned()
+                            }
                             None => "In to Out (set them with I and O)".to_owned(),
                         };
                         ui.add_enabled_ui(marked.is_some(), |ui| {

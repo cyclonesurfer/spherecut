@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "compare",
-  "description": "How alike two videos are, or a video and a project's render: luma PSNR and SSIM, the worst and mean.",
+  "description": "How alike two videos are, or a video and a project's render: luma PSNR and SSIM, worst and mean.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -15,11 +15,11 @@
     },
     "against_file": {
       "type": "string",
-      "description": "A video of its size."
+      "description": "Same-size video."
     },
     "against_project": {
       "type": "string",
-      "description": "A .spherecut file."
+      "description": "A project file."
     },
     "from": {
       "anyOf": [
@@ -28,9 +28,12 @@
         },
         {
           "type": "array"
+        },
+        {
+          "type": "object"
         }
       ],
-      "description": "As render's range.from; the render's start by default."
+      "description": "As render's range.from or answer; its start by default."
     },
     "times": {
       "type": "array",
@@ -51,13 +54,13 @@
     },
     "count": {
       "type": "integer",
-      "description": "Spread this many.",
+      "description": "Spread so many.",
       "minimum": 1,
       "maximum": 24
     },
     "sheet": {
       "type": "boolean",
-      "description": "An image of the worst four."
+      "description": "Image the worst four."
     }
   }
 }

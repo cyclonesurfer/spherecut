@@ -498,12 +498,14 @@ pub(crate) fn prune(s: &mut AppState) {
     s.timeline
         .selection
         .retain(|c| doc.project.clip(*c).is_some());
-    let sequence = doc.project.the_sequence();
+    // A marker gone, or hidden with its project now one clip.
     if s.timeline
         .marker
-        .is_some_and(|m| sequence.marker(m).is_none())
+        .is_some_and(|m| !shown_markers(&doc.project).iter().any(|k| k.id == m))
     {
         s.timeline.marker = None;
+        s.timeline.marker_drag = None;
+        s.timeline.marker_rename = None;
     }
     // After the path the last edit chose is taken (`sequence::tick` runs
     // first): a seek of the sequence player that a switch to it just
@@ -1981,7 +1983,8 @@ fn ruler_ui(s: &mut AppState, ui: &mut egui::Ui, ruler: Rect, view: View) {
         Some((id, _, to)) if id == m.id => to,
         _ => m.at,
     };
-    for m in &sequence.markers {
+    let markers = shown_markers(&project);
+    for m in markers {
         let x = mx(drawn_at(m));
         if x < ruler.left() - MARKER_HIT_PT || x > ruler.right() + MARKER_HIT_PT {
             continue;
@@ -2027,8 +2030,7 @@ fn ruler_ui(s: &mut AppState, ui: &mut egui::Ui, ruler: Rect, view: View) {
     }
     // The marker under a point of the ruler: the nearest within reach.
     let hit = |pos: Pos2| -> Option<&Marker> {
-        sequence
-            .markers
+        markers
             .iter()
             .map(|m| (m, (mx(m.at) - pos.x).abs()))
             .filter(|(_, d)| *d <= MARKER_HIT_PT)
@@ -2168,6 +2170,11 @@ fn rename_marker_ui(
 /// what the loop and the Export window take.
 pub fn marks(s: &AppState) -> [Option<Time>; 2] {
     s.reframe.doc.as_ref().map_or([None; 2], |d| {
+        // One clip takes its trim: its sequence's pair is kept, not shown
+        // (the M5.9 review's second finding).
+        if d.project.is_one_clip() {
+            return [None; 2];
+        }
         let r = d.project.the_sequence().range;
         [r.start, r.end]
     })
@@ -2267,14 +2274,19 @@ pub fn delete_marker(s: &mut AppState) {
 }
 
 /// The sequence's markers' times, for the previous and next marker keys
-/// and the snaps.
+/// and the snaps; none for one clip, whose sequence's markers are kept,
+/// not shown (the M5.9 review's second finding).
 pub fn marker_times(project: &Project) -> Vec<Time> {
-    project
-        .the_sequence()
-        .markers
-        .iter()
-        .map(|m| m.at)
-        .collect()
+    shown_markers(project).iter().map(|m| m.at).collect()
+}
+
+/// The sequence's markers the window shows: all of them, but none for
+/// one clip.
+fn shown_markers(project: &Project) -> &[Marker] {
+    if project.is_one_clip() {
+        return &[];
+    }
+    &project.the_sequence().markers
 }
 
 /// The times a snap lands on: each clip's head and tail, but those of
@@ -2295,7 +2307,9 @@ fn targets(project: &Project, except: &[ClipId], moving: &[Time], playhead: Time
     // frames, and an edge snapped there would be off the grid (review
     // finding 8).
     out.push(on_grid(sequence, playhead));
-    out.extend([sequence.range.start, sequence.range.end].iter().flatten());
+    if !project.is_one_clip() {
+        out.extend([sequence.range.start, sequence.range.end].iter().flatten());
+    }
     out.extend(marker_times(project));
     out
 }

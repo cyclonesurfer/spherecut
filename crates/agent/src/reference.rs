@@ -257,15 +257,17 @@ pub const OPS: &[Op] = &[
         op: "add_sequence_marker",
         does: "A named moment in the sequence, at in its time; it may lie past the end. \
                set_marker, remove_marker and rename take it by id. project's part sequence \
-               lists them.",
+               lists them. A project of one clip keeps them, unshown until it has more clips \
+               (a warning says so).",
         example: r#"{"op": "add_sequence_marker", "sequence": 2, "marker": {"at": "4", "name": "the drop"}}"#,
     },
     Op {
         op: "set_range",
         does: "The sequence's saved In and Out, in its time, both replaced: start alone marks \
-               to the end, end alone from 0, {} clears them, start before end. render without \
-               a range renders it (range {} renders all), as the window's Export and loop \
-               take it.",
+               to the end, end alone from 0, {} clears them, start before end. render, compare \
+               and look without a range take it, as the window's Export and loop do (render's \
+               range {} renders all). A project of one clip takes its trim instead, and an In \
+               at or past the end marks nothing, so all of it is taken; each with a warning.",
         example: r#"{"op": "set_range", "sequence": 2, "range": {"start": "1", "end": "9.5"}}"#,
     },
     Op {

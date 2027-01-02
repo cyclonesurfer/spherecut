@@ -345,18 +345,12 @@ pub(crate) fn tick(s: &mut AppState) {
 /// isn't set or they mark none of it (an In past the end).
 fn sync_loop(s: &mut AppState) {
     let end = s.sequence_duration();
-    let [mark_in, mark_out] = crate::timeline_pane::marks(s);
-    let want = end.filter(|_| s.reframe.looping).map(|end| {
-        let span = (
-            mark_in.unwrap_or(Time::ZERO),
-            mark_out.unwrap_or(end).min(end),
-        );
-        if span.0 < span.1 {
-            span
-        } else {
-            (Time::ZERO, end)
-        }
-    });
+    // The project's saved range, the part Export and `render` take (the
+    // M5.9 review's second finding), or all of it.
+    let saved = s.reframe.doc.as_ref().and_then(|d| d.project.saved_range());
+    let want = end
+        .filter(|_| s.reframe.looping)
+        .map(|end| saved.map_or((Time::ZERO, end), |r| (r.start, r.end)));
     let Some(q) = &mut s.seq else {
         return;
     };

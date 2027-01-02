@@ -316,6 +316,7 @@ pub fn run(req: Request, cx: &Ctx, jobs: Option<&Jobs>) -> Result<Value, ToolErr
     let touched = touched_by(&step.edits, &spans, &wire_ops);
     let mut warnings = doubts.said;
     warnings.extend(outside_trim(&before, &project, &touched));
+    warnings.extend(marks_unused(&project, &step.edits));
     if reset {
         out["history_reset"] = json!(true);
     }
@@ -1373,6 +1374,26 @@ fn set_source_error(i: usize, code: Code, message: String) -> EditError {
         op: "set_source",
         problem: Problem::new(code, message),
     }
+}
+
+/// The warning of a sequence marker added or a saved range set on a
+/// project of one clip at the sequence's start, which takes its trim:
+/// they are kept, but nothing shows or takes them until the project has
+/// more clips (the M5.9 review's second finding).
+fn marks_unused(project: &Project, edits: &[Edit]) -> Option<Warning> {
+    let marked = edits.iter().any(|e| match e {
+        Edit::AddSequenceMarker { .. } => true,
+        Edit::SetRange { range, .. } => !range.is_empty(),
+        _ => false,
+    });
+    (marked && project.is_one_clip()).then(|| {
+        Warning::new(
+            "sequence_marks_unused",
+            "the project is one clip at the sequence's start, which takes its trim: the \
+             sequence's markers and saved In and Out are kept, but the window shows none and \
+             render, compare and look take none until it has more clips",
+        )
+    })
 }
 
 /// The fields whose values are times.

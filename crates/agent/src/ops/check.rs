@@ -1278,7 +1278,11 @@ fn run_project(path: &Path, target: Option<Target>, cx: &Ctx) -> Result<Value, T
             .map_or_else(|| m.path.clone(), |(_, p)| p.clone())
     });
     let gpu = super::look::gpu()?;
-    let job = ExportJob::new(project, PathBuf::from(RENDER_NAME), (*gpu).clone());
+    // The part `render` takes without a range: the saved In to Out, or
+    // all of it (the M5.9 review's second finding).
+    let range = project.saved_range();
+    let mut job = ExportJob::new(project, PathBuf::from(RENDER_NAME), (*gpu).clone());
+    job.range = range;
     let prepared = spherecut_export::prepare(&job).map_err(|e| super::render::prepare_error(&e))?;
     let planned =
         spherecut_export::planned(&job, &prepared).map_err(|e| super::render::prepare_error(&e))?;

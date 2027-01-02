@@ -1095,4 +1095,83 @@ fn i_and_o_are_saved_and_the_loop_and_the_export_take_them() {
         spherecut_app::export::Span::Trim
     );
     h.get_by_label_contains("All of the sequence, ");
+    h.get_by_label("Close").click();
+    h.step();
+
+    // A saved In at or past the end marks nothing (the M5.9 review's
+    // second finding): Export opens to all of it and says why, and the
+    // loop plays all of it, as `render` takes all of it.
+    let sequence = project_of(&h).the_sequence().id;
+    let set = |range: InOut| Edit::SetRange { sequence, range };
+    let past = InOut {
+        start: Some(at(30)),
+        end: None,
+    };
+    assert!(h.state_mut().state.edit("Set in", &[set(past)]));
+    h.step();
+    press_key(&mut h, egui::Modifiers::COMMAND, egui::Key::E);
+    assert_eq!(
+        h.state().state.export.span,
+        spherecut_app::export::Span::Trim
+    );
+    h.get_by_label_contains("In to Out (the saved In is at or past the end)");
+    h.get_by_label("Close").click();
+    h.step();
+    press_key(&mut h, egui::Modifiers::COMMAND, egui::Key::L);
+    common::step_until(&mut h, Duration::from_secs(20), "the loop", |a| {
+        a.state.seq.as_ref().and_then(|q| q.looped()) == Some((Time::ZERO, at(24)))
+    });
+    press_key(&mut h, egui::Modifiers::COMMAND, egui::Key::L);
+
+    // A project of one clip takes its trim: the ruler draws neither its
+    // sequence's saved pair nor its markers, though the file keeps both.
+    // Control: with more clips the marker is drawn.
+    let marker = Edit::AddSequenceMarker {
+        sequence,
+        marker: spherecut_core::project::Marker {
+            id: spherecut_core::project::MarkerId::NEW,
+            at: at(2),
+            name: "kept".into(),
+        },
+    };
+    assert!(h.state_mut().state.edit("Mark", &[set(marked), marker]));
+    h.step();
+    h.step();
+    must_fail(
+        "the marker undrawn with three pairs",
+        h.query_by_label_contains(": kept").is_none(),
+    );
+    let p = project_of(&h);
+    let first = p.the_sequence().tracks[0].clips[0].id;
+    let mut edits: Vec<Edit> = p
+        .the_sequence()
+        .tracks
+        .iter()
+        .flat_map(|t| &t.clips)
+        .filter(|c| c.id != first)
+        .map(|c| Edit::RemoveClip { clip: c.id })
+        .collect();
+    edits.push(Edit::SetClip {
+        clip: first,
+        at: None,
+        start: None,
+        end: None,
+        track: None,
+        audio: Some(ClipAudio::ON),
+    });
+    assert!(h.state_mut().state.edit("One clip", &edits));
+    common::step_until(&mut h, Duration::from_secs(20), "one clip", |a| {
+        !a.state.sequence_mode()
+    });
+    h.state_mut().state.timeline.shown = true;
+    h.step();
+    h.step();
+    let p = project_of(&h);
+    assert!(p.is_one_clip());
+    assert_eq!(p.the_sequence().range, marked, "kept");
+    assert_eq!(p.the_sequence().markers.len(), 1, "kept");
+    assert!(timeline_pane::shown(&h.state().state));
+    assert_eq!(timeline_pane::marks(&h.state().state), [None, None]);
+    assert!(h.query_by_label_contains(": kept").is_none());
+    assert!(timeline_pane::marker_times(&p).is_empty());
 }

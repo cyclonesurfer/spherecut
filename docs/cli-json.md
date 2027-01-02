@@ -348,6 +348,7 @@ render's `warnings[].code`, which don't fail the run: `stereo_left_eye`,
 | `stereo_mix` | A 360 export of a sequence whose heard clips are some ambiX and some not (M5.2, D122): the mix is stereo, an ambiX clip's sound mixed down to stereo as a flat export's is; the message names a clip that isn't ambiX |
 | `free_space_unknown` | The output's folder can't say how much room it has, so it wasn't checked |
 | `lens_short` | The clip's media is a camera's pair one of whose lenses has fewer frames than the other: the export ends at the shorter lens's last frame, where the player ends the pair, and the message is the viewer's words for it, the lens named as the window names it ("Lens A, track 1 has 1 fewer frame than the other lens") |
+| `saved_range_unused` | Without `--range`, the sequence's saved In and Out are stored but not taken (the M5.9 review's second finding): the project is one clip at the sequence's start, which takes its trim ("the project is one clip at the sequence's start, which takes its trim: the sequence's saved In and Out are kept for when it has more clips"), or the saved In is at or past the sequence's end, which marks nothing, so all of it is rendered ("the sequence's saved In at {t} s is at or past its end at {t} s, so it marks nothing: all of the sequence is taken"). Agents' `render`, `compare` and `look` give it so too |
 | `not_stabilized` | The clip's media asks for stabilisation (its `stabilize` mode isn't `off`) and it can't be applied, so the frames are rendered as at Off and `result.stabilize` is left out: "media {id} is not stabilised: {why}", why being "no IMU in the file", "the camera's IMU was never measured (…)", "the frames fall outside the IMU's span ({n} of {N}): Sync it" (any frame of the file, not only the range exported) "the IMU couldn't be read: {the camera's words}", "the IMU couldn't be analysed: {why}" or "the file isn't a camera's: it has no Insta360 trailer". `frame --project` and agents' renders of a project give it so too (M4.8) |
 
 A hardware encoder or decode the export didn't take is not a warning:
@@ -987,7 +988,10 @@ for this run and is not saved (`spherecut render --help` lists them):
 the sequence, each end as frame's `--time` takes it, such as `2..7.5`,
 `1:00..90f`, `5..` or `..10`, `..` for all of it; without it, the
 sequence's saved In and Out, held to its end, or all of it when none
-is saved (M5.9); a saved In at or past the end is `out_of_range`),
+is saved (M5.9); a project of one clip takes its trim whatever is
+saved, and a saved In at or past the end marks nothing, so all of it is
+rendered, each with `saved_range_unused`; the human start line names
+the saved part it took),
 `--draft` (half each side, rounded up to
 a multiple of 8, with the encoder's fastest settings), `--audio`
 (`copy`, `aac`, `none`), `--motion-blur`, `--eight-bit` (8-bit from a

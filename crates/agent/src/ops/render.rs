@@ -80,25 +80,17 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     let out = cx.roots.output("output", &req.output)?;
 
     // The part of the sequence the export takes, in its time: without a
-    // range, the sequence's saved In and Out (M5.9, D130), as the
-    // window's Export takes them, or all of it.
-    let saved = req.range.is_none() && !project.the_sequence().range.is_empty();
+    // range, the project's saved range (M5.9, D130: the sequence's saved
+    // In and Out, but for one clip, which takes its trim), as the
+    // window's Export takes it, or all of it, saying why a stored pair
+    // isn't taken.
+    let mut warnings: Vec<Value> = Vec::new();
+    let saved = req.range.is_none() && project.saved_range().is_some();
+    if req.range.is_none() {
+        warnings.extend(sequence::range_unused(&project).map(|w| json!(w)));
+    }
     let span = match (&req.range, project.single_clip("")) {
-        (None, _) if saved => match project.the_sequence().marked() {
-            Some(r) => Some(r),
-            None => {
-                return Err(ToolError::new(
-                    codes::OUT_OF_RANGE,
-                    "the sequence's saved In is at or past its end, so it marks nothing",
-                )
-                .at("range")
-                .next(
-                    "give a range ({} renders all of it), or move or clear the saved one with \
-                       edit's set_range",
-                ));
-            }
-        },
-        (None, _) => None,
+        (None, _) => project.saved_range(),
         (Some(r), Ok(clip)) => {
             let rate = media
                 .iter()
@@ -172,7 +164,6 @@ pub fn run(req: Request, cx: &Ctx, jobs: &Jobs) -> Result<Value, ToolError> {
     job.range = span;
     let prepared = spherecut_export::prepare(&job).map_err(|e| prepare_error(&e))?;
     let needed = spherecut_export::needed_bytes(&job, &prepared).map_err(|e| prepare_error(&e))?;
-    let mut warnings = Vec::new();
     if let Some(w) = room(out.path(), needed, free_space(out.dir()))? {
         warnings.push(w);
     }

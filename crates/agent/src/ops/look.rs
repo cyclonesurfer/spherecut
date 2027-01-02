@@ -220,12 +220,16 @@ pub struct View {
 }
 
 /// A time as an agent writes it (a1-plan section 4.1): a string, or a
-/// `[num, den]` pair of seconds, which `time` checks.
+/// `[num, den]` pair of seconds, which `time` checks; or, where a
+/// schema takes one (`compare`'s `from`, the M5.9 review's third
+/// finding), a time as a result gives it, `{exact, seconds}`, read by
+/// its `exact`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
 pub enum TimeArg {
     Text(String),
     Pair(Vec<Value>),
+    Given(serde_json::Map<String, Value>),
 }
 
 #[derive(Debug, Deserialize)]
@@ -567,6 +571,21 @@ pub(crate) fn time(arg: &str, t: &TimeArg) -> Result<TimeSpec, ToolError> {
             let r = Rational::new(num, den).map_err(|_| pair())?;
             Ok(TimeSpec::Time(Time::seconds(r)))
         }
+        TimeArg::Given(m) => match m.get("exact").and_then(Value::as_str) {
+            Some(exact) => match exact.parse::<Rational>() {
+                Ok(r) if r < Rational::ZERO => Err(bad(
+                    format!("{arg}.exact"),
+                    "a time can't be negative: the clip starts at 0",
+                )),
+                Ok(r) => Ok(TimeSpec::Time(Time::seconds(r))),
+                Err(e) => Err(bad(format!("{arg}.exact"), e.to_string())),
+            },
+            None => Err(bad(
+                arg,
+                "an object is a time as a result gives it, with its exact",
+            )
+            .valid("such as {\"exact\": \"1001/30000\", \"seconds\": 0.0333}")),
+        },
     }
 }
 
@@ -1538,6 +1557,8 @@ fn run_project(
     let plan = plan(req, cx)?;
     cx.call.check()?;
     let loaded = sequence::load(cx, "project", path)?;
+    // The render's frames, the saved In to Out when it takes them (the
+    // M5.9 review's third finding).
     let frames = sequence::Frames::new(&loaded.project, None, "project")?;
     if req.mode == Mode::Seam {
         return seam_project(req, path, &plan, &loaded, frames, cx);
@@ -1556,6 +1577,7 @@ fn run_project(
     let gpu = gpu()?;
     let stop = still::Stop::new(cx.call.token(), cx.call.interrupt());
     let mut warnings: Vec<Warning> = Vec::new();
+    warnings.extend(sequence::range_unused(&loaded.project));
     let stopped = |f: &Failure| f.code == codes::CANCELLED;
     let failed = |f: &Failure| {
         if stopped(f) {
@@ -2458,6 +2480,25 @@ mod tests {
             assert_eq!(
                 e.map(|e| (e.code, e.argument)),
                 Some((codes::BAD_ARGUMENT, Some("times[1]".into()))),
+                "{bad}"
+            );
+        }
+        // A time as a result gives it (the M5.9 review's third finding),
+        // read by its exact; without one, or negative, refused.
+        let third = Time::seconds(Rational::new(1, 3).expect("rational"));
+        assert_eq!(
+            time("from", &s(serde_json::to_value(third).expect("json"))).ok(),
+            Some(TimeSpec::Time(third))
+        );
+        for (bad, arg) in [
+            (json!({"seconds": 0.5}), "from"),
+            (json!({"exact": "-1/3", "seconds": -0.333}), "from.exact"),
+            (json!({"exact": "soon"}), "from.exact"),
+        ] {
+            let e = time("from", &s(bad.clone())).err();
+            assert_eq!(
+                e.map(|e| (e.code, e.argument)),
+                Some((codes::BAD_ARGUMENT, Some(arg.into()))),
                 "{bad}"
             );
         }

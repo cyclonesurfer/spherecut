@@ -367,7 +367,10 @@ file.
   sequence marker's id, rather than three more ops, since ids are unique
   in a project; no colour on a marker (not cheap in the pane or the
   file now); `render` and `spherecut render` take the saved pair by
-  default, as Export does, with `{}` and `..` for all of it, so an
+  default, as Export does, with `{}` and `..` for all of it, and
+  (after the review) all read one rule, `Project::saved_range`: none
+  for a project of one clip, which takes its trim, and none for an In
+  at or past the end, each taken as all of it with a warning, so an
   agent, a script and the window export the same part of one file;
   Delete takes clips first, then the selected marker, then keys;
   Shift+M and Ctrl+Shift+M for next and previous marker (Ctrl+Alt+L,

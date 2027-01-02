@@ -108,6 +108,7 @@ const CODES: &[&str] = &[
     "pose_not_applied",
     "provisional_geometry",
     "render_failed",
+    "saved_range_unused",
     "stereo_left_eye",
     "stereo_mix",
     "stereo_unknown",

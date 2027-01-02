@@ -353,7 +353,10 @@ when a call gives `output` and `project` when it gives `create`, as are
   time, so the two always show one time. With `project` in place of
   `file`, the tiles are the project's render: its frames at the
   times, which are the render's (0 is its first frame, `"12f"` its
-  frame 12), rendered as the export renders them (`frame --project`),
+  frame 12; for a sequence with a saved In and Out, the frames
+  `render` makes without a `range`, so 0 is the saved In, with
+  `saved_range_unused` where a stored pair isn't taken, as `render`
+  says it), rendered as the export renders them (`frame --project`),
   in `mode` `view`, `sheet` (12 over the render by default) or
   `seam`, whose pair is the project's own, its stitch and gains as the
   project has them, so that a `set_stitch` is seen at the next look (a
@@ -535,9 +538,12 @@ when a call gives `output` and `project` when it gives `create`, as are
   sequence (M5.2), within the sequence, in its time; else
   `out_of_range`; without a `range`, the sequence's saved In and Out
   (M5.9, `edit`'s `set_range`), held to its end, as the window's Export
-  takes them, and all of it when none is saved; `range: {}` renders all
-  of it whatever is saved, and a saved In at or past the end is
-  `out_of_range` at `range`), the preset, frames and encoder (D51's
+  and loop take them, and all of it when none is saved; `range: {}`
+  renders all of it whatever is saved; a project of one clip at the
+  sequence's start takes its trim whatever is saved, and a saved In at
+  or past the end marks nothing, so all of it is rendered, each with
+  the warning `saved_range_unused`; `compare`, `look` and `check` of
+  the project keep the same rule), the preset, frames and encoder (D51's
   `cannot_export`, `no_encoder`), and room on the disk (`no_space`, with
   both numbers). `draft` renders at half the size, fast. One renders at
   a time and 4 wait (`busy` past them). The file appears only when it
@@ -599,8 +605,14 @@ when a call gives `output` and `project` when it gives `create`, as are
   frame's time, so a render compares frame for frame with its project,
   and `from` (as `render`'s `range.from`: the clip's media time, the
   trim's start by default, for one clip at the sequence's start; the
-  sequence's time, its start by default, for any other) is where the
-  render started: for a `render` of a `range`, its `from`. A sequence's
+  sequence's time for any other, by default where `render` starts
+  without a `range`, the saved In, or 0 with none, to the saved Out, as
+  that render ends) is where the render started: for a `render` of a
+  `range`, its `from`, which `from` takes as the answer gives it,
+  `{exact, seconds}`, as well as a time (the M5.9 review's third
+  finding; `saved_range_unused` as `render`'s where the default
+  doesn't take a stored pair). Without `from` the render's frames run
+  to the saved Out; with it, to the sequence's end. A sequence's
   frame comes from the clip shown then, and a gap's is black (M5.2).
   `sheet` adds an image of the four worst times, a row each of the
   file, the other and their difference times four, within the inline
@@ -1049,6 +1061,8 @@ and says what it left out or doubts. The tools' own codes:
 | `other_calibration` | `edit` | `apply_profile` of a stitch profile saved for another calibration of the same camera (a factory recalibration): applied all the same, the message naming both calibration hashes; in a dry run too |
 | `no_imu` | `edit` | `set_stabilize` to a mode other than `off` on a camera's pair whose file has no IMU Spherecut can use: no Insta360 trailer, no IMU record, or a camera whose IMU was never measured, said in the message. Decided from the trailer's index, never by reading the samples, once a call for each media. The edit stands; frames are shown as at `off` (M4.7) |
 | `other_copy` | `edit` | `set_media_path` to a file that holds the media's video (the same stream, picture size and rate, and a length within a frame) but whose contents differ from those the media was added with, its size or first MiB: another copy or encode of the same video. The edit stands, with the new file's fingerprint (M5.8) |
+| `saved_range_unused` | `render`, `compare`, `look` | Without a `range` (`from` for `compare`), the sequence's saved In and Out are stored but not taken: the project is one clip at the sequence's start, which takes its trim, or the saved In is at or past the sequence's end, so it marks nothing and all of it is taken; the message says which (`spherecut render` gives it so too) |
+| `sequence_marks_unused` | `edit` | An `add_sequence_marker`, or a `set_range` that saves a pair, on a project of one clip at the sequence's start: they are kept, but the window shows none and `render`, `compare` and `look` take none until the project has more clips |
 | `sheet_left_out` | `compare` | `sheet` was asked for, but the video's shape leaves its tiles too small to label |
 
 The others are the CLI's, with the meanings `docs/cli-json.md` gives

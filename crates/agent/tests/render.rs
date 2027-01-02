@@ -419,48 +419,116 @@ fn a_range_and_a_draft_give_what_was_asked_and_a_range_outside_the_trim_is_refus
     assert_eq!(e.code, codes::OUTPUT_EXISTS, "{e:?}");
 }
 
-/// A render without a range takes the sequence's saved In and Out
-/// (M5.9, D130), as the window's Export does, and says so: frames 10 to
-/// 15 of a saved In at 10f and Out at 16f, six; `range: {}` renders all
-/// of it. A saved In past the sequence's end marks nothing, and such a
-/// render is refused at `range`, in words that say how to go on.
-/// Control: the render of all of it isn't six frames.
+/// The saved range as every surface takes it (M5.9, D130; the M5.9
+/// review's second and third findings), on the file cut in two at 30f:
+/// a render without a range takes the saved In at 10f to Out at 16f, six
+/// frames, and says so; `compare` against the project starts where that
+/// render did, without `from` and with the answer's `range.from` as it
+/// came, above the export's floor; `look`'s time 0 is the saved In's
+/// frame; `range: {}` renders all of it. A saved In past the end marks
+/// nothing: the render takes all of it, saying why (`saved_range_unused`).
+/// A project of one clip takes its trim, whatever is saved: `set_range`
+/// says so (`sequence_marks_unused`) and its render is all 60 frames,
+/// with `saved_range_unused`. Control: compared from the sequence's
+/// start, the render is under the floor.
 #[test]
 fn a_render_without_a_range_takes_the_saved_in_and_out() {
     let dir = TempDir::new("saved");
     let tools = dir.tools();
-    let set = |range: Value| {
+    let edit = |edits: Value| {
         ok(
             &tools,
             "edit",
-            json!({"file": dir.project(), "edits": [{"op": "set_range", "sequence": 2, "range": range}]}),
-        );
+            json!({"file": dir.project(), "edits": edits}),
+        )
     };
-    set(json!({"start": "10f", "end": "16f"}));
-    let mut a = dir.render("saved.mp4");
-    a["draft"] = json!(true);
-    let r = ok(&tools, "render", a);
+    let set = |range: Value| edit(json!([{"op": "set_range", "sequence": 2, "range": range}]));
+    let warned = |v: &Value, code: &str| {
+        v["warnings"]
+            .as_array()
+            .is_some_and(|w| w.iter().any(|w| w["code"] == code))
+    };
+    let draft = |name: &str| {
+        let mut a = dir.render(name);
+        a["draft"] = json!(true);
+        ok(&tools, "render", a)
+    };
+    let cancel = |r: &Value| {
+        let j = ok(&tools, "job", json!({"job": r["job"], "cancel": true}));
+        assert!(j["state"] == "cancelled" || j["state"] == "done", "{j}");
+    };
+
+    // One clip: its trim, whatever is saved, and both calls say so.
+    let e = set(json!({"start": "10f", "end": "16f"}));
+    assert!(warned(&e, "sequence_marks_unused"), "{e}");
+    let r = draft("one.mp4");
+    assert_eq!(r["frames"], 60, "{r}");
+    assert!(r.get("range").is_none(), "{r}");
+    assert!(warned(&r, "saved_range_unused"), "{r}");
+    cancel(&r);
+
+    // Two clips: the saved range, rendered and compared.
+    let e = edit(json!([{"op": "razor", "at": "30f", "tracks": [3]}]));
+    assert!(!warned(&e, "sequence_marks_unused"), "{e}");
+    let r = draft("saved.mp4");
     assert_eq!(r["frames"], 6, "{r}");
     assert_eq!(r["range"]["saved"], true, "{r}");
     assert_eq!(r["range"]["from"]["exact"], "1/3", "{r}");
-    // The answer's frames are the job's plan; the render itself is
-    // the range test's to check.
-    let j = ok(&tools, "job", json!({"job": r["job"], "cancel": true}));
-    assert!(j["state"] == "cancelled" || j["state"] == "done", "{j}");
+    assert!(!warned(&r, "saved_range_unused"), "{r}");
+    let done = ok(&tools, "job", json!({"job": r["job"], "wait": 40}));
+    assert_eq!(done["state"], "done", "{done}");
+    assert_eq!(done["report"]["frames"], 6, "{done}");
+    let out = dir.path("saved.mp4");
+    let compare = |from: Option<Value>| {
+        let mut a = json!({"file": out, "against_project": dir.project(), "count": 1});
+        if let Some(f) = from {
+            a["from"] = f;
+        }
+        let c = ok(&tools, "compare", a);
+        let worst = &c["worst"]["psnr"]["psnr"];
+        let db = match worst {
+            Value::String(s) if s == "inf" => f64::INFINITY,
+            v => v.as_f64().unwrap_or_else(|| panic!("a PSNR: {c}")),
+        };
+        (c, db)
+    };
+    // PLAN's floor for a render against its project.
+    const FLOOR: f64 = 40.0;
+    for (what, from) in [
+        ("without from", None),
+        (
+            "from the answer's range.from",
+            Some(r["range"]["from"].clone()),
+        ),
+    ] {
+        let (c, db) = compare(from);
+        assert_eq!(c["against"]["from"]["exact"], "1/3", "{what}: {c}");
+        assert!(db >= FLOOR, "{what}: {db} dB: {c}");
+    }
+    let (_, wrong) = compare(Some(json!("0")));
+    must_fail(
+        "the render compared from the sequence's start",
+        wrong >= FLOOR,
+    );
+    let l = ok(
+        &tools,
+        "look",
+        json!({"project": dir.project(), "times": ["0"], "size": 256, "format": "png"}),
+    );
+    assert_eq!(l["tiles"][0]["source"]["frame"], 10, "{l}");
 
     let mut a = dir.render("all.mp4");
     a["range"] = json!({});
     let all = ok(&tools, "render", a);
     assert_eq!(all["frames"], 60, "{all}");
-    must_fail("all of it taken for the saved range", all["frames"] == 6);
-    let j = ok(&tools, "job", json!({"job": all["job"], "cancel": true}));
-    assert!(j["state"] == "cancelled" || j["state"] == "done", "{j}");
+    cancel(&all);
 
+    // An In past the end: all of it, and why.
     set(json!({"start": "70f"}));
-    let e = refused(&tools, "render", dir.render("none.mp4"));
-    assert_eq!(e.code, codes::OUT_OF_RANGE, "{e:?}");
-    assert_eq!(e.argument.as_deref(), Some("range"), "{e:?}");
-    assert!(e.message.contains("saved In"), "{e:?}");
+    let r = draft("past.mp4");
+    assert_eq!(r["frames"], 60, "{r}");
+    assert!(warned(&r, "saved_range_unused"), "{r}");
+    cancel(&r);
 }
 
 #[test]

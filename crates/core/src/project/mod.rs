@@ -747,6 +747,59 @@ impl Project {
         }
     }
 
+    /// Whether the project is M2's one clip ([`Project::single_clip`]),
+    /// which takes its trim: its sequence's own markers and saved In and
+    /// Out are kept but neither shown nor used until it has more clips
+    /// (the M5.9 review's second finding).
+    pub fn is_one_clip(&self) -> bool {
+        self.single_clip("").is_ok()
+    }
+
+    /// The part of the sequence its saved In and Out mark, as every
+    /// surface takes it without a range of its own (the M5.9 review's
+    /// second finding): the window's Export and loop, agents' `render`,
+    /// `compare`, `look` and `check`, and `spherecut render`.
+    /// [`Sequence::marked`] for any sequence but M2's one clip, and
+    /// `None` for that ([`Project::is_one_clip`]), or where the pair marks
+    /// nothing, an In at or past the end, which every surface takes as
+    /// all of the sequence and says so ([`Project::saved_range_unused`]).
+    pub fn saved_range(&self) -> Option<Range> {
+        if self.is_one_clip() {
+            return None;
+        }
+        self.the_sequence().marked()
+    }
+
+    /// Why the sequence's stored In and Out aren't taken, in words for a
+    /// warning, where some are stored and [`Project::saved_range`] is
+    /// `None`; `None` otherwise.
+    pub fn saved_range_unused(&self) -> Option<String> {
+        let s = self.the_sequence();
+        if s.range.is_empty() {
+            return None;
+        }
+        if self.is_one_clip() {
+            return Some(
+                "the project is one clip at the sequence's start, which takes its trim: the \
+                 sequence's saved In and Out are kept for when it has more clips"
+                    .to_owned(),
+            );
+        }
+        if s.marked().is_some() {
+            return None;
+        }
+        let secs = |t: Time| {
+            let s = format!("{:.3}", t.to_secs_f64());
+            s.trim_end_matches('0').trim_end_matches('.').to_owned()
+        };
+        Some(format!(
+            "the sequence's saved In at {} s is at or past its end at {} s, so it marks \
+             nothing: all of the sequence is taken",
+            secs(s.range.start.unwrap_or(Time::ZERO)),
+            secs(s.end())
+        ))
+    }
+
     /// The sequence and track holding clip `id`.
     pub fn track_of(&self, id: ClipId) -> Option<(&Sequence, &Track)> {
         self.sequences.iter().find_map(|s| {

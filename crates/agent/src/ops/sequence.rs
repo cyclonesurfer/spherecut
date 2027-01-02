@@ -396,6 +396,17 @@ pub(crate) fn media_named(id: MediaId) -> String {
     format!("the project's media {id}")
 }
 
+/// The warning of a sequence's stored In and Out that a render without a
+/// range of its own doesn't take (the M5.9 review's second finding): a
+/// project of one clip, which takes its trim, or an In at or past the
+/// end, which takes all of the sequence. `render`, `compare` and `look`
+/// give it.
+pub(crate) fn range_unused(project: &Project) -> Option<Warning> {
+    project
+        .saved_range_unused()
+        .map(|why| Warning::new("saved_range_unused", why))
+}
+
 /// The frames a render of a project makes (the export's
 /// [`SequencePlan`]), from `from` to the sequence's end, a camera's
 /// pair's clip ending where the pair ends ([`Frames::ended`]): frame `n`
@@ -417,8 +428,10 @@ pub struct Frames {
 impl Frames {
     /// The frames of `project`'s render from `from` (the argument `arg`):
     /// for one clip at the sequence's start, the clip's media time (the
-    /// trim's start when `None`); for any other sequence, its own time
-    /// (0 when `None`).
+    /// trim's start when `None`); for any other sequence, its own time to
+    /// its end, or when `None` the part `render` takes without a range,
+    /// the project's saved range ([`Project::saved_range`]: its In to its
+    /// Out), or all of it.
     pub fn new(project: &Project, from: Option<Time>, arg: &str) -> Result<Frames, ToolError> {
         let sequence = project.the_sequence();
         let (range, one) = match project.single_clip("") {
@@ -453,6 +466,9 @@ impl Frames {
             }
             Err(_) => {
                 let end = sequence.end();
+                // Without `from`, the part a render takes without a range
+                // of its own: the saved In to Out (the M5.9 review's
+                // third finding), or all of it.
                 let range = match from {
                     Some(t) if t < Time::ZERO || t >= end => {
                         return Err(
@@ -465,7 +481,7 @@ impl Frames {
                         );
                     }
                     Some(t) => Some(Range { start: t, end }),
-                    None => None,
+                    None => project.saved_range(),
                 };
                 (range, None)
             }
