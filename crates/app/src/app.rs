@@ -56,6 +56,10 @@ pub enum Pane {
     /// M5's (m5-plan 6.1): under the viewer, shown while the window plays
     /// a sequence (`crate::timeline_pane::shown`).
     Timeline,
+    /// M5's media bin (m5-plan 6.2, `crate::media_bin`): a side pane of
+    /// the lower row, after [`Pane::SIDE`]'s, so that it sits under the
+    /// Files pane it takes files from.
+    Bin,
 }
 
 impl Pane {
@@ -74,6 +78,19 @@ impl Pane {
         Pane::Stabilize,
     ];
     pub const UPPER: usize = 4;
+    /// The side panes added after [`Pane::SIDE`]'s, each at the end of
+    /// the lower row: M5's bin (M5.6).
+    pub const LATER: [Pane; 1] = [Pane::Bin];
+
+    /// The lower row's panes, in their tabs' order: [`Pane::SIDE`]'s from
+    /// [`Pane::UPPER`] on, then [`Pane::LATER`]'s.
+    pub fn lower() -> Vec<Pane> {
+        Pane::SIDE[Pane::UPPER..]
+            .iter()
+            .chain(&Pane::LATER)
+            .copied()
+            .collect()
+    }
 
     pub fn title(self) -> &'static str {
         match self {
@@ -87,6 +104,7 @@ impl Pane {
             Pane::Stitch => "Stitch",
             Pane::Stabilize => "Stabilize",
             Pane::Timeline => "Timeline",
+            Pane::Bin => "Bin",
         }
     }
 }
@@ -136,18 +154,19 @@ fn one_capped(
 /// and beside it the Info, Inspector, Curves, Sphere, Stitch, Stabilize,
 /// Doctor and Files tabs, split 3 : 1; and M5's timeline under the
 /// viewer, 2 : 1 (`viewer_column`), hidden until a project has more
-/// than one clip.
+/// than one clip, and M5's bin at the end of the lower tabs.
 pub fn default_tree() -> Tree<Pane> {
     let mut tiles = Tiles::default();
     let viewer = tiles.insert_pane(Pane::Viewer);
     let timeline = tiles.insert_pane(Pane::Timeline);
     let viewer = viewer_column(&mut tiles, viewer, timeline);
-    let (upper, lower) = Pane::SIDE.split_at(Pane::UPPER);
+    let upper = &Pane::SIDE[..Pane::UPPER];
+    let lower = Pane::lower();
     let mut tabs = |panes: &[Pane]| {
         let panes = panes.iter().map(|p| tiles.insert_pane(*p)).collect();
         tiles.insert_tab_tile(panes)
     };
-    let (upper, lower) = (tabs(upper), tabs(lower));
+    let (upper, lower) = (tabs(upper), tabs(&lower));
     let side = tiles.insert_vertical_tile(vec![upper, lower]);
     let root = tiles.insert_horizontal_tile(vec![viewer, side]);
     if let Some(Tile::Container(Container::Linear(l))) = tiles.get_mut(root) {
@@ -250,14 +269,18 @@ fn tile_title(tiles: &Tiles<Pane>, tile: TileId) -> &'static str {
 
 /// A saved layout with every pane: one from before a pane was added gets
 /// it as a tab. A pane of the lower row (at [`Pane::UPPER`] or later in
-/// [`Pane::SIDE`]) joins the tabs that hold the first other pane of that
-/// row, in `SIDE`'s order, that the layout holds in tabs: Curves' tabs,
-/// else Sphere's, for the Stitch pane. Any other pane, and a lower-row
-/// pane where no tabs hold another of its row, joins the tabs that hold
-/// Info, else the first tabs, else the root. The timeline goes under the
-/// viewer (`with_timeline`), or, where it can't, as any other pane.
+/// [`Pane::SIDE`], and [`Pane::LATER`]'s) joins the tabs that hold the
+/// first other pane of that row, in [`Pane::lower`]'s order, that the
+/// layout holds in tabs: Curves' tabs, else Sphere's, for the Stitch
+/// pane. Any other pane, and a lower-row pane where no tabs hold another
+/// of its row, joins the tabs that hold Info, else the first tabs, else
+/// the root. The timeline goes under the viewer (`with_timeline`), or,
+/// where it can't, as any other pane.
 pub fn with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
-    for pane in std::iter::once(Pane::Viewer).chain(Pane::SIDE) {
+    for pane in std::iter::once(Pane::Viewer)
+        .chain(Pane::SIDE)
+        .chain(Pane::LATER)
+    {
         add_pane(&mut tree, pane);
     }
     if !with_timeline(&mut tree) {
@@ -269,7 +292,7 @@ pub fn with_every_pane(mut tree: Tree<Pane>) -> Tree<Pane> {
 /// `pane` added to `tree` as [`with_every_pane`] adds a side pane, unless
 /// it holds it already.
 fn add_pane(tree: &mut Tree<Pane>, pane: Pane) {
-    let lower = &Pane::SIDE[Pane::UPPER..];
+    let lower = Pane::lower();
     if tree.tiles.find_pane(&pane).is_some() {
         return;
     }
@@ -476,8 +499,11 @@ pub struct AppState {
     /// The timeline pane's own state (M5.5).
     pub timeline: crate::timeline_pane::TimelinePane,
     /// The timeline's thumbnails and waveforms, by file (M5.5), whose
-    /// cache folder `run` sets through [`crate::run::configure`].
+    /// cache folder `run` sets through [`crate::run::configure`]; the
+    /// bin's thumbnails too (M5.6).
     pub peeks: crate::peeks::Peeks,
+    /// The media bin's own state (M5.6).
+    pub bin: crate::media_bin::BinPane,
     /// What the sequence player is made of: none once it failed to start,
     /// or with no player.
     pub(crate) seq_parts: Option<crate::sequence::SeqParts>,
@@ -787,6 +813,7 @@ impl SpherecutApp {
             seq: None,
             timeline: crate::timeline_pane::TimelinePane::default(),
             peeks: crate::peeks::Peeks::new(seq_parts.backend.clone()),
+            bin: crate::media_bin::BinPane::new(seq_parts.backend.clone()),
             seq_parts: None,
             seq_map: None,
             controls: Controls::default(),
@@ -905,6 +932,11 @@ impl SpherecutApp {
         // it has none, so that `+` and `-` go to the viewer (review
         // finding 10).
         self.state.timeline.rect = None;
+        // The bin's facts and thumbnails are asked for while it draws.
+        self.state.bin.drawn = false;
+        // Files dropped on the window: a project opens, videos go into
+        // the bin (M5.6).
+        crate::media_bin::dropped(&mut self.state, &ctx);
         egui::CentralPanel::default().show(ui, |ui| {
             let mut behavior = Behavior {
                 state: &mut self.state,
@@ -953,6 +985,7 @@ impl SpherecutApp {
         threads.extend(s.export.take_threads());
         threads.extend(s.stab.take_threads());
         threads.extend(s.peeks.take_threads());
+        threads.extend(s.bin.take_threads());
         if matches!(s.doctor, DoctorState::Pending(_))
             && let DoctorState::Pending(job) = std::mem::replace(&mut s.doctor, DoctorState::Lost)
         {
@@ -1121,7 +1154,8 @@ impl AppState {
         // its tile is drawn, and its pictures and peaks asked for and taken
         // in (review findings 10 and 6).
         crate::timeline_pane::prune(self);
-        if crate::timeline_pane::shown(self)
+        crate::media_bin::tick(self);
+        if (crate::timeline_pane::shown(self) || self.bin.drawn)
             && let Some(doc) = &self.reframe.doc
         {
             let asked = (self.reframe.generation(), doc.project.revision());
@@ -1642,6 +1676,7 @@ impl AppState {
             || crate::caps::pending(self)
             || crate::cap_controls::pending(self)
             || self.peeks.pending()
+            || self.bin.pending()
         {
             ctx.request_repaint_after(Duration::from_millis(50));
         } else if self.export.running() {
@@ -2628,10 +2663,18 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             Pane::Stitch => crate::stitch::stitch_ui(self.state, ui),
             Pane::Stabilize => crate::stabilize::stabilize_ui(self.state, ui),
             Pane::Timeline => crate::timeline_pane::timeline_ui(self.state, ui),
+            Pane::Bin => crate::media_bin::bin_ui(self.state, ui),
             Pane::Files => {
-                if let Some(path) = self.state.files.ui(ui) {
-                    self.state.settings.last_dir = self.state.files.dir().map(PathBuf::from);
-                    self.state.open(path);
+                let can_add = self.state.reframe.doc.is_some();
+                match self.state.files.ui(ui, can_add) {
+                    Some(crate::panes::FilesAsk::Open(path)) => {
+                        self.state.settings.last_dir = self.state.files.dir().map(PathBuf::from);
+                        self.state.open(path);
+                    }
+                    Some(crate::panes::FilesAsk::Add(path)) => {
+                        crate::media_bin::add(self.state, vec![path]);
+                    }
+                    None => {}
                 }
             }
         }
@@ -2988,6 +3031,73 @@ mod tests {
         let plain =
             egui_tiles::Behavior::tab_title_for_tile(&mut Plain, &tabs_tree.tiles, tabs_column);
         must_fail("egui_tiles' own title", plain.text() == "Viewer");
+    }
+
+    /// M5.5's default tree, before the bin: [`default_tree`] with
+    /// [`Pane::SIDE`]'s panes alone beside the viewer.
+    fn m55_tree() -> Tree<Pane> {
+        let mut tiles = Tiles::default();
+        let viewer = tiles.insert_pane(Pane::Viewer);
+        let timeline = tiles.insert_pane(Pane::Timeline);
+        let viewer = viewer_column(&mut tiles, viewer, timeline);
+        let (upper, lower) = Pane::SIDE.split_at(Pane::UPPER);
+        let mut tabs = |panes: &[Pane]| {
+            let panes = panes.iter().map(|p| tiles.insert_pane(*p)).collect();
+            tiles.insert_tab_tile(panes)
+        };
+        let (upper, lower) = (tabs(upper), tabs(lower));
+        let side = tiles.insert_vertical_tile(vec![upper, lower]);
+        let root = tiles.insert_horizontal_tile(vec![viewer, side]);
+        Tree::new(egui::Id::unique("m5.5"), root, tiles)
+    }
+
+    /// The bin is in `tree` once, the last tab of the tabs that hold
+    /// Curves, titled "Bin".
+    fn holds_the_bin_last_in_the_lower_row(tree: &Tree<Pane>) -> Result<(), String> {
+        let bin = place(tree, Pane::Bin);
+        let curves = place(tree, Pane::Curves);
+        let last = bin.and_then(|(p, _)| match tree.tiles.get(p) {
+            Some(Tile::Container(Container::Tabs(t))) => Some(t.children.len() - 1),
+            _ => None,
+        });
+        let title = tree
+            .tiles
+            .find_pane(&Pane::Bin)
+            .map(|t| tile_title(&tree.tiles, t));
+        match (count(tree, Pane::Bin), bin, curves) {
+            (1, Some(b), Some(c)) if b.0 == c.0 && Some(b.1) == last && title == Some("Bin") => {
+                Ok(())
+            }
+            (n, _, _) => Err(format!(
+                "{n} bins, at {bin:?}, titled {title:?}; Curves at {curves:?}"
+            )),
+        }
+    }
+
+    /// The bin (M5.6) is the last of the lower row's tabs in the default
+    /// tree, and a layout saved before it gains it there: M5.5's default
+    /// tree and M2's six-pane one. Every other pane keeps its tabs and
+    /// its place. Control: M5.5's tree as read, without
+    /// `with_every_pane`, lacks it.
+    #[test]
+    fn a_saved_layout_gains_the_bin_in_the_lower_row() {
+        holds_the_bin_last_in_the_lower_row(&default_tree()).unwrap();
+        let before = m55_tree();
+        let places = |t: &Tree<Pane>| {
+            std::iter::once(Pane::Viewer)
+                .chain(Pane::SIDE)
+                .map(|p| place(t, p))
+                .collect::<Vec<_>>()
+        };
+        let want = places(&before);
+        let after = with_every_pane(m55_tree());
+        holds_the_bin_last_in_the_lower_row(&after).unwrap();
+        assert_eq!(places(&after), want, "another pane moved");
+        holds_the_bin_last_in_the_lower_row(&with_every_pane(six_panes())).unwrap();
+        must_fail(
+            "M5.5's tree without with_every_pane",
+            holds_the_bin_last_in_the_lower_row(&before),
+        );
     }
 
     /// A behaviour with egui_tiles' own tab titles, for the control.

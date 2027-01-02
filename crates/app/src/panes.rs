@@ -62,6 +62,15 @@ pub fn list_dir(dir: &Path) -> Listing {
     Ok(out)
 }
 
+/// What the Files pane asked this pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesAsk {
+    /// A file clicked: open it (File ▸ Open).
+    Open(PathBuf),
+    /// A video's Add: into the open project's bin (M5.6).
+    Add(PathBuf),
+}
+
 /// The Files pane, in place of a file dialog (section 7.2).
 #[derive(Debug)]
 pub struct FilesPane {
@@ -150,8 +159,11 @@ impl FilesPane {
         }
     }
 
-    /// The pane; returns the file clicked, to open.
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
+    /// The pane; returns the file clicked, to open, or a video whose Add
+    /// was clicked, offered while `can_add` (a project is open). A video's
+    /// row can be dragged onto the bin too (M5.6), carrying a
+    /// [`crate::media_bin::FileDrag`].
+    pub fn ui(&mut self, ui: &mut egui::Ui, can_add: bool) -> Option<FilesAsk> {
         let mut go: Option<PathBuf> = None;
         ui.horizontal(|ui| {
             let up = self
@@ -175,7 +187,7 @@ impl FilesPane {
             }
         });
         ui.separator();
-        let mut open = None;
+        let mut asked = None;
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .show(ui, |ui| match &self.listing {
@@ -193,25 +205,40 @@ impl FilesPane {
                 }
                 Some(Ok(entries)) => {
                     for e in entries {
-                        let label = if e.dir {
-                            format!("{}/", e.name)
-                        } else {
-                            e.name.clone()
-                        };
-                        if ui.selectable_label(false, label).clicked() {
-                            if e.dir {
+                        if e.dir {
+                            if ui.selectable_label(false, format!("{}/", e.name)).clicked() {
                                 go = Some(e.path.clone());
-                            } else {
-                                open = Some(e.path.clone());
                             }
+                            continue;
                         }
+                        let video = !crate::reframe::is_project_file(&e.path);
+                        ui.horizontal(|ui| {
+                            if video
+                                && ui
+                                    .add_enabled(can_add, egui::Button::new("Add").small())
+                                    .on_hover_text(format!("Add {} to the project's bin", e.name))
+                                    .on_disabled_hover_text("Open a video or a project first")
+                                    .clicked()
+                            {
+                                asked = Some(FilesAsk::Add(e.path.clone()));
+                            }
+                            let row = ui.selectable_label(false, e.name.clone());
+                            if row.clicked() {
+                                asked = Some(FilesAsk::Open(e.path.clone()));
+                            }
+                            if video {
+                                row.interact(egui::Sense::drag()).dnd_set_drag_payload(
+                                    crate::media_bin::FileDrag(e.path.clone()),
+                                );
+                            }
+                        });
                     }
                 }
             });
         if let Some(d) = go {
             self.list(d);
         }
-        open
+        asked
     }
 }
 
@@ -486,6 +513,22 @@ pub fn info_ui(s: &mut AppState, ui: &mut egui::Ui) {
     egui::ScrollArea::vertical()
         .auto_shrink(false)
         .show(ui, |ui| {
+            // The bin's selection, while there is one (M5.6).
+            if let Some((name, facts)) = crate::media_bin::info_of(s) {
+                ui.strong(format!("Media: {name}"));
+                match facts {
+                    Some(f) if f.text.is_empty() => {
+                        ui.colored_label(ui.visuals().error_fg_color, "The file isn't there");
+                    }
+                    Some(f) => {
+                        ui.monospace(&f.text);
+                    }
+                    None => {
+                        ui.spinner();
+                    }
+                }
+                return;
+            }
             if s.snapshot.streams.is_empty() {
                 ui.weak("Nothing open");
                 return;

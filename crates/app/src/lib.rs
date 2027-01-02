@@ -18,6 +18,7 @@ pub mod exposure;
 pub mod fine_tune;
 pub mod inspector;
 pub mod jobs;
+pub mod media_bin;
 pub mod notices;
 pub mod overlay;
 pub mod overview;

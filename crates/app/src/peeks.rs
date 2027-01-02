@@ -182,20 +182,18 @@ impl Peeks {
         }
     }
 
-    /// Queue a job for each file of `project`'s sequence not yet asked
-    /// for, when `asked` (the project's generation and revision, say) is
+    /// Queue a job for each of `project`'s media files not yet asked for
+    /// (the bin's too, since M5.6, not only those the sequence's clips
+    /// use), when `asked` (the project's generation and revision, say) is
     /// new, start queued jobs while fewer than [`RUNNING`] run, and take
     /// in those done. Called every pass; never waits.
     pub fn poll(&mut self, project: &Project, asked: (u64, u64)) {
         if self.asked != Some(asked) {
             self.asked = Some(asked);
-            let sequence = project.the_sequence();
-            for clip in sequence.tracks.iter().flat_map(|t| &t.clips) {
-                if let Some(m) = project.media_by_id(clip.media) {
-                    self.entries
-                        .entry(Key::of(m))
-                        .or_insert_with(|| Entry::Queued(m.clone()));
-                }
+            for m in project.media() {
+                self.entries
+                    .entry(Key::of(m))
+                    .or_insert_with(|| Entry::Queued(m.clone()));
             }
         }
         let mut running = 0;

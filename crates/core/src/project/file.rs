@@ -34,7 +34,7 @@ use thiserror::Error;
 
 use super::history::History;
 use super::validate::{Code, Problem};
-use super::{CapMode, Caps, Edit, Project};
+use super::{CapMode, Caps, Edit, Media, Project};
 use crate::blocking::may_block;
 use crate::brand::{APP_SLUG, VERSION};
 use crate::fs::TempFile;
@@ -679,25 +679,28 @@ pub enum MediaStatus {
 /// the media crate adds). In the project's media order.
 pub fn media_status(project: &Project) -> Vec<MediaStatus> {
     may_block("checking media files");
-    project
-        .media()
-        .iter()
-        .map(|m| match std::fs::metadata(&m.path) {
-            Err(_) => MediaStatus::Missing,
-            Ok(meta) if meta.len() != m.fingerprint.bytes => MediaStatus::Changed(format!(
-                "its size is {} bytes, not {}",
-                meta.len(),
-                m.fingerprint.bytes
-            )),
-            Ok(_) => match head_hash(&m.path) {
-                Err(e) => MediaStatus::Changed(format!("it can't be read: {e}")),
-                Ok(h) if h != m.fingerprint.head => {
-                    MediaStatus::Changed("its first MiB is different".into())
-                }
-                Ok(_) => MediaStatus::Present,
-            },
-        })
-        .collect()
+    project.media().iter().map(media_status_of).collect()
+}
+
+/// [`media_status`] of one media entry: whether its file is where it
+/// says, and the same file.
+pub fn media_status_of(m: &Media) -> MediaStatus {
+    may_block("checking a media file");
+    match std::fs::metadata(&m.path) {
+        Err(_) => MediaStatus::Missing,
+        Ok(meta) if meta.len() != m.fingerprint.bytes => MediaStatus::Changed(format!(
+            "its size is {} bytes, not {}",
+            meta.len(),
+            m.fingerprint.bytes
+        )),
+        Ok(_) => match head_hash(&m.path) {
+            Err(e) => MediaStatus::Changed(format!("it can't be read: {e}")),
+            Ok(h) if h != m.fingerprint.head => {
+                MediaStatus::Changed("its first MiB is different".into())
+            }
+            Ok(_) => MediaStatus::Present,
+        },
+    }
 }
 
 /// `p` without `.` and with each `..` taken against the component before
